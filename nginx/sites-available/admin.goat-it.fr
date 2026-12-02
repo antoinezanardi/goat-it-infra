@@ -1,0 +1,39 @@
+# limit_req_zone $binary_remote_addr zone=admin_limit:10m rate=5r/s;
+
+server {
+    server_name admin.goat-it.fr;
+
+    location / {
+       auth_basic "Acces Restreint";
+       auth_basic_user_file /etc/nginx/.htpasswd_admin;
+
+        # limit_req zone=admin_limit burst=10 nodelay;
+
+	error_log  /var/log/nginx/admin_goat_error.log;
+
+        proxy_pass http://127.0.0.1:3006;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/goat-it.fr/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/goat-it.fr/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+server {
+    if ($host = admin.goat-it.fr) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    listen 80;
+    server_name admin.goat-it.fr;
+    return 404; # managed by Certbot
+
+
+}
