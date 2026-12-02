@@ -7,12 +7,29 @@ All scripts assume the server layout described in the [repository README](../REA
 | `apply-nginx.sh` | Install the six Goat It vhosts, validate with `nginx -t`, reload and roll back on failure |
 | `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive and prune old archives |
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
-| `deploy-stack.sh` | Apply a Compose configuration without pulling images or recreating unchanged containers |
+| `deploy-stack.sh` | Apply a Compose configuration; `--pull` also pulls the three application images (never MongoDB) |
 | `deploy-service.sh` | Pull and recreate one application service with an optional image tag |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
-| `sync-checkout.sh` | Fetch and hard-reset the server checkout to `origin/main` |
-| `check-tracked-env-files.sh` | CI guard: only `*.env.example` files may be tracked under `env/` |
+| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production) |
+| `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
+| `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
+| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings) |
+| `lib/common.sh` | Shared helpers and the single source of per-environment constants (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
+
+## Guarantees shared by the deploy scripts
+
+- The secrets file must be mode `600`/`400`, owned by the caller, in a directory others cannot write; otherwise the script stops.
+- Example placeholder values (`CHANGE_ME`, ...) are refused; variable names are reported, never values.
+- A lock (`$STATE_DIR/deploy.lock`) prevents two deployments from racing.
+- Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image IDs before/after).
+- `deploy-service.sh` records a healthy deployed tag in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep it instead of reverting to the tag in the secrets file.
+
+`GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
+
+## Tests
+
+`tests/run.sh` runs the whole suite in a disposable Debian container (it needs root and a fake `/etc/nginx`, and never touches the host). It uses fake `docker`/`curl`/`nginx` binaries.
 
 ## Common commands
 

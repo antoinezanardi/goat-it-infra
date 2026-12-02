@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# CI guard: env/*.env.example files hold placeholders only, and list exactly the variables
+# the Compose stacks require. Run from anywhere; prints variable names, never values.
+
+# shellcheck source=lib/common.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+
+STATUS=0
+fail() {
+  echo "::error file=$1::$2"
+  STATUS=1
+}
+
+secret_placeholder() {
+  case "$1" in
+    API_KEY_HMAC_SECRET | ADMIN_API_KEY | GAME_API_KEY) echo "CHANGE_ME" ;;
+    SENTRY_DSN | NUXT_PUBLIC_SENTRY_DSN) echo "https://CHANGE_ME@sentry.invalid/0" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Variables the Compose files reference: required secrets (${VAR:?}) and image tags (${VAR:-default}).
+required_variables() {
+  grep -h -o -E '\$\{[A-Z_]+:[?-]' "${REPO_ROOT}"/compose/*/docker-compose.yml | sed -E 's/^\$\{([A-Z_]+):.*/\1/' | sort -u
+}
+
+for environment in production preproduction; do
+  example="env/${environment}.env.example"
+  [[ -f "${REPO_ROOT}/${example}" ]] || { fail "${example}" "Missing example file."; continue; }
+
+  keys=""
+  while IFS= read -r line; do
+    [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+    if [[ ! "${line}" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
+      fail "${example}" "Unparseable line (expected KEY=VALUE)."
+      continue
+    fi
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    keys+="${key}"$'\n'
+    if [[ "${key}" == *_TAG ]]; then
+      [[ "${value}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || fail "${example}" "${key} must be an image tag."
+    elif expected="$(secret_placeholder "${key}")"; then
+      [[ "${value}" == "${expected}" ]] || fail "${example}" "${key} must be the placeholder ${expected} (never a real value)."
+    else
+      fail "${example}" "${key} is not a known variable; update scripts/check-env-examples.sh."
+    fi
+  done < "${REPO_ROOT}/${example}"
+
+  if ! diff <(printf '%s' "${keys}" | sort -u) <(required_variables) > /dev/null; then
+    fail "${example}" "Variables differ from those required by compose/*/docker-compose.yml."
+  fi
+done
+
+exit "${STATUS}"

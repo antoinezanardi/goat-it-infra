@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# shellcheck source=lib.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+SCRIPT="${REPO}/scripts/apply-nginx.sh"
+AVAILABLE=/etc/nginx/sites-available
+ENABLED=/etc/nginx/sites-enabled
+mkdir -p "${AVAILABLE}" "${ENABLED}" /fake /var/backups
+
+cat > /fake/nginx <<'FAKE'
+#!/bin/sh
+echo "nginx $*" >> /fake/calls
+if [ "$1" = "-t" ] && [ -e /fake/fail ]; then echo "nginx: [emerg] simulated syntax error"; exit 1; fi
+exit 0
+FAKE
+cat > /fake/systemctl <<'FAKE'
+#!/bin/sh
+echo "systemctl $*" >> /fake/calls
+FAKE
+chmod +x /fake/nginx /fake/systemctl
+export GOAT_IT_TESTING=1 NGINX_BIN=/fake/nginx SYSTEMCTL_BIN=/fake/systemctl
+
+reset_host() {
+  rm -rf "${AVAILABLE:?}"/* "${ENABLED:?}"/* /fake/calls /fake/fail /var/backups/goat-it-nginx
+}
+
+echo "- first install"
+reset_host
+run "${SCRIPT}"
+assert_status 0 "${STATUS}" "installs the six vhosts"
+for vhost in goat-it.fr staging.goat-it.fr admin.goat-it.fr admin.staging.goat-it.fr api.goat-it.fr api.staging.goat-it.fr; do
+  assert_symlink "${ENABLED}/${vhost}" "enabled symlink for ${vhost}"
+done
+assert_contains "$(cat /fake/calls)" "systemctl reload nginx" "reloads nginx after a passing test"
+
+echo "- idempotence and dry-run"
+rm -f /fake/calls
+run "${SCRIPT}"
+assert_contains "${OUT}" "already up to date" "second run changes nothing"
+assert_no_file /fake/calls "second run neither tests nor reloads"
+run "${SCRIPT}" --dry-run
+assert_status 0 "${STATUS}" "dry-run exits 0 when there is no difference"
+echo "OLD" > "${AVAILABLE}/api.goat-it.fr"
+run "${SCRIPT}" --dry-run
+assert_status 1 "${STATUS}" "dry-run exits 1 when files differ (like diff)"
+
+echo "- failed nginx -t restores the previous state (regression test)"
+reset_host
+echo "OLD-CONTENT" > "${AVAILABLE}/api.goat-it.fr"
+ln -s "${AVAILABLE}/api.goat-it.fr" "${ENABLED}/api.goat-it.fr"
+touch /fake/fail
+run "${SCRIPT}"
+assert_nonzero "${STATUS}" "reports the failure"
+assert_contains "${OUT}" "restoring previous files" "announces the rollback"
+assert_status "OLD-CONTENT" "$(cat "${AVAILABLE}/api.goat-it.fr")" "restores the previous vhost content"
+assert_no_file "${AVAILABLE}/goat-it.fr" "removes vhosts that did not exist before"
+assert_no_file "${ENABLED}/goat-it.fr" "removes symlinks that did not exist before"
+assert_symlink "${ENABLED}/api.goat-it.fr" "keeps the previous symlink"
+
+echo "- safety refusals"
+reset_host
+echo "regular file" > "${ENABLED}/api.goat-it.fr"
+run "${SCRIPT}"
+assert_nonzero "${STATUS}" "refuses to replace a non-symlink in sites-enabled"
+assert_contains "${OUT}" "Refusing to replace non-symlink" "explains why"
+reset_host
+unset GOAT_IT_TESTING
+run "${SCRIPT}"
+assert_contains "${OUT}" "/usr/sbin/nginx" "ignores NGINX_BIN overrides outside the test suite"
+
+finish_tests

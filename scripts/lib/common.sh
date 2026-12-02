@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Shared helpers for the Goat It infrastructure scripts. Source this file; do not execute it.
+#
+# It is the single place that knows the per-environment constants (ports, container names,
+# Compose files, vhosts). scripts/check-consistency.sh verifies them against Compose and Nginx.
+# shellcheck disable=SC2034  # variables are consumed by the scripts that source this file
+
+umask 077
+
+GOAT_IT_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "${GOAT_IT_LIB_DIR}/.." && pwd)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+SECRETS_DIR="${GOAT_IT_SECRETS_DIR:-/home/debian/goat-it-secrets}"
+STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
+
+readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid'
+readonly APP_SERVICES=(api web-admin web-game)
+
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+usage_error() {
+  echo "$*" >&2
+  exit 2
+}
+
+# Sets every per-environment variable used by the scripts. Does not touch the filesystem.
+load_environment() {
+  case "${1:-}" in
+    production)
+      ENVIRONMENT="production"
+      PROJECT_NAME="goat-it-production"
+      COMPOSE_FILE="${REPO_ROOT}/compose/production/docker-compose.yml"
+      MONGO_CONTAINER="goat-it-mongodb-production"
+      API_PORT=9696
+      WEB_ADMIN_PORT=3006
+      WEB_GAME_PORT=3007
+      VHOST_API="api.goat-it.fr"
+      VHOST_WEB_ADMIN="admin.goat-it.fr"
+      VHOST_WEB_GAME="goat-it.fr"
+      ;;
+    preproduction)
+      ENVIRONMENT="preproduction"
+      PROJECT_NAME="goat-it-preproduction"
+      COMPOSE_FILE="${REPO_ROOT}/compose/preproduction/docker-compose.yml"
+      MONGO_CONTAINER="goat-it-mongodb-preproduction"
+      API_PORT=9494
+      WEB_ADMIN_PORT=3004
+      WEB_GAME_PORT=3005
+      VHOST_API="api.staging.goat-it.fr"
+      VHOST_WEB_ADMIN="admin.staging.goat-it.fr"
+      VHOST_WEB_GAME="staging.goat-it.fr"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  ENV_FILE="${SECRETS_DIR}/${ENVIRONMENT}.env"
+  STATE_FILE="${STATE_DIR}/${ENVIRONMENT}.images.env"
+}
+
+file_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
+}
+
+file_owner() {
+  stat -c '%U' "$1" 2>/dev/null || stat -f '%Su' "$1"
+}
+
+# Fail closed: the secrets file must be a regular file, mode 600/400, owned by the caller,
+# inside a directory that group/other cannot write to.
+require_secret_file() {
+  local file="$1" mode owner dir_mode
+  [[ -f "${file}" && -r "${file}" ]] || die "Missing or unreadable environment file: ${file}"
+  [[ ! -L "${file}" ]] || die "Refusing to read a symlinked environment file: ${file}"
+  mode="$(file_mode "${file}")"
+  if [[ "${mode}" != "600" && "${mode}" != "400" ]]; then
+    die "${file} has mode ${mode}; expected 600 (run: chmod 600 ${file})"
+  fi
+  owner="$(file_owner "${file}")"
+  [[ "${owner}" == "$(id -un)" ]] || die "${file} is owned by ${owner}; expected $(id -un)"
+  dir_mode="$(file_mode "$(dirname -- "${file}")")"
+  if (( (8#${dir_mode}) & 8#022 )); then
+    die "$(dirname -- "${file}") has mode ${dir_mode}; group/other must not be able to write (use 700)"
+  fi
+}
+
+# Never prints values, only variable names.
+refuse_placeholders() {
+  local file="$1" keys
+  keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -i -E "${PLACEHOLDER_PATTERN}" | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
+  [[ -z "${keys}" ]] || die "${file} still contains example placeholder values for: ${keys}"
+  keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*$' | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
+  [[ -z "${keys}" ]] || die "${file} has empty values for: ${keys}"
+}
+
+ensure_state_dir() {
+  install -d -m 700 "${STATE_DIR}"
+}
+
+# Serialises operations: a second caller fails immediately instead of racing the first.
+acquire_lock() {
+  local lock_file="$1"
+  command -v flock >/dev/null 2>&1 || die "flock is required"
+  exec 9>"${lock_file}" || die "Cannot open lock file ${lock_file}"
+  flock -n 9 || die "Another operation holds ${lock_file}; wait for it to finish"
+}
+
+syslog_note() {
+  if command -v logger >/dev/null 2>&1; then
+    logger -t goat-it-infra -- "$*" || true
+  fi
+}
+
+# Append-only deployment history: who, when, what. Contains no secrets.
+audit() {
+  ensure_state_dir
+  printf '%s user=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" "$*" >> "${STATE_DIR}/deploy-history.log"
+  syslog_note "$*"
+}
+
+# Builds the Compose command. The state file (deployed image tags) overrides the secrets file.
+build_compose_command() {
+  COMPOSE=(docker compose --env-file "${ENV_FILE}")
+  if [[ -f "${STATE_FILE}" ]]; then
+    COMPOSE+=(--env-file "${STATE_FILE}")
+  fi
+  COMPOSE+=(-f "${COMPOSE_FILE}" -p "${PROJECT_NAME}")
+}
+
+# Persists a deployed image tag so a later config-only deploy does not silently revert it.
+record_tag() {
+  local key="$1" value="$2" tmp
+  ensure_state_dir
+  tmp="$(mktemp "${STATE_DIR}/.images.XXXXXX")"
+  if [[ -f "${STATE_FILE}" ]]; then
+    grep -v "^${key}=" "${STATE_FILE}" > "${tmp}" || true
+  fi
+  printf '%s=%s\n' "${key}" "${value}" >> "${tmp}"
+  chmod 600 "${tmp}"
+  mv "${tmp}" "${STATE_FILE}"
+}
+
+# Logs the image reference and ID each container runs, so a rollback target is always known.
+record_running_images() {
+  local label="$1" service id image
+  for service in "${APP_SERVICES[@]}" mongodb; do
+    id="$("${COMPOSE[@]}" ps -q "${service}" 2>/dev/null | head -n 1 || true)"
+    [[ -n "${id}" ]] || continue
+    image="$(docker inspect --format '{{.Config.Image}}@{{.Image}}' "${id}" 2>/dev/null || echo unknown)"
+    audit "${label} env=${ENVIRONMENT} service=${service} image=${image}"
+  done
+}
+
+current_commit() {
+  git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown
+}
