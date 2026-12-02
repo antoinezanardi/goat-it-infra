@@ -1,24 +1,65 @@
 # VPS Cutover Checklist
 
-> **Do not execute this checklist yet.** It is the phase 2 plan. The initial repository import has
-> not touched the VPS.
+> **Do not execute this checklist yet.** It is the phase 2 plan. The repository work so far has not
+> touched the VPS.
 
 Tracked in [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
 
+Every command below that handles secrets runs with `umask 077` and writes only to a private
+temporary directory that is deleted afterwards. Never paste secret values into a ticket, chat or
+shell history.
+
 ## Preconditions
 
-- [ ] Phase 1 merged and the repository is private.
-- [ ] A fresh archive of `/home/debian/goat-it`, the six Nginx vhosts, the fail2ban jail/filter and
-      the crontab exists off-server.
-- [ ] Real secret values are stored in a password manager or encrypted store.
-- [ ] A dedicated SSH key for this repository is authorized on the VPS.
+- [ ] Phase 1 merged and the repository is private; `make check` is green on `main`.
+- [ ] The old update scripts (`/home/debian/goat-it/update-*-containers.sh`) have been **read**
+      and their behavior recorded in #2: do they `docker compose pull`, `down`, `prune -a`?
+      The application release workflows only publish an image and then run that script, so it
+      is what makes a release reach the VPS.
+- [ ] A fresh archive of `/home/debian/goat-it`, the six Nginx vhosts, the fail2ban jail/filter,
+      `/etc/nginx/.htpasswd_admin` and the crontab exists off-server (encrypted).
+- [ ] New secret values are generated and stored in a password manager or encrypted store.
+- [ ] A dedicated **read-only** deploy key for this repository exists (GitHub deploy keys are
+      per-repository, so use an SSH host alias, see step 3).
 - [ ] The preproduction cutover window is approved.
 - [ ] The production cutover window is approved separately.
+
+## 0. Capture the current state (read-only)
+
+Record the output in #2 (it contains no secrets):
+
+```bash
+ssh werewolves-assistant '
+  cat /etc/os-release | head -2; nginx -v 2>&1; docker --version; docker compose version
+  docker ps --format "{{.Names}}  {{.Image}}  {{.Ports}}"
+  for c in $(docker ps --format "{{.Names}}" | grep "^goat-it-"); do
+    echo "$c  $(docker inspect --format "{{.Config.Image}}  {{.Image}}" "$c")"
+  done
+  docker exec goat-it-mongodb-production mongod --version | head -1
+  docker exec goat-it-mongodb-preproduction mongod --version | head -1
+  docker inspect goat-it-mongodb-production goat-it-mongodb-preproduction \
+    --format "{{.Name}} {{range .Mounts}}{{.Name}} {{end}}"
+  docker network ls --format "{{.Name}}" | grep goat-it
+  ss -tlnp
+  stat -c "%a %U %n" /home/debian/goat-it /home/debian/goat-it/* 2>/dev/null
+'
+```
+
+Use it to:
+
+- Pin the **tags actually running** (the environment files must not say `latest`/`develop` for
+  production). The database image is `mongo:8`, a floating tag now resolving to 8.3.x, while the
+  API tests on `mongo:9`: decide the supported version before the cutover and record it.
+- Confirm the MongoDB **volume names currently mounted**. They must match the ones the new
+  Compose files will use (`goat-it-<env>_<volume>`), otherwise the new stack starts on an
+  **empty** database. Step 4 checks this again.
+- Set the CI Nginx image (`scripts/check-nginx.sh`) close to the VPS Nginx version.
 
 ## 1. Archive the current state
 
 ```bash
 ssh werewolves-assistant '
+  umask 077
   tar -czf /home/debian/goat-it-pre-cutover-$(date -u +%Y%m%dT%H%M%SZ).tar.gz \
     /home/debian/goat-it \
     /etc/nginx/sites-available/goat-it.fr \
@@ -31,95 +72,144 @@ ssh werewolves-assistant '
 '
 ```
 
-Copy the archive and a dump of the crontab off-server. Do not commit it.
+The archive contains the old secrets. Copy it (and the crontab dump) off-server **encrypted**, then
+delete it from the VPS once the cutover is stable. Do not commit it.
 
-## 2. Create the secret files
+## 2. Create the secret files with NEW values
+
+The old values lived in files that were readable by other users (see #7). Do not carry them over:
+rotate them now, preproduction first.
 
 ```bash
 ssh werewolves-assistant '
-  install -d -m 700 /home/debian/goat-it-secrets
+  umask 077
+  install -d -m 700 /home/debian/goat-it-secrets /home/debian/goat-it-state
   install -m 600 /dev/null /home/debian/goat-it-secrets/production.env
   install -m 600 /dev/null /home/debian/goat-it-secrets/preproduction.env
 '
 ```
 
-Populate them from the current Compose files and the off-server secret store. The variable names are
-listed in `env/production.env.example` and `env/preproduction.env.example`.
+Fill them from `env/*.env.example` with freshly generated values (different per environment) and
+the image tags recorded in step 0. Rotation notes:
+
+- `ADMIN_API_KEY` / `GAME_API_KEY` are used by the API and the matching web application only; the
+  deployment recreates both together.
+- `API_KEY_HMAC_SECRET` signs API keys: follow the API repository's key semantics before rotating
+  it in production.
+- The deploy scripts refuse placeholder values and any mode other than `600`.
 
 ## 3. Clone the repository
 
+Add an SSH alias so the dedicated deploy key is the only identity offered:
+
 ```bash
 ssh werewolves-assistant '
-  git clone git@github.com:antoinezanardi/goat-it-infra.git /home/debian/goat-it-infra
+  umask 077
+  cat >> /home/debian/.ssh/config <<"EOF"
+Host github-goat-it-infra
+  HostName github.com
+  User git
+  IdentityFile /home/debian/.ssh/goat_it_infra_readonly
+  IdentitiesOnly yes
+EOF
+  git clone git@github-goat-it-infra:antoinezanardi/goat-it-infra.git /home/debian/goat-it-infra
 '
 ```
 
-Use a read-only deploy key. The checkout must be owned by `debian`.
+The key must be **read-only** (a GitHub deploy key without write access). The checkout must be
+owned by `debian`.
 
 ## 4. Prove there is no configuration drift
 
-On the VPS, compare the rendered old and new configuration:
-
-```bash
-cd /home/debian/goat-it/production
-docker compose -p goat-it-production config > /tmp/old-production.yml
-
-cd /home/debian/goat-it-infra
-docker compose \
-  --env-file /home/debian/goat-it-secrets/production.env \
-  -f compose/production/docker-compose.yml \
-  -p goat-it-production config > /tmp/new-production.yml
-
-diff -u /tmp/old-production.yml /tmp/new-production.yml
-```
-
-Repeat for preproduction. Expected differences are limited to the source path and, if the old file
-still has secrets inline, the way the values are supplied. Service names, networks, volumes, ports
-and resolved values must match.
-
-## 5. Install compatibility wrappers
-
-Replace the old update scripts with wrappers so the existing application workflows keep working:
+Compare the rendered old and new configuration. The output contains resolved secrets, so keep it
+in a private temporary directory and compare with secret values masked:
 
 ```bash
 ssh werewolves-assistant '
+  umask 077
+  tmp="$(mktemp -d)"; trap "rm -rf \"$tmp\"" EXIT
+  mask() { sed -E "s/^( *(API_KEY_HMAC_SECRET|ADMIN_API_KEY|GAME_API_KEY|SENTRY_DSN|NUXT_PUBLIC_SENTRY_DSN|NUXT_GOAT_IT_API_ADMIN_KEY|NUXT_GOAT_IT_API_GAME_KEY): ).*/\1<masked>/"; }
+
+  cd /home/debian/goat-it/production
+  docker compose -p goat-it-production config | mask > "$tmp/old-production.yml"
+
+  cd /home/debian/goat-it-infra
+  docker compose \
+    --env-file /home/debian/goat-it-secrets/production.env \
+    -f compose/production/docker-compose.yml \
+    -p goat-it-production config | mask > "$tmp/new-production.yml"
+
+  diff -u "$tmp/old-production.yml" "$tmp/new-production.yml"
+'
+```
+
+Repeat for preproduction. Expected differences are limited to the source path and the masked
+values. Service names, networks, volumes, ports and image references must match.
+
+Then verify **MongoDB volume continuity** explicitly (a rendered diff can hide a project-name
+mistake):
+
+```bash
+ssh werewolves-assistant '
+  docker inspect goat-it-mongodb-production --format "{{range .Mounts}}{{.Name}}{{end}}"
+  cd /home/debian/goat-it-infra && docker compose \
+    --env-file /home/debian/goat-it-secrets/production.env \
+    -f compose/production/docker-compose.yml -p goat-it-production \
+    config --format json | jq -r ".volumes[].name"
+'
+```
+
+The two names must be identical.
+
+## 5. Install compatibility wrappers
+
+Replace the old update scripts with wrappers so the existing application workflows keep working.
+The wrappers **must pull**, otherwise a release publishes a new image that never reaches the VPS
+while the application's post-deploy probe (liveness only) stays green:
+
+```bash
+ssh werewolves-assistant '
+  umask 022
   cat > /home/debian/goat-it/update-production-containers.sh <<"EOF"
 #!/bin/bash
 set -euo pipefail
-exec /home/debian/goat-it-infra/scripts/deploy-stack.sh production
+exec /home/debian/goat-it-infra/scripts/deploy-stack.sh --pull production
 EOF
   cat > /home/debian/goat-it/update-preproduction-containers.sh <<"EOF"
 #!/bin/bash
 set -euo pipefail
-exec /home/debian/goat-it-infra/scripts/deploy-stack.sh preproduction
+exec /home/debian/goat-it-infra/scripts/deploy-stack.sh --pull preproduction
 EOF
-  chmod +x /home/debian/goat-it/update-production-containers.sh
-  chmod +x /home/debian/goat-it/update-preproduction-containers.sh
+  chmod 755 /home/debian/goat-it/update-production-containers.sh
+  chmod 755 /home/debian/goat-it/update-preproduction-containers.sh
 '
 ```
 
-The original scripts remain in the archive.
+Adapt them to whatever else the old scripts did (read in the preconditions). Do **not** add a global
+`docker image prune -a --force`. The original scripts remain in the archive.
 
 ## 6. Preproduction cutover
 
-- [ ] Confirm the preproduction secret file is complete.
+- [ ] Confirm the preproduction secret file is complete and mode `600`.
 - [ ] Run `./scripts/deploy-stack.sh preproduction`.
-- [ ] Confirm no container was recreated if the rendered configuration is unchanged.
+- [ ] Confirm only containers affected by the rotated secrets were recreated.
 - [ ] Run `./scripts/health-check.sh preproduction`.
-- [ ] Trigger a no-op deployment from one application repository and confirm it still works.
+- [ ] Trigger a deployment from one application repository and confirm the new image is the one
+      running (`docker inspect` image ID or the history log), not just that the URL answers.
 - [ ] Verify `https://staging.goat-it.fr/`, `https://admin.staging.goat-it.fr/` and
       `https://api.staging.goat-it.fr/health`.
 
 ## 7. Production cutover
 
-- [ ] Confirm the production secret file is complete.
+- [ ] Confirm the production secret file is complete and mode `600`.
 - [ ] Run `./scripts/deploy-stack.sh production`.
-- [ ] Confirm no container was recreated if the rendered configuration is unchanged.
+- [ ] Confirm only containers affected by the rotated secrets were recreated.
 - [ ] Run `./scripts/health-check.sh production`.
-- [ ] Trigger a no-op deployment from one application repository and confirm it still works.
+- [ ] Trigger a deployment from one application repository and confirm the new image is running.
 - [ ] Verify `https://goat-it.fr/`, `https://admin.goat-it.fr/` and
       `https://api.goat-it.fr/health`.
 - [ ] Verify MongoDB data is still present.
+- [ ] Run the read-only checks in [security-model.md](security-model.md#verifying-the-vps).
 
 ## 8. Rollback rehearsal
 
@@ -131,6 +221,8 @@ The original scripts remain in the archive.
 ## 9. Close-out
 
 - [ ] Remove or archive the old Compose files only after a stable period.
-- [ ] Keep the `.bak` files until the production cutover has been stable for at least one release.
+- [ ] Keep the `.bak` files until the production cutover has been stable for at least one release,
+      then delete them and the pre-cutover archive from the VPS (they contain the old secrets).
+- [ ] Confirm the old secrets are revoked everywhere they were used.
 - [ ] Update the application repositories to point at this repository.
 - [ ] Record the cutover result on issue #2.

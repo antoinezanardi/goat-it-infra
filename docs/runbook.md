@@ -1,6 +1,8 @@
 # Goat It Infrastructure Runbook
 
-Operational procedures for the Goat It stack on the `werewolves-assistant` VPS.
+Operational procedures for the Goat It stack on the `werewolves-assistant` VPS. See
+[architecture.md](architecture.md) for the big picture and [security-model.md](security-model.md)
+for what each control protects.
 
 ## Paths and prerequisites
 
@@ -8,9 +10,11 @@ Operational procedures for the Goat It stack on the `werewolves-assistant` VPS.
 |---|---|
 | Deploy user | `debian` |
 | Repository checkout | `/home/debian/goat-it-infra` |
-| Secrets | `/home/debian/goat-it-secrets/{production,preproduction}.env` |
-| MongoDB backups | `/home/debian/backups/goat-it/<environment>` |
+| Secrets | `/home/debian/goat-it-secrets/{production,preproduction}.env` (file `600`, directory `700`) |
+| State (tags, history, lock) | `/home/debian/goat-it-state/` (`700`, no secrets) |
+| MongoDB backups | `/home/debian/backups/goat-it/<environment>` (`700`, files `600`) |
 | Nginx backups | `/var/backups/goat-it-nginx/<timestamp>` |
+| Admin Basic Auth file | `/etc/nginx/.htpasswd_admin` |
 | Production Compose project | `goat-it-production` |
 | Preproduction Compose project | `goat-it-preproduction` |
 
@@ -21,33 +25,40 @@ six Goat It vhosts listed in `nginx/sites-available/`.
 
 ### From GitHub
 
-- Merging to `main` runs `deploy-preproduction.yml` after validation.
-- `deploy-production.yml` is manual and uses the `production` environment.
+- Merging to `main` runs `deploy-preproduction.yml` after validation. It deploys that exact commit.
+- `deploy-production.yml` is manual: dispatch it **from `main`** and type the full 40-character SHA
+  of the commit to deploy. The run refuses if it differs from the dispatched commit, and the VPS
+  refuses unless it is the tip of `origin/main`.
 - Both deploy jobs are disabled until the repository variable `INFRA_DEPLOY_ENABLED` is `true`.
 
 ### Manually, from the VPS
 
 ```bash
 cd /home/debian/goat-it-infra
-./scripts/sync-checkout.sh
+./scripts/sync-checkout.sh            # tip of origin/main
 ./scripts/deploy-stack.sh preproduction
 ```
 
 Then, when preproduction is verified:
 
 ```bash
+./scripts/sync-checkout.sh --require-tip "$(git rev-parse HEAD)"   # fails if main moved
 ./scripts/deploy-stack.sh production
 ```
 
-`deploy-stack.sh`:
+`sync-checkout.sh <sha>` deploys an older commit **only if it is on `origin/main`**, which is how
+you roll back (see section 5). `deploy-stack.sh`:
 
+- refuses to run when the secrets file is not `600`/`400`, not owned by you, or still contains
+  placeholder values (it names the variables, never prints values);
+- takes a lock, so a second deployment fails immediately instead of racing;
 - validates the Compose model with the environment file;
 - runs `docker compose up -d --remove-orphans`;
-- prints the container status;
-- runs the health checks;
-- does **not** pull images;
-- does **not** run `docker compose down`;
-- does **not** prune images.
+- prints the container status and runs the health checks;
+- records who/when/which commit and the image IDs before and after in
+  `/home/debian/goat-it-state/deploy-history.log`;
+- does **not** pull images unless you pass `--pull` (only `api`, `web-admin`, `web-game`);
+- does **not** run `docker compose down`, and does **not** prune images.
 
 ### Manually, from a workstation
 
@@ -67,14 +78,25 @@ cd /home/debian/goat-it-infra
 ./scripts/deploy-service.sh preproduction web-game develop
 ```
 
-The third argument is optional. Without it, the tag from the matching environment file is used.
-The script pulls only the target image and recreates only that service with `--no-deps`.
+The third argument is optional. Without it, the tag already in effect is used. The script pulls
+only the target image and recreates only that service with `--no-deps`. When the service is
+healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`; later
+`deploy-stack.sh` runs load that file after the secrets file, so they keep your tag instead of
+reverting to the one in the secrets file. A failed deployment records nothing.
+
+To see what ran before (and its image ID, for a rollback to a mutable tag):
+
+```bash
+grep 'service=api' /home/debian/goat-it-state/deploy-history.log | tail
+```
 
 To roll back a service, pass the previous tag:
 
 ```bash
 ./scripts/deploy-service.sh production api 1.2.2
 ```
+
+Prefer immutable release tags; a rollback to `latest` or `develop` cannot restore what ran before.
 
 ## 3. Health checks
 
@@ -91,6 +113,10 @@ The checks hit loopback ports, not the public domains:
 | `api` | `http://127.0.0.1:9696/health` | `http://127.0.0.1:9494/health` |
 | `web-admin` | `http://127.0.0.1:3006/` | `http://127.0.0.1:3004/` |
 | `web-game` | `http://127.0.0.1:3007/healthz` | `http://127.0.0.1:3005/healthz` |
+
+`/health` is the API's **readiness** probe (it also checks MongoDB). The API container's own
+Docker healthcheck deliberately uses the **liveness** endpoint `GET /`, so a database outage does
+not mark it unhealthy; do not "fix" it to `/health`.
 
 The web-admin and web-game image healthchecks currently resolve `localhost` to IPv6 while the
 applications listen on IPv4. The loopback HTTP checks above still prove that the apps answer.
@@ -111,15 +137,21 @@ review the change before applying it.
 
 The script:
 
-- validates that all six source files exist;
+- validates that all six source files exist and takes a lock;
 - backs up the current `sites-available` files under `/var/backups/goat-it-nginx/`;
 - installs the repository versions;
 - recreates the `sites-enabled` symlinks;
 - runs `nginx -t`;
 - reloads Nginx only if the test passes;
-- restores the previous files and reloads on failure;
+- restores the previous files and reloads on failure (a regression test covers this);
 - refuses to replace a non-symlink in `sites-enabled`;
 - never touches vhosts outside the Goat It list.
+
+CI parses the six vhosts with `nginx -t` against dummy TLS material, but the VPS Nginx version
+can differ from the CI image: check `nginx -v` on the VPS when bumping the CI image.
+
+`admin.goat-it.fr` needs `/etc/nginx/.htpasswd_admin`, which is **not** in Git. Without it the
+vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-data`, mode `640`.
 
 ### Certbot
 
@@ -131,18 +163,19 @@ diff. Phase 3 covers switching to `certbot certonly --webroot` so Certbot stops 
 
 ### Configuration rollback
 
-Preferred: revert the change in Git, merge, and deploy the previous commit.
+Preferred: revert the change in Git, merge to `main`, and deploy the new tip.
 
-Emergency, on the VPS:
+Emergency, on the VPS (the target must be an earlier commit already on `main`):
 
 ```bash
 cd /home/debian/goat-it-infra
 git log --oneline -5
-git reset --hard <previous-commit>
+./scripts/sync-checkout.sh <previous-sha>
 ./scripts/deploy-stack.sh production
 ```
 
-After the emergency, restore the checkout to `main` with `./scripts/sync-checkout.sh`.
+The next preproduction deployment moves the checkout back to the tip of `main`, so commit the
+revert promptly; the history log shows what was deployed when.
 
 ### Image rollback
 
@@ -157,7 +190,7 @@ Do not use a global `docker image prune -a --force`; keep previous images availa
 Re-run the script from the previous commit:
 
 ```bash
-git reset --hard <previous-commit>
+./scripts/sync-checkout.sh <previous-sha>
 sudo ./scripts/apply-nginx.sh
 ```
 
@@ -178,7 +211,9 @@ The real files are:
 /home/debian/goat-it-secrets/preproduction.env
 ```
 
-They must be owned by `debian` and use mode `600`.
+They must be owned by `debian`, mode `600`, in a `700` directory; the deploy scripts stop
+otherwise. Generate values with `openssl rand -base64 48` (HMAC secret) and `openssl rand -hex 24`
+(API keys), different per environment.
 
 ### Rotating a secret
 
@@ -193,12 +228,16 @@ They must be owned by `debian` and use mode `600`.
 the API repository's key semantics; do not rotate it blindly in production.
 
 `ADMIN_API_KEY` and `GAME_API_KEY` are used by both the API and the corresponding web application,
-so update the env file and recreate both services in the same deployment.
+so update the env file and recreate both services in the same deployment
+(`./scripts/deploy-stack.sh <environment>`).
+
+Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpasswd_admin`.
 
 ### Adding a new variable
 
 1. Add it to the Compose file with `${VAR:?VAR is required}`.
-2. Add it to both `env/*.env.example` files with a placeholder.
+2. Add it to both `env/*.env.example` files with a placeholder, and to
+   `scripts/check-env-examples.sh` (it fails CI until you do).
 3. Add the real value to both server env files.
 4. Deploy and verify.
 
@@ -211,8 +250,14 @@ so update the env file and recreate both services in the same deployment.
 ./scripts/backup-mongodb.sh preproduction
 ```
 
-Files are written to `/home/debian/backups/goat-it/<environment>/` and pruned after 14 days by
-default. Override with `GOAT_IT_BACKUP_RETENTION_DAYS`.
+Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`, files `600`),
+verified with `gzip -t`, and older ones are pruned after 14 days by default (only after a
+verified new backup). Override with `GOAT_IT_BACKUP_RETENTION_DAYS`.
+
+Backups on the same disk do not survive losing the VPS. Set `GOAT_IT_BACKUP_POST_HOOK` to an
+executable that **encrypts** the file and uploads it off-site, and `GOAT_IT_BACKUP_PING_URL` to a
+dead-man's-switch URL that alerts when pings stop. A backup is not real until a restore has been
+rehearsed.
 
 ### Verify a backup
 
@@ -227,22 +272,21 @@ gzip -t /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
 docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.getCollectionNames()'
 ```
 
-The script refuses to target the live `goat-it` database. This is deliberate.
+The script refuses to target the live `goat-it` database. This is deliberate. Do not restore
+production data into preproduction while `admin.staging.goat-it.fr` is unprotected.
 
 ### Live restore (destructive)
 
 Only after taking a fresh backup and getting explicit approval:
 
 ```bash
-docker cp /home/debian/backups/goat-it/production/<backup>.archive.gz \
-  goat-it-mongodb-production:/tmp/goat-it-restore.archive.gz
-docker exec goat-it-mongodb-production mongorestore \
-  --archive=/tmp/goat-it-restore.archive.gz \
+docker exec -i goat-it-mongodb-production mongorestore \
+  --archive \
   --gzip \
   --drop \
   --nsFrom='goat-it.*' \
-  --nsTo='goat-it.*'
-docker exec goat-it-mongodb-production rm -f /tmp/goat-it-restore.archive.gz
+  --nsTo='goat-it.*' \
+  < /home/debian/backups/goat-it/production/<backup>.archive.gz
 ```
 
 `--drop` removes the existing collections in the target database before restoring them.
@@ -255,11 +299,15 @@ For a new VPS:
 2. Install Nginx, Certbot and fail2ban.
 3. Restore DNS and issue/reuse TLS certificates under `/etc/letsencrypt`.
 4. Clone this repository to `/home/debian/goat-it-infra` with the deploy key.
-5. Recreate `/home/debian/goat-it-secrets/*.env` from the off-server secret backup, mode `600`.
-6. Start the stack: `./scripts/deploy-stack.sh production`.
-7. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
-8. Restore the latest MongoDB backup.
-9. Run the health checks and verify all six domains.
+5. Recreate `/home/debian/goat-it-secrets/*.env` from the off-server secret backup (mode `600`,
+   directory `700`) and `/etc/nginx/.htpasswd_admin`.
+6. Create `/home/debian/goat-it-state/` (`700`) and set the image tags that were running (the
+   history log or password-manager notes) with `deploy-service.sh`; pin them, do not rely on `latest`.
+7. Create the MongoDB volumes (their names are legacy and must not be renamed: renaming creates
+   an empty database) and start the stack: `./scripts/deploy-stack.sh --pull production`.
+8. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
+9. Restore the latest off-site MongoDB backup.
+10. Run the health checks and verify all six domains.
 
 Never recreate MongoDB data from memory; use the backup and verify it before declaring recovery
 complete.
@@ -268,13 +316,19 @@ complete.
 
 | Symptom | Check |
 |---|---|
-| `Missing or unreadable environment file` | The secret file path and `chmod 600` |
+| `Missing or unreadable environment file` | The secret file path |
+| `has mode 644; expected 600` | `chmod 600` the file; `chmod 700` its directory |
+| `still contains example placeholder values for: ...` | Replace those variables in the server env file |
 | `required variable is missing` | Add the variable to the server env file |
+| `Another operation holds ...deploy.lock` | A deployment is running; wait, or check `ps` before removing anything |
+| `is not on origin/main` / `is not the tip` | Merge the commit to `main`; for production, re-dispatch from the current tip |
 | `permission denied` on Docker | The deploy user is in the `docker` group |
 | API unhealthy | `docker logs --tail 200 goat-it-api-production`; `curl http://127.0.0.1:9696/health` |
 | Nginx test fails | The script restores the previous files; inspect `/var/backups/goat-it-nginx/` |
+| `admin.goat-it.fr` answers 500 | `/etc/nginx/.htpasswd_admin` is missing or unreadable by Nginx |
 | Rate limits merge clients | Recheck `TRUST_PROXY` against the Compose network gateway |
 | Web containers show unhealthy | Known IPv6 `localhost` healthcheck issue; phase 6 |
+| Config deploy reverted an image | Should not happen: check `/home/debian/goat-it-state/<env>.images.env` |
 
 ### Check the Compose network gateway
 
@@ -283,8 +337,8 @@ docker network inspect goat-it-production_goat-it-network-production \
   --format '{{(index .IPAM.Config 0).Gateway}}'
 ```
 
-The value must match `TRUST_PROXY` in `compose/production/docker-compose.yml`. The preproduction
-equivalent is `172.18.0.1`.
+The value must match `TRUST_PROXY` in `compose/production/docker-compose.yml` (CI enforces this
+for the committed files). The preproduction equivalent is `172.18.0.1`.
 
 ## 10. Break-glass
 
@@ -299,3 +353,6 @@ cd /home/debian/goat-it-infra
 
 If the checkout itself is unavailable, the previous `/home/debian/goat-it` directory is kept as a
 compatibility wrapper until phase 2 is complete.
+
+If a GitHub ruleset blocks an urgent fix on `main`, follow the temporary-bypass procedure used in
+`goat-it-api/docs/ci-cd.md`: add the bypass, merge, and remove it within 24 hours.
