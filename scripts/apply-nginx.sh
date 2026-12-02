@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+readonly REPO_ROOT
+SOURCE_DIR="$REPO_ROOT/nginx/sites-available"
+readonly SOURCE_DIR
+
+NGINX_AVAILABLE="/etc/nginx/sites-available"
+readonly NGINX_AVAILABLE
+NGINX_ENABLED="/etc/nginx/sites-enabled"
+readonly NGINX_ENABLED
+BACKUP_ROOT="/var/backups/goat-it-nginx"
+readonly BACKUP_ROOT
+NGINX_BIN="${NGINX_BIN:-/usr/sbin/nginx}"
+readonly NGINX_BIN
+SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-/usr/bin/systemctl}"
+readonly SYSTEMCTL_BIN
+
+FILES=(
+  "goat-it.fr"
+  "staging.goat-it.fr"
+  "admin.goat-it.fr"
+  "admin.staging.goat-it.fr"
+  "api.goat-it.fr"
+  "api.staging.goat-it.fr"
+)
+readonly FILES
+
+usage() {
+  echo "Usage: $0 [--dry-run]" >&2
+}
+
+if [[ $# -gt 1 ]]; then
+  usage
+  exit 2
+fi
+if [[ $# -eq 1 && "${1:-}" != "--dry-run" ]]; then
+  usage
+  exit 2
+fi
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  DRY_RUN=1
+fi
+readonly DRY_RUN
+
+for file in "${FILES[@]}"; do
+  if [[ ! -f "$SOURCE_DIR/$file" ]]; then
+    echo "Missing source file: $SOURCE_DIR/$file" >&2
+    exit 1
+  fi
+done
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  STATUS=0
+  for file in "${FILES[@]}"; do
+    if [[ ! -f "$NGINX_AVAILABLE/$file" ]]; then
+      echo "Would install new file: $NGINX_AVAILABLE/$file"
+      STATUS=1
+      continue
+    fi
+    if ! diff -u "$NGINX_AVAILABLE/$file" "$SOURCE_DIR/$file"; then
+      STATUS=1
+    fi
+  done
+  exit "$STATUS"
+fi
+
+if [[ "$EUID" -ne 0 ]]; then
+  echo "Run this script with sudo, or use --dry-run." >&2
+  exit 1
+fi
+if [[ ! -x "$NGINX_BIN" ]]; then
+  echo "Nginx binary is not executable: $NGINX_BIN" >&2
+  exit 1
+fi
+if [[ ! -x "$SYSTEMCTL_BIN" ]]; then
+  echo "systemctl binary is not executable: $SYSTEMCTL_BIN" >&2
+  exit 1
+fi
+
+for file in "${FILES[@]}"; do
+  if [[ -e "$NGINX_ENABLED/$file" && ! -L "$NGINX_ENABLED/$file" ]]; then
+    echo "Refusing to replace non-symlink: $NGINX_ENABLED/$file" >&2
+    exit 1
+  fi
+done
+
+CHANGED=0
+for file in "${FILES[@]}"; do
+  if [[ ! -f "$NGINX_AVAILABLE/$file" ]] || ! cmp -s "$SOURCE_DIR/$file" "$NGINX_AVAILABLE/$file"; then
+    CHANGED=1
+  fi
+  if [[ -L "$NGINX_ENABLED/$file" ]]; then
+    if [[ "$(readlink "$NGINX_ENABLED/$file")" != "$NGINX_AVAILABLE/$file" ]]; then
+      CHANGED=1
+    fi
+  else
+    CHANGED=1
+  fi
+done
+
+if [[ "$CHANGED" -eq 0 ]]; then
+  echo "Nginx configuration is already up to date."
+  exit 0
+fi
+
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+readonly STAMP
+BACKUP_DIR="$BACKUP_ROOT/$STAMP"
+readonly BACKUP_DIR
+mkdir -p "$BACKUP_DIR"
+
+declare -A AVAILABLE_STATE=()
+declare -A ENABLED_STATE=()
+
+for file in "${FILES[@]}"; do
+  if [[ -f "$NGINX_AVAILABLE/$file" ]]; then
+    cp -a "$NGINX_AVAILABLE/$file" "$BACKUP_DIR/$file"
+    AVAILABLE_STATE["$file"]="present"
+  else
+    AVAILABLE_STATE["$file"]="absent"
+  fi
+
+  if [[ -L "$NGINX_ENABLED/$file" ]]; then
+    ENABLED_STATE["$file"]="$(readlink "$NGINX_ENABLED/$file")"
+  else
+    ENABLED_STATE["$file"]=""
+  fi
+done
+
+restore_files() {
+  local file
+  for file in "${FILES[@]}"; do
+    if [[ "${AVAILABLE_STATE[$file]:-absent}" == "present" ]]; then
+      install -m 0644 "$BACKUP_DIR/$file" "$NGINX_AVAILABLE/$file"
+    else
+      rm -f "$NGINX_AVAILABLE/$file"
+    fi
+
+    if [[ -n "${ENABLED_STATE[$file]:-}" ]]; then
+      ln -sfn "${ENABLED_STATE[$file]}" "$NGINX_ENABLED/$file"
+    else
+      rm -f "$NGINX_ENABLED/$file"
+    fi
+  done
+}
+
+cleanup_on_error() {
+  local exit_code
+  exit_code=$?
+  if [[ "$exit_code" -ne 0 ]]; then
+    echo "Applying Nginx configuration failed; restoring previous files." >&2
+    restore_files
+    "$NGINX_BIN" -t || true
+    "$SYSTEMCTL_BIN" reload nginx || true
+  fi
+}
+trap cleanup_on_error EXIT
+
+for file in "${FILES[@]}"; do
+  install -m 0644 "$SOURCE_DIR/$file" "$NGINX_AVAILABLE/$file"
+  ln -sfn "$NGINX_AVAILABLE/$file" "$NGINX_ENABLED/$file"
+done
+
+"$NGINX_BIN" -t
+"$SYSTEMCTL_BIN" reload nginx
+
+trap - EXIT
+echo "Nginx configuration applied. Previous files: $BACKUP_DIR"
