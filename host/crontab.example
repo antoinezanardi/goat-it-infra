@@ -1,0 +1,9 @@
+# Goat It MongoDB backups.
+#
+# Install with `crontab -e` as the deploy user after creating the log directory:
+#   mkdir -p /home/debian/backups/goat-it
+#
+# The scripts create the environment subdirectories and prune files older than 14 days.
+
+15 3 * * * /home/debian/goat-it-infra/scripts/backup-mongodb.sh production >> /home/debian/backups/goat-it/production.log 2>&1
+20 3 * * * /home/debian/goat-it-infra/scripts/backup-mongodb.sh preproduction >> /home/debian/backups/goat-it/preproduction.log 2>&1

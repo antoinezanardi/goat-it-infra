@@ -1,0 +1,10 @@
+[nginx-admin-goat]
+enabled  = true
+port     = http,https
+filter   = nginx-admin-auth
+logpath  = /var/log/nginx/admin_goat_error.log
+maxretry = 1
+findtime = 600
+bantime  = 360000
+backend  = auto
+allowipv6 = auto

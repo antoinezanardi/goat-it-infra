@@ -1,0 +1,13 @@
+# Optional: allow the deploy user to apply the Goat It Nginx vhosts without a password.
+#
+# Install a root-owned copy of the script first:
+#   sudo install -m 0755 /home/debian/goat-it-infra/scripts/apply-nginx.sh /usr/local/sbin/goat-it-apply-nginx
+#
+# Validate and install this file:
+#   sudo visudo -cf host/sudoers/goat-it-nginx
+#   sudo install -m 0440 host/sudoers/goat-it-nginx /etc/sudoers.d/goat-it-nginx
+#
+# Only grant this if automated Nginx application is required. The script still reads the vhosts
+# from the deploy user's checkout; the Docker group is already root-equivalent on this host.
+
+debian ALL=(root) NOPASSWD: /usr/local/sbin/goat-it-apply-nginx
