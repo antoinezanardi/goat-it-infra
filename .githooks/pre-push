@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Local guard (install with `make hooks`): fast consistency checks before anything leaves the machine.
+cd "$(git rev-parse --show-toplevel)"
+
+scripts/check-tracked-env-files.sh
+scripts/check-env-examples.sh
+scripts/check-consistency.sh

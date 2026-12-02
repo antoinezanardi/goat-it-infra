@@ -1,0 +1,33 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices"
+  ],
+  "pinDigests": true,
+  "minimumReleaseAge": "3 days",
+  "osvVulnerabilityAlerts": true,
+  "semanticCommits": "enabled",
+  "assignees": [
+    "antoinezanardi"
+  ],
+  "reviewers": [
+    "antoinezanardi"
+  ],
+  "dependencyDashboardApproval": false,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Container images referenced from scripts, the Makefile and hooks. Review Nginx bumps against the version running on the VPS.",
+      "managerFilePatterns": [
+        "/^scripts/check-nginx\\.sh$/",
+        "/^tests/run\\.sh$/",
+        "/^Makefile$/",
+        "/^\\.githooks/"
+      ],
+      "matchStrings": [
+        "(?<depName>nginx|debian|koalaman/shellcheck|rhysd/actionlint|zricethezav/gitleaks):(?<currentValue>[A-Za-z0-9._-]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}

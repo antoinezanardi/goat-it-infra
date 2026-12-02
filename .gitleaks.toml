@@ -1,0 +1,18 @@
+# Extends the default ruleset; there are deliberately no allow-lists for real-looking values.
+title = "goat-it-infra"
+
+[extend]
+useDefault = true
+
+# Catches `NAME=value` assignments of secrets that the entropy-based default rules can miss
+# (for example a short, human-chosen API key in a copied env file).
+[[rules]]
+id = "goat-it-env-secret-assignment"
+description = "Secret-looking environment assignment with a real-looking value"
+regex = '''(?i)\b[A-Z0-9_]*(?:SECRET|API_KEY|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*['"]?([A-Za-z0-9+/_\-.]{12,})['"]?'''
+secretGroup = 1
+keywords = ["secret", "api_key", "password", "passwd", "token", "private_key"]
+
+  [[rules.allowlists]]
+  description = "Documented placeholders and variable references are not secrets"
+  regexes = ['''CHANGE_ME''', '''replace-with-[a-z-]+''', '''changeme''', '''\$\{[A-Z_]+''', '''\$\([^)]*\)''', '''\$[A-Za-z_][A-Za-z0-9_]*''']

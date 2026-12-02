@@ -2,6 +2,11 @@ name: 🚀 Deploy To Production Workflow
 
 on:
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full 40-character SHA of the commit to deploy. Must be the current tip of main."
+        required: true
+        type: string
 
 concurrency:
   group: deploy-production
@@ -17,9 +22,10 @@ jobs:
 
   deploy-to-production:
     name: Deploy to production server 🚀
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
-    if: vars.INFRA_DEPLOY_ENABLED == 'true'
+    # Only main may deploy: a workflow_dispatch from another branch must never reach the VPS.
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
     timeout-minutes: 10
     environment:
       name: production
@@ -27,8 +33,24 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Confirm the requested commit 🔎
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.sha }}
+        run: |
+          if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Input 'sha' must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if [[ "$REQUESTED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Requested $REQUESTED_SHA but this run was dispatched from $GITHUB_SHA. Dispatch from main at that commit."
+            exit 1
+          fi
+
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Deploy to production server 🚀
         uses: ./.github/actions/deploy
@@ -37,6 +59,7 @@ jobs:
           ssh-user: ${{ secrets.PRODUCTION_SERVER_SSH_USER }}
           ssh-server-address: ${{ secrets.PRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
+          # Typed-SHA confirmation (validated above); the VPS also requires it to be the tip of main.
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/sync-checkout.sh &&
+            /home/debian/goat-it-infra/scripts/sync-checkout.sh --require-tip ${{ inputs.sha }} &&
             /home/debian/goat-it-infra/scripts/deploy-stack.sh production

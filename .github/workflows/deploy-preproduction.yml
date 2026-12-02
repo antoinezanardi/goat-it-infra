@@ -26,9 +26,10 @@ jobs:
 
   deploy-to-preproduction:
     name: Deploy to preproduction server 🚀
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: validate
-    if: vars.INFRA_DEPLOY_ENABLED == 'true'
+    # Only main may deploy: a workflow_dispatch from another branch must never reach the VPS.
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
     timeout-minutes: 10
     environment:
       name: preproduction
@@ -37,7 +38,9 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Deploy to preproduction server 🚀
         uses: ./.github/actions/deploy
@@ -46,6 +49,7 @@ jobs:
           ssh-user: ${{ secrets.PREPRODUCTION_SERVER_SSH_USER }}
           ssh-server-address: ${{ secrets.PREPRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
+          # The exact validated commit is deployed; the VPS refuses it unless it is on origin/main.
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/sync-checkout.sh &&
+            /home/debian/goat-it-infra/scripts/sync-checkout.sh ${{ github.sha }} &&
             /home/debian/goat-it-infra/scripts/deploy-stack.sh preproduction

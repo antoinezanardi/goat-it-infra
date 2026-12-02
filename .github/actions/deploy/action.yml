@@ -63,9 +63,7 @@ runs:
           echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"
           echo "SSH_AGENT_PID=$SSH_AGENT_PID"
         } >> "$GITHUB_ENV"
-        printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/goat_it_infra_deploy
-        chmod 600 ~/.ssh/goat_it_infra_deploy
-        ssh-add ~/.ssh/goat_it_infra_deploy
+        printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
 
     - name: Run remote command
       shell: bash
@@ -77,6 +75,7 @@ runs:
         ssh \
           -o BatchMode=yes \
           -o ConnectTimeout=15 \
+          -o ServerAliveInterval=30 \
           -o StrictHostKeyChecking=yes \
           "$SSH_USER@$SSH_SERVER_ADDRESS" \
           "$REMOTE_COMMAND"
@@ -85,7 +84,7 @@ runs:
       if: always()
       shell: bash
       run: |
-        rm -f ~/.ssh/goat_it_infra_deploy
+        # The key only ever lived in the agent's memory; stopping the agent discards it.
         if [[ -n "${SSH_AGENT_PID:-}" ]]; then
           ssh-agent -k || true
         fi

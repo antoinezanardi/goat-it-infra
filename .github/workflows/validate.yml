@@ -2,6 +2,20 @@ name: ✅ Validate Configuration Workflow
 
 on:
   pull_request:
+  # Safety net for pushes that deploy-preproduction.yml does not already validate (it calls this
+  # workflow for the paths below). Without it, a direct push touching only nginx/, env/, docs/ or
+  # compose/production/ would get no validation and no secret scan.
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "compose/preproduction/**"
+      - "scripts/**"
+      - ".github/actions/deploy/**"
+      - ".github/workflows/deploy-preproduction.yml"
+      - ".github/workflows/validate.yml"
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_call:
   workflow_dispatch:
 
@@ -15,13 +29,15 @@ permissions:
 jobs:
   lint-workflows:
     name: Lint GitHub Workflows 🐙
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Lint workflows with actionlint 🐙
         uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
@@ -37,15 +53,25 @@ jobs:
         shell: bash
         run: python3 scripts/check-workflow-run-expressions.py
 
+      - name: Audit workflows with zizmor 🌈
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          advanced-security: "false"
+          annotations: "true"
+          min-severity: medium
+
   validate-tracked-env-files:
     name: Check tracked env files 🔐
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check tracked env files 🔐
         shell: bash
@@ -57,29 +83,33 @@ jobs:
 
   shellcheck:
     name: ShellCheck Scripts 🐚
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run ShellCheck 🐚
         shell: bash
         run: |
           shellcheck --version
-          shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh
+          shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh .githooks/*
 
   validate-compose:
     name: Validate Compose Files 🐳
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate production Compose file 🐳
         shell: bash
@@ -95,13 +125,15 @@ jobs:
 
   script-tests:
     name: Script Tests 🧪
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run script tests 🧪
         shell: bash
@@ -109,51 +141,36 @@ jobs:
 
   validate-nginx:
     name: Validate Nginx Configuration 🌐
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Prepare dummy TLS material 🔐
+      - name: Parse the vhosts with nginx -t 🌐
         shell: bash
-        run: |
-          mkdir -p .ci/nginx/live/goat-it.fr
-          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
-            -subj "/CN=goat-it.fr" \
-            -keyout .ci/nginx/live/goat-it.fr/privkey.pem \
-            -out .ci/nginx/live/goat-it.fr/fullchain.pem
-          : > .ci/nginx/options-ssl-nginx.conf
-          openssl dhparam -dsaparam -out .ci/nginx/ssl-dhparams.pem 2048
-          printf "admin:\$apr1\$test\$test\n" > .ci/nginx/.htpasswd_admin
-
-      - name: Validate Nginx syntax 🌐
-        shell: bash
-        run: |
-          docker run --rm \
-            -v "$PWD/.ci/nginx:/etc/letsencrypt:ro" \
-            -v "$PWD/.ci/nginx/.htpasswd_admin:/etc/nginx/.htpasswd_admin:ro" \
-            -v "$PWD/nginx/sites-available:/etc/nginx/conf.d:ro" \
-            "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10" \
-            nginx -t
+        run: scripts/check-nginx.sh
 
   secret-scan:
     name: Secret Scan 🕵️
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read # gitleaks lists the pull request commits on pull_request events
     steps:
       - name: Checkout repository 📡
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Scan for secrets 🕵️
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: "false"
