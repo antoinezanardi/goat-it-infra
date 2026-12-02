@@ -1,5 +1,16 @@
 name: goat-it-production
 
+# Bounded container logs (json-file has no limit by default and can fill the shared disk).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Containers cannot gain privileges through setuid binaries.
+x-security: &default-security
+  - no-new-privileges:true
+
 services:
   web-admin:
     container_name: goat-it-web-admin-production
@@ -16,6 +27,15 @@ services:
     networks:
       - goat-it-network-production
     restart: unless-stopped
+    logging: *default-logging
+    security_opt: *default-security
+    # The image healthcheck uses `localhost`, which resolves to IPv6 while the app listens on IPv4.
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3001/"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   web-game:
     container_name: goat-it-web-game-production
@@ -35,7 +55,16 @@ services:
     networks:
       - goat-it-network-production
     restart: unless-stopped
+    logging: *default-logging
+    security_opt: *default-security
     stop_grace_period: 35s
+    # The image healthcheck uses `localhost`, which resolves to IPv6 while the app listens on IPv4.
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://127.0.0.1:3002/healthz"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   api:
     image: "antoinezanardi/goat-it-api:${API_TAG:-latest}"
@@ -63,6 +92,8 @@ services:
     ports:
       - "127.0.0.1:9696:9696"
     restart: unless-stopped
+    logging: *default-logging
+    security_opt: *default-security
     stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://127.0.0.1:9696/"]
@@ -85,6 +116,8 @@ services:
     networks:
       - goat-it-network-production
     restart: unless-stopped
+    logging: *default-logging
+    security_opt: *default-security
 
 networks:
   goat-it-network-production:
@@ -94,5 +127,7 @@ networks:
         - subnet: 172.19.0.0/16
           gateway: 172.19.0.1
 
+# Legacy volume name, kept so the existing database is reused. Do NOT rename it: Compose would
+# silently create a new, empty volume and the application would start on an empty database.
 volumes:
   goat_it_production_mongodb_data_container_production:

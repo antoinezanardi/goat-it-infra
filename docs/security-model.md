@@ -41,10 +41,12 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 - MongoDB has no authentication and the API has no variable to authenticate; the databases
   share one Compose network with the internet-facing applications (#6).
 - `admin.staging.goat-it.fr` is public; no security headers, HSTS or request limiting on the vhosts;
+- `admin.staging.goat-it.fr` is public; no security headers, HSTS or request limiting on the vhosts;
   the fail2ban filter is captured under `host/`, but jail tuning and staging protection remain
   (#6).
 - Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
-  `8.2.9`. No resource limits, read-only root filesystems or network segmentation yet (#5, #6).
+  `8.2.9`. Logs are bounded and `no-new-privileges` is on. No resource limits, read-only root
+  filesystems or network segmentation yet (#5, #6).
 
 ## Verifying the VPS
 

@@ -143,9 +143,9 @@ The checks hit loopback ports, not the public domains:
 Docker healthcheck deliberately uses the **liveness** endpoint `GET /`, so a database outage does
 not mark it unhealthy; do not "fix" it to `/health`.
 
-The web-admin and web-game image healthchecks currently resolve `localhost` to IPv6 while the
-applications listen on IPv4. The loopback HTTP checks above still prove that the apps answer.
-Phase 6 fixes the image healthchecks before `--wait` is enabled.
+The web-admin and web-game images probe `localhost`, which resolves to IPv6 while the applications
+listen on IPv4; the Compose files override those healthchecks with `127.0.0.1` probes. `--wait` is
+not enabled in the deploy scripts yet (phase 6).
 
 ## 4. Apply Nginx configuration
 
@@ -355,7 +355,7 @@ complete.
 | Nginx test fails | The script restores the previous files; inspect `/var/backups/goat-it-nginx/` |
 | `admin.goat-it.fr` answers 500 | `/etc/nginx/.htpasswd_admin` is missing or unreadable by Nginx |
 | Rate limits merge clients | Recheck `TRUST_PROXY` against the Compose network gateway |
-| Web containers show unhealthy | Known IPv6 `localhost` healthcheck issue; phase 6 |
+| Web containers show unhealthy | Check `docker inspect --format '{{json .State.Health}}' <container>`; the Compose override probes `127.0.0.1` |
 | Config deploy reverted an image | Should not happen: check `/home/debian/goat-it-state/<env>.images.env` |
 
 ### Check the Compose network gateway

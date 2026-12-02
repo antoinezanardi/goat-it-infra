@@ -43,7 +43,11 @@ for environment in production preproduction; do
   gateway="$(jq -r '[.networks[].ipam.config[0].gateway] | first' <<< "${rendered}")"
   [[ "${trust_proxy}" == "${gateway}" ]] || fail "${label}: TRUST_PROXY (${trust_proxy}) != network gateway (${gateway})"
 
-  # 5. Every Nginx vhost proxies to the matching Compose port.
+  # 5. Every service has bounded logs and cannot gain privileges.
+  unbounded="$(jq -r '.services | to_entries[] | select((.value.logging.options["max-size"] // "") == "" or ((.value.security_opt // []) | index("no-new-privileges:true")) == null) | .key' <<< "${rendered}")"
+  [[ -z "${unbounded}" ]] || fail "${label}: missing log limits or no-new-privileges on: ${unbounded}"
+
+  # 6. Every Nginx vhost proxies to the matching Compose port.
   for pair in "${VHOST_API}:${API_PORT}" "${VHOST_WEB_ADMIN}:${WEB_ADMIN_PORT}" "${VHOST_WEB_GAME}:${WEB_GAME_PORT}"; do
     vhost="${pair%%:*}"
     port="${pair##*:}"
@@ -51,7 +55,7 @@ for environment in production preproduction; do
   done
 done
 
-# 6. The two environments never share a subnet.
+# 7. The two environments never share a subnet.
 subnets="$(for environment in production preproduction; do
   render "${environment}" | jq -r '.networks[].ipam.config[0].subnet'
 done | sort | uniq -d)"
