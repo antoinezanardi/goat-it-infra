@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Local guard (install with `make hooks`). On a Free/Pro private repo GitHub offers no push
+# protection, so this is the only barrier before a secret leaves the machine. It fails closed.
+cd "$(git rev-parse --show-toplevel)"
+
+scripts/check-tracked-env-files.sh
+scripts/check-env-examples.sh
+
+readonly GITLEAKS_IMAGE="zricethezav/gitleaks:v8.24.3"
+if command -v gitleaks > /dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner .
+elif command -v docker > /dev/null 2>&1; then
+  docker run --rm -v "${PWD}:/repo" "${GITLEAKS_IMAGE}" git --pre-commit --staged --redact --no-banner /repo
+else
+  echo "pre-commit: install gitleaks or docker; refusing to commit without a secret scan." >&2
+  exit 1
+fi
