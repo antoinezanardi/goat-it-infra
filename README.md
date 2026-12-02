@@ -2,8 +2,11 @@
 
 Private source of truth for the Goat It runtime configuration on the `werewolves-assistant` VPS.
 
-> **Status:** initial import complete. The VPS has **not** been modified by this repository yet.
-> The first VPS-touching phase is [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
+> **Status:** initial import complete and hardened. The VPS has **not** been modified by this
+> repository yet. The first VPS-touching phase is [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
+
+Start with [docs/architecture.md](docs/architecture.md) (diagrams and glossary) and
+[docs/security-model.md](docs/security-model.md) (what protects what, and known gaps).
 
 ## Scope
 
@@ -11,7 +14,7 @@ This repository owns:
 
 - Docker Compose stacks for `production` and `preproduction`.
 - The six Goat It Nginx virtual hosts.
-- Deployment, health-check, Nginx apply, MongoDB backup and restore scripts.
+- Deployment, health-check, Nginx apply, MongoDB backup and restore scripts, with tests.
 - Host configuration references for fail2ban, cron and an optional sudoers rule.
 - Validation and config-only deployment workflows.
 
@@ -31,70 +34,90 @@ service is introduced, add it here and to both Compose stacks.
 | Environment | Compose project | Compose file | Public domains |
 |---|---|---|---|
 | Production | `goat-it-production` | `compose/production/docker-compose.yml` | `goat-it.fr`, `admin.goat-it.fr`, `api.goat-it.fr` |
-| Preproduction | `goat-it-preproduction` | `compose/preproduction/docker-compose.yml` | `staging.goat-it.fr`, `admin.staging.goat-it.fr`, `api.staging.goat-it.fr` |
+| Preproduction (a.k.a. staging) | `goat-it-preproduction` | `compose/preproduction/docker-compose.yml` | `staging.goat-it.fr`, `admin.staging.goat-it.fr`, `api.staging.goat-it.fr` |
 
 ## Services
 
-| Service | Container (prod / preprod) | Loopback port | Health check |
+| Service | Container (prod / preprod) | Loopback port | `health-check.sh` probe |
 |---|---|---|---|
-| `api` | `goat-it-api-production` / `goat-it-api-preproduction` | `9696` / `9494` | `GET /health` |
+| `api` | `goat-it-api-production` / `goat-it-api-preproduction` | `9696` / `9494` | `GET /health` (readiness) |
 | `web-admin` | `goat-it-web-admin-production` / `goat-it-web-admin-preproduction` | `3006` / `3004` | `GET /` |
 | `web-game` | `goat-it-web-game-production` / `goat-it-web-game-preproduction` | `3007` / `3005` | `GET /healthz` |
 | `mongodb` | `goat-it-mongodb-production` / `goat-it-mongodb-preproduction` | internal only | `mongosh` ping |
+
+The ports, container names and vhosts above are defined once in `scripts/lib/common.sh`;
+`scripts/check-consistency.sh` fails CI if Compose or Nginx disagree.
 
 ## Layout
 
 ```text
 compose/                  Production and preproduction stacks
-env/                      Committed example files; real files live on the VPS
+env/                      Committed example files (placeholders only); real files live on the VPS
 nginx/sites-available/    The six Goat It virtual hosts
-scripts/                  Deploy, health-check, Nginx and backup tooling
+scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
+tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (fail2ban, cron, optional sudoers)
-docs/                     Runbook, cutover checklist and operational notes
-.github/                  Validation and deployment workflows
+docs/                     Architecture, security model, runbook, cutover checklist
+.githooks/                Local pre-commit / pre-push guards (make hooks)
+.github/                  Validation and deployment workflows, Renovate, PR template
 ```
+
+## Local checks
+
+```bash
+make hooks     # once: install the pre-commit (secret scan) and pre-push guards
+make check     # everything CI runs: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
+```
+
+`make check` needs Docker, `jq`, `openssl` and `python3`. See `make help` for single targets.
 
 ## Secrets
 
-Real values live only on the VPS:
+Real values live only on the VPS and in your password manager:
 
-| Environment | File |
+| What | Where |
 |---|---|
-| Production | `/home/debian/goat-it-secrets/production.env` |
-| Preproduction | `/home/debian/goat-it-secrets/preproduction.env` |
+| Production env | `/home/debian/goat-it-secrets/production.env` |
+| Preproduction env | `/home/debian/goat-it-secrets/preproduction.env` |
+| Admin Basic Auth file | `/etc/nginx/.htpasswd_admin` (not in Git; prefer a bcrypt hash) |
+| TLS keys | `/etc/letsencrypt/` |
+| CI deploy SSH keys | GitHub repository secrets (see [CI/CD](#cicd)) |
 
-- Files are owned by the deploy user and use mode `600`.
-- Copy the matching `env/*.env.example`, fill in the values, then run `chmod 600`.
-- Never commit the real file, its values, TLS material or database dumps.
-- `deploy-stack.sh` and `deploy-service.sh` load the file with `docker compose --env-file`.
-- Compose uses `${VAR:?}` for every required value, so a missing variable stops the deployment
-  before any container is touched.
-
-The example files document these variables:
+- Env files are owned by the deploy user, mode `600`, in a directory with mode `700`. The deploy
+  scripts **stop** otherwise.
+- Copy the matching `env/*.env.example`, replace every `CHANGE_ME`, then `chmod 600`. The
+  placeholders are deliberately invalid for the applications and the scripts refuse to deploy
+  while one remains. Use different values in production and preproduction.
+- Never commit the real file, its values, TLS material, `.htpasswd` files or database dumps. The
+  `.gitignore`, the CI guards and the pre-commit hook all enforce this.
+- The scripts pass the file with `docker compose --env-file`; Compose uses `${VAR:?}` for every
+  required value, so a missing variable stops the deployment before any container is touched.
 
 | Variable | Purpose |
 |---|---|
-| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run |
-| `API_KEY_HMAC_SECRET` | API key signing secret |
-| `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys |
+| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below) |
+| `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters) |
+| `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ) |
 | `SENTRY_DSN` | API Sentry DSN |
 | `NUXT_PUBLIC_SENTRY_DSN` | Web-game Sentry DSN |
 
 ## Deploying
 
-All commands run on the VPS as the deploy user, from `/home/debian/goat-it-infra`.
+All commands run on the VPS as the deploy user, from `/home/debian/goat-it-infra`. Every run takes
+a lock, checks the secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 
 ### Apply a configuration change
 
 ```bash
-./scripts/sync-checkout.sh          # only when running manually
+./scripts/sync-checkout.sh                      # tip of origin/main (or: <sha>, --require-tip <sha>)
 ./scripts/deploy-stack.sh preproduction
 ./scripts/deploy-stack.sh production
 ```
 
-`deploy-stack.sh` validates the Compose model, runs
-`docker compose up -d --remove-orphans`, and checks health. It deliberately does **not** pull
-images and does **not** run `docker compose down`, so only changed containers are recreated.
+`deploy-stack.sh` validates the Compose model, runs `docker compose up -d --remove-orphans`, and
+checks health. It does **not** pull images (unless you pass `--pull`, which pulls only `api`,
+`web-admin` and `web-game`, never MongoDB) and never runs `docker compose down`, so only
+changed containers are recreated.
 
 ### Deploy one application image
 
@@ -103,8 +126,11 @@ images and does **not** run `docker compose down`, so only changed containers ar
 ./scripts/deploy-service.sh preproduction web-game develop
 ```
 
-The third argument is optional; without it the tag from the environment file is used. The script
-pulls only the target image and recreates only that service with `--no-deps`.
+The third argument is optional; without it the tag already in effect is used. The script pulls
+only the target image and recreates only that service with `--no-deps`. When the service is
+healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`, which
+later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
+the next configuration deploy.
 
 ### Health checks
 
@@ -121,8 +147,8 @@ sudo ./scripts/apply-nginx.sh
 ```
 
 The script backs up the current files, installs the repository versions, runs `nginx -t`, reloads
-Nginx only if the test passes, and restores the previous files on failure. It only manages the six
-Goat It vhosts; `werewolves-assistant` vhosts are untouched.
+Nginx only if the test passes, and restores the previous files on failure (covered by a test).
+It only manages the six Goat It vhosts; `werewolves-assistant` vhosts are untouched.
 
 ### Backups
 
@@ -131,36 +157,29 @@ Goat It vhosts; `werewolves-assistant` vhosts are untouched.
 ./scripts/restore-mongodb.sh production /home/debian/backups/goat-it/production/backup.archive.gz goat-it-restore
 ```
 
-The restore script refuses to target the live `goat-it` database by default. See the
+Backups are private (`600`), verified with `gzip -t` before older ones are pruned, and can call an
+off-site hook (`GOAT_IT_BACKUP_POST_HOOK`) and a dead-man's switch (`GOAT_IT_BACKUP_PING_URL`).
+The restore script refuses to target the live `goat-it` database. See the
 [runbook](docs/runbook.md) for the manual production restore procedure.
 
 ## CI/CD
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `validate.yml` | Pull request, manual, reusable | Compose, ShellCheck, Nginx syntax and secret scan |
-| `deploy-preproduction.yml` | Push to `main` (config paths) | Validate, sync the VPS checkout, deploy preproduction |
-| `deploy-production.yml` | Manual dispatch | Validate, sync the VPS checkout, deploy production |
+| `validate.yml` | Pull request, push to `main` (paths not covered below), weekly, manual, reusable | Workflow lint and zizmor, tracked-file and env guards, ShellCheck, script tests, Compose and consistency checks, Nginx `nginx -t`, secret scan |
+| `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
+| `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 
-Both deploy jobs are guarded by the repository variable `INFRA_DEPLOY_ENABLED`. It must be
-`true` before any workflow is allowed to touch the VPS. Keep it unset until the phase 4
-environment and SSH secrets are configured.
-
-Required repository/environment secrets:
-
-| Secret | Used by |
-|---|---|
-| `PREPRODUCTION_SERVER_SSH_PRIVATE_KEY` | Preproduction deploy |
-| `PREPRODUCTION_SERVER_SSH_USER` | Preproduction deploy |
-| `PREPRODUCTION_SERVER_SSH_ADDRESS` | Preproduction deploy |
-| `PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS` | Preproduction deploy |
-| `PRODUCTION_SERVER_SSH_PRIVATE_KEY` | Production deploy |
-| `PRODUCTION_SERVER_SSH_USER` | Production deploy |
-| `PRODUCTION_SERVER_SSH_ADDRESS` | Production deploy |
-| `PRODUCTION_SERVER_SSH_KNOWN_HOSTS` | Production deploy |
-
-Use a dedicated key for this repository. The production workflow declares the `production`
-GitHub environment; configure a required reviewer there.
+- Both deploy jobs are guarded by the repository variable `INFRA_DEPLOY_ENABLED`, which must be
+  `true` before any workflow touches the VPS. Keep it unset until phase 4 is configured. They
+  only run from `main`, and the VPS re-checks that the commit is on `origin/main`.
+- Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
+  `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
+  repository.
+- GitHub environments protect **less** than you might expect on a private repository: required
+  reviewers are unavailable below GitHub Enterprise, so the production gate is the PR merged to
+  `main` plus the manual dispatch with a typed SHA. Details in
+  [docs/security-model.md](docs/security-model.md).
 
 ## Phase tracking
 
@@ -176,16 +195,22 @@ GitHub environment; configure a required reviewer there.
 
 ## Security notes
 
+The full model is in [docs/security-model.md](docs/security-model.md). Things to keep in mind:
+
 - Host Nginx is shared with `werewolves-assistant`; never replace or delete unrelated vhosts.
 - `TRUST_PROXY` is coupled to the Docker network gateway: `172.19.0.1` for production and
-  `172.18.0.1` for preproduction. Changing the Compose subnet requires updating the API value.
+  `172.18.0.1` for preproduction. CI fails if they diverge; changing a Compose subnet requires
+  updating the API value.
 - The API vhost overwrites `X-Forwarded-For` with `$remote_addr`; keep that behavior.
-- `admin.staging.goat-it.fr` is currently unprotected. This is tracked in phase 6.
-- The web-admin and web-game healthchecks currently resolve `localhost` to IPv6 while the
-  applications listen on IPv4. The deploy scripts do not use `--wait` yet; phase 6 fixes this.
-- MongoDB has no authentication and is reachable only from the Compose network. Phase 6 covers
-  whether to add credentials.
-- Container log rotation is not configured yet. Phase 6 adds it.
+- `admin.staging.goat-it.fr` is currently unprotected (phase 6). Do not restore production data
+  into preproduction until it is protected.
+- The web-admin and web-game image healthchecks resolve `localhost` to IPv6 while the applications
+  listen on IPv4, so the deploy scripts do not use `--wait` yet (phase 6).
+- MongoDB has no authentication and the API has no variable to authenticate with; it is reachable
+  only from the Compose network. Adding credentials needs an API change first (phase 6).
+- `mongo:8` is a floating tag (currently 8.3.x) while the API tests against `mongo:9`: pin the
+  version in use before the cutover (see the cutover checklist).
+- Container log rotation is not configured yet (phase 6).
 
 ## Related repositories
 

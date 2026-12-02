@@ -1,9 +1,22 @@
 # Goat It MongoDB backups.
 #
-# Install with `crontab -e` as the deploy user after creating the log directory:
-#   mkdir -p /home/debian/backups/goat-it
+# Install with `crontab -e` as the deploy user after creating the directories (private to the owner):
+#   install -d -m 700 /home/debian/backups/goat-it
 #
-# The scripts create the environment subdirectories and prune files older than 14 days.
+# The scripts create the environment subdirectories (700), write 600 files, verify each dump
+# with gzip -t, then prune files older than 14 days. They lock against overlapping runs.
+#
+# Strongly recommended: an off-site hook that ENCRYPTS before uploading, and a
+# dead-man's-switch URL (for example healthchecks.io) that alerts when backups stop:
+#   GOAT_IT_BACKUP_POST_HOOK=/home/debian/goat-it-secrets/offsite-backup.sh
+#   GOAT_IT_BACKUP_PING_URL=https://hc-ping.example/<uuid>
+# Set them per job, with a different ping URL per environment, for example:
+#   15 3 * * * GOAT_IT_BACKUP_PING_URL=https://hc-ping.example/<prod-uuid> /home/debian/goat-it-infra/scripts/backup-mongodb.sh production >> ...
+# Keep the real values out of Git.
+
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=""
 
 15 3 * * * /home/debian/goat-it-infra/scripts/backup-mongodb.sh production >> /home/debian/backups/goat-it/production.log 2>&1
 20 3 * * * /home/debian/goat-it-infra/scripts/backup-mongodb.sh preproduction >> /home/debian/backups/goat-it/preproduction.log 2>&1

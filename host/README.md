@@ -8,7 +8,13 @@ applied automatically by this repository.
 | `fail2ban/jail.local` | Goat It admin authentication jail |
 | `fail2ban/README.md` | Status of the custom filter |
 | `crontab.example` | MongoDB backup schedule |
-| `sudoers/goat-it-nginx` | Optional Nginx apply permission |
+| `sudoers/goat-it-nginx` | Optional Nginx apply permission (read its warning first) |
+| `docker/daemon.json.example` | Container log rotation for the Docker daemon (phase 6) |
 
 Do not install any of these until the matching phase issue is approved. The VPS has not been
 modified by the initial repository import.
+
+`docker/daemon.json.example` applies to containers created after the Docker daemon restarts, on a
+host shared with `werewolves-assistant`: merge it into the existing `/etc/docker/daemon.json`
+rather than replacing the file, and schedule the restart. Per-service `logging:` limits in the
+Compose files (phase 6) are the alternative that does not touch the other project.
