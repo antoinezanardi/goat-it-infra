@@ -1,20 +1,51 @@
-# Real environment files must never be committed.
+# Real environment files must never be committed (only *.env.example is tracked, under env/).
 .env
 .env.*
+*.env
+*.env.*
+!*.env.example
 !.env.example
-env/*.env
 
-# Local deployment state and CI scratch directories.
+# Credentials, keys and password files.
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.pub.pem
+.htpasswd*
+htpasswd*
+credentials*.json
+*service-account*.json
+*.tfstate
+*.tfstate.*
+
+# Database dumps and archives (backups live on the server, never in Git).
+*.archive.gz
+*.sql
+*.dump
+*.bson
+*.tar.gz
+*.tgz
+*.zip
+
+# Backup and editor leftovers.
+*.bak
+*.orig
+*.swp
+*~
+
+# Local overrides, deployment state and CI scratch directories.
+docker-compose.override.yml
+compose.override.yml
 .state/
 .ci/
 __pycache__/
 
-# OS files.
-.DS_Store
-
-# Keys, certificates and database dumps.
-*.pem
-*.key
-*.crt
-*.archive.gz
+# Logs and OS files.
 *.log
+.DS_Store

@@ -1,66 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ENVIRONMENT="${1:-}"
+# shellcheck source=lib/common.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+
+usage() {
+  echo "Usage: $0 <production|preproduction> <backup-file> [target-database]" >&2
+}
+
+ENVIRONMENT_ARG="${1:-}"
 BACKUP_FILE="${2:-}"
 TARGET_DB="${3:-goat-it-restore}"
-
-if [[ -z "$ENVIRONMENT" || -z "$BACKUP_FILE" ]]; then
-  echo "Usage: $0 <production|preproduction> <backup-file> [target-database]" >&2
+if [[ -z "${ENVIRONMENT_ARG}" || -z "${BACKUP_FILE}" || $# -gt 3 ]]; then
+  usage
   exit 2
 fi
-if [[ $# -gt 3 ]]; then
-  echo "Usage: $0 <production|preproduction> <backup-file> [target-database]" >&2
-  exit 2
-fi
+load_environment "${ENVIRONMENT_ARG}" || { usage; exit 2; }
 
-case "$ENVIRONMENT" in
-  production)
-    CONTAINER="goat-it-mongodb-production"
-    ;;
-  preproduction)
-    CONTAINER="goat-it-mongodb-preproduction"
-    ;;
-  *)
-    echo "Usage: $0 <production|preproduction> <backup-file> [target-database]" >&2
-    exit 2
-    ;;
-esac
+[[ -f "${BACKUP_FILE}" && -r "${BACKUP_FILE}" ]] || die "Backup file is missing or unreadable: ${BACKUP_FILE}"
+[[ "${TARGET_DB}" =~ ^[A-Za-z0-9_-]+$ ]] || usage_error "Invalid target database name: ${TARGET_DB}"
 
-if [[ ! -f "$BACKUP_FILE" || ! -r "$BACKUP_FILE" ]]; then
-  echo "Backup file is missing or unreadable: $BACKUP_FILE" >&2
+if [[ "${TARGET_DB}" == "goat-it" ]]; then
+  echo "Refusing to restore over the live database." >&2
+  echo "Restore into a scratch database, verify it, then perform a live restore manually (see docs/runbook.md)." >&2
   exit 1
 fi
 
-if [[ ! "$TARGET_DB" =~ ^[A-Za-z0-9_-]+$ ]]; then
-  echo "Invalid target database name: $TARGET_DB" >&2
-  exit 2
-fi
+gzip -t "${BACKUP_FILE}" || die "Backup failed the gzip integrity test: ${BACKUP_FILE}"
 
-if [[ "$TARGET_DB" == "goat-it" ]]; then
-  echo "Refusing to restore over the live database by default." >&2
-  echo "Restore into a scratch database, verify it, then perform a live restore manually." >&2
-  exit 1
-fi
-
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-readonly STAMP
-TMP_FILE="/tmp/goat-it-restore-$STAMP.archive.gz"
-readonly TMP_FILE
-
-cleanup() {
-  docker exec "$CONTAINER" rm -f "$TMP_FILE" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-
-echo "Restoring $BACKUP_FILE into database '$TARGET_DB' on $CONTAINER..."
-docker cp "$BACKUP_FILE" "$CONTAINER:$TMP_FILE"
-docker exec "$CONTAINER" mongorestore \
-  --archive="$TMP_FILE" \
+echo "Restoring ${BACKUP_FILE} into database '${TARGET_DB}' on ${MONGO_CONTAINER}..."
+docker exec -i "${MONGO_CONTAINER}" mongorestore \
+  --archive \
   --gzip \
   --drop \
   --nsFrom="goat-it.*" \
-  --nsTo="$TARGET_DB.*"
+  --nsTo="${TARGET_DB}.*" < "${BACKUP_FILE}"
 
 echo "Restore finished. Verify with:"
-echo "  docker exec $CONTAINER mongosh $TARGET_DB --quiet --eval 'db.getCollectionNames()'"
+echo "  docker exec ${MONGO_CONTAINER} mongosh ${TARGET_DB} --quiet --eval 'db.getCollectionNames()'"
