@@ -1,0 +1,91 @@
+name: Deploy over SSH 🚀
+description: Run a command on the Goat It VPS with strict host-key checking.
+author: Antoine ZANARDI
+
+inputs:
+  ssh-private-key:
+    description: Private SSH key used to authenticate (pass as a secret)
+    required: true
+  ssh-user:
+    description: SSH user to connect as
+    required: true
+  ssh-server-address:
+    description: IP address or hostname of the target server
+    required: true
+  known-hosts:
+    description: known_hosts content used for strict host-key checking
+    required: true
+  remote-command:
+    description: Command to execute on the remote server
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs
+      shell: bash
+      env:
+        SSH_PRIVATE_KEY: ${{ inputs.ssh-private-key }}
+        SSH_USER: ${{ inputs.ssh-user }}
+        SSH_SERVER_ADDRESS: ${{ inputs.ssh-server-address }}
+        KNOWN_HOSTS: ${{ inputs.known-hosts }}
+        REMOTE_COMMAND: ${{ inputs.remote-command }}
+      run: |
+        for name in SSH_PRIVATE_KEY SSH_USER SSH_SERVER_ADDRESS KNOWN_HOSTS REMOTE_COMMAND; do
+          if [[ -z "${!name:-}" ]]; then
+            echo "::error::Input '$name' is required and must not be empty."
+            exit 1
+          fi
+        done
+
+    - name: Create .ssh directory
+      shell: bash
+      run: |
+        mkdir -p ~/.ssh
+        chmod 700 ~/.ssh
+
+    - name: Add known hosts
+      shell: bash
+      env:
+        KNOWN_HOSTS: ${{ inputs.known-hosts }}
+      run: |
+        printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+        chmod 600 ~/.ssh/known_hosts
+
+    - name: Start ssh-agent and add key
+      id: ssh-setup
+      shell: bash
+      env:
+        SSH_PRIVATE_KEY: ${{ inputs.ssh-private-key }}
+      run: |
+        eval "$(ssh-agent -s)"
+        {
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"
+          echo "SSH_AGENT_PID=$SSH_AGENT_PID"
+        } >> "$GITHUB_ENV"
+        printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/goat_it_infra_deploy
+        chmod 600 ~/.ssh/goat_it_infra_deploy
+        ssh-add ~/.ssh/goat_it_infra_deploy
+
+    - name: Run remote command
+      shell: bash
+      env:
+        SSH_USER: ${{ inputs.ssh-user }}
+        SSH_SERVER_ADDRESS: ${{ inputs.ssh-server-address }}
+        REMOTE_COMMAND: ${{ inputs.remote-command }}
+      run: |
+        ssh \
+          -o BatchMode=yes \
+          -o ConnectTimeout=15 \
+          -o StrictHostKeyChecking=yes \
+          "$SSH_USER@$SSH_SERVER_ADDRESS" \
+          "$REMOTE_COMMAND"
+
+    - name: Clean up key material
+      if: always()
+      shell: bash
+      run: |
+        rm -f ~/.ssh/goat_it_infra_deploy
+        if [[ -n "${SSH_AGENT_PID:-}" ]]; then
+          ssh-agent -k || true
+        fi
