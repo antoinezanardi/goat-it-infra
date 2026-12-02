@@ -1,0 +1,98 @@
+name: goat-it-production
+
+services:
+  web-admin:
+    container_name: goat-it-web-admin-production
+    depends_on:
+      api:
+        condition: service_healthy
+    image: "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:-latest}"
+    ports:
+      - "127.0.0.1:3006:3001"
+    environment:
+      NUXT_PUBLIC_DEFAULT_LOCALE: "fr"
+      NUXT_GOAT_IT_API_BASE_URL: "http://goat-it-api-production:9696"
+      NUXT_GOAT_IT_API_ADMIN_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
+    networks:
+      - goat-it-network-production
+    restart: unless-stopped
+
+  web-game:
+    container_name: goat-it-web-game-production
+    depends_on:
+      api:
+        condition: service_healthy
+    image: "antoinezanardi/goat-it-web-game:${WEB_GAME_TAG:-latest}"
+    ports:
+      - "127.0.0.1:3007:3002"
+    environment:
+      NUXT_SITE_ENV: "production"
+      NUXT_PUBLIC_DEFAULT_LOCALE: "fr"
+      NUXT_PUBLIC_SITE_URL: "https://goat-it.fr/"
+      NUXT_GOAT_IT_API_BASE_URL: "http://goat-it-api-production:9696"
+      NUXT_GOAT_IT_API_GAME_KEY: "${GAME_API_KEY:?GAME_API_KEY is required}"
+      NUXT_PUBLIC_SENTRY_DSN: "${NUXT_PUBLIC_SENTRY_DSN:?NUXT_PUBLIC_SENTRY_DSN is required}"
+    networks:
+      - goat-it-network-production
+    restart: unless-stopped
+    stop_grace_period: 35s
+
+  api:
+    image: "antoinezanardi/goat-it-api:${API_TAG:-latest}"
+    container_name: goat-it-api-production
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      SERVER_HOST: "0.0.0.0"
+      SERVER_PORT: "9696"
+      TRUST_PROXY: "172.19.0.1"
+      CORS_ORIGIN: "*"
+      MONGODB_HOST: "goat-it-mongodb-production"
+      MONGODB_PORT: "27017"
+      MONGODB_DATABASE: "goat-it"
+      FALLBACK_LOCALE: "fr"
+      API_KEY_HMAC_SECRET: "${API_KEY_HMAC_SECRET:?API_KEY_HMAC_SECRET is required}"
+      ADMIN_API_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
+      GAME_API_KEY: "${GAME_API_KEY:?GAME_API_KEY is required}"
+      SENTRY_DISABLED: "false"
+      SENTRY_DSN: "${SENTRY_DSN:?SENTRY_DSN is required}"
+      SENTRY_ENVIRONMENT: "production"
+    networks:
+      - goat-it-network-production
+    ports:
+      - "127.0.0.1:9696:9696"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://127.0.0.1:9696/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mongodb:
+    container_name: goat-it-mongodb-production
+    image: mongo:8
+    volumes:
+      - goat_it_production_mongodb_data_container_production:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - goat-it-network-production
+    restart: unless-stopped
+
+networks:
+  goat-it-network-production:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.19.0.0/16
+          gateway: 172.19.0.1
+
+volumes:
+  goat_it_production_mongodb_data_container_production:

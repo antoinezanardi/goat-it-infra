@@ -1,0 +1,98 @@
+name: goat-it-preproduction
+
+services:
+  web-admin:
+    container_name: goat-it-web-admin-preproduction
+    depends_on:
+      api:
+        condition: service_healthy
+    image: "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:-develop}"
+    ports:
+      - "127.0.0.1:3004:3001"
+    environment:
+      NUXT_PUBLIC_DEFAULT_LOCALE: "fr"
+      NUXT_GOAT_IT_API_BASE_URL: "http://goat-it-api-preproduction:9494"
+      NUXT_GOAT_IT_API_ADMIN_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
+    networks:
+      - goat-it-network-preproduction
+    restart: unless-stopped
+
+  web-game:
+    container_name: goat-it-web-game-preproduction
+    depends_on:
+      api:
+        condition: service_healthy
+    image: "antoinezanardi/goat-it-web-game:${WEB_GAME_TAG:-develop}"
+    ports:
+      - "127.0.0.1:3005:3002"
+    environment:
+      NUXT_SITE_ENV: "staging"
+      NUXT_PUBLIC_DEFAULT_LOCALE: "fr"
+      NUXT_PUBLIC_SITE_URL: "https://staging.goat-it.fr/"
+      NUXT_GOAT_IT_API_BASE_URL: "http://goat-it-api-preproduction:9494"
+      NUXT_GOAT_IT_API_GAME_KEY: "${GAME_API_KEY:?GAME_API_KEY is required}"
+      NUXT_PUBLIC_SENTRY_DSN: "${NUXT_PUBLIC_SENTRY_DSN:?NUXT_PUBLIC_SENTRY_DSN is required}"
+    networks:
+      - goat-it-network-preproduction
+    restart: unless-stopped
+    stop_grace_period: 35s
+
+  api:
+    image: "antoinezanardi/goat-it-api:${API_TAG:-develop}"
+    container_name: goat-it-api-preproduction
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      SERVER_HOST: "0.0.0.0"
+      SERVER_PORT: "9494"
+      TRUST_PROXY: "172.18.0.1"
+      CORS_ORIGIN: "*"
+      MONGODB_HOST: "goat-it-mongodb-preproduction"
+      MONGODB_PORT: "27017"
+      MONGODB_DATABASE: "goat-it"
+      FALLBACK_LOCALE: "fr"
+      API_KEY_HMAC_SECRET: "${API_KEY_HMAC_SECRET:?API_KEY_HMAC_SECRET is required}"
+      ADMIN_API_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
+      GAME_API_KEY: "${GAME_API_KEY:?GAME_API_KEY is required}"
+      SENTRY_DISABLED: "false"
+      SENTRY_DSN: "${SENTRY_DSN:?SENTRY_DSN is required}"
+      SENTRY_ENVIRONMENT: "staging"
+    networks:
+      - goat-it-network-preproduction
+    ports:
+      - "127.0.0.1:9494:9494"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://127.0.0.1:9494/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mongodb:
+    container_name: goat-it-mongodb-preproduction
+    image: mongo:8
+    volumes:
+      - goat_it_mongodb_data_container_preproduction:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - goat-it-network-preproduction
+    restart: unless-stopped
+
+networks:
+  goat-it-network-preproduction:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.18.0.0/16
+          gateway: 172.18.0.1
+
+volumes:
+  goat_it_mongodb_data_container_preproduction:
