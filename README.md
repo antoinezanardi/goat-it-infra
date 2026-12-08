@@ -173,9 +173,9 @@ The restore script refuses to target the live `goat-it` database. See the
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 
-- Both deploy jobs are guarded by the repository variable `INFRA_DEPLOY_ENABLED`, which must be
-  `true` before any workflow touches the VPS. Keep it unset until phase 4 is configured. They
-  only run from `main`, and the VPS re-checks that the commit is on `origin/main`.
+- Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled
+  (set it to `false` to pause CI deployments). They only run from `main`, and the VPS re-checks
+  that the commit is on `origin/main`.
 - Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
   repository.
@@ -191,7 +191,7 @@ The restore script refuses to target the live `goat-it` database. See the
 | 1 — Repository bootstrap | [#1](https://github.com/antoinezanardi/goat-it-infra/issues/1) |
 | 2 — VPS cutover (done 2026-12-08) | [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2) |
 | 3 — Nginx apply automation | [#3](https://github.com/antoinezanardi/goat-it-infra/issues/3) |
-| 4 — Config-only deploy workflows | [#4](https://github.com/antoinezanardi/goat-it-infra/issues/4) |
+| 4 — Config-only deploy workflows (done 2026-12-08) | [#4](https://github.com/antoinezanardi/goat-it-infra/issues/4) |
 | 5 — Service-scoped app deploys | [#5](https://github.com/antoinezanardi/goat-it-infra/issues/5) |
 | 6 — Hardening | [#6](https://github.com/antoinezanardi/goat-it-infra/issues/6) |
 | 7 — App repository docs and cleanup | [#7](https://github.com/antoinezanardi/goat-it-infra/issues/7) |

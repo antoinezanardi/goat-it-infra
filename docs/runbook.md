@@ -29,7 +29,8 @@ six Goat It vhosts listed in `nginx/sites-available/`.
 - `deploy-production.yml` is manual: dispatch it **from `main`** and type the full 40-character SHA
   of the commit to deploy. The run refuses if it differs from the dispatched commit, and the VPS
   refuses unless it is the tip of `origin/main`.
-- Both deploy jobs are disabled until the repository variable `INFRA_DEPLOY_ENABLED` is `true`.
+- Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled. Set
+  it to `false` to pause CI deployments.
 
 ### Manually, from the VPS
 
