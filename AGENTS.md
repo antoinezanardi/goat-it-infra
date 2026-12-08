@@ -83,6 +83,10 @@ make secrets # gitleaks working tree + history
   image for that service only, pinned to its registry digest, once, then re-checks health. The
   broker run stays red and `<env>.images.env` is not updated. API deploys that applied a migration
   skip the automatic rollback and audit `rollback skipped reason=migrations-applied`.
+- The broker runs `scripts/deploy-broker.sh`, which holds the deploy lock across
+  `sync-checkout.sh` and the deploy so the shared checkout cannot change mid-deploy. A second run
+  waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s); the wait/timeout is audited. Production
+  and preproduction serialize; there is no strict priority.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
   deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.

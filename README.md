@@ -105,7 +105,8 @@ Real values live only on the VPS and in your password manager:
 ## Deploying
 
 All commands run on the VPS as the deploy user, from `/home/debian/goat-it-infra`. Every run takes
-a lock, checks the secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
+the global deploy lock (waiting up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s), checks the
+secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 
 ### Apply a configuration change
 
@@ -145,7 +146,9 @@ deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_W
 An app release triggers `deploy-service.yml` in this repository through the app repository's
 `INFRA_DEPLOY_TOKEN` secret. The workflow dispatches one service and tag to the matching
 environment, waits for the deploy run, and then the app workflow runs its public health check.
-Only this repository holds the VPS SSH keys; the manual command above remains for break-glass.
+The broker runs `deploy-broker.sh`, which holds the deploy lock across the checkout sync and the
+deploy, so concurrent releases queue instead of racing the shared checkout. Only this repository
+holds the VPS SSH keys; the manual command above remains for break-glass.
 
 ### Health checks
 

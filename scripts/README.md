@@ -9,8 +9,9 @@ All scripts assume the server layout described in the [repository README](../REA
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; `--pull` also pulls the three application images (never MongoDB) |
 | `deploy-service.sh` | Pull and recreate one application service; API deploys also back up and migrate first; a failed post-deploy gate redeploys the previous digest-pinned image once; optional image tag |
+| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; used by the broker workflows |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
-| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production) |
+| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
 | `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings) |
@@ -21,7 +22,7 @@ All scripts assume the server layout described in the [repository README](../REA
 
 - The secrets file must be mode `600`/`400`, owned by the caller, in a directory others cannot write; otherwise the script stops.
 - Example placeholder values (`CHANGE_ME`, ...) are refused; variable names are reported, never values.
-- A lock (`$STATE_DIR/deploy.lock`) prevents two deployments from racing.
+- A global lock (`$STATE_DIR/deploy.lock`) serialises deploys. A second caller waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) instead of failing at once; `lock waiting`, `lock acquired … waited=Ns` and `lock timeout` are audited. `deploy-broker.sh` holds the lock across `sync-checkout.sh` and the deploy, so the shared checkout cannot change mid-deploy; the inner scripts skip it through `GOAT_IT_DEPLOY_LOCK_HELD=1`.
 - Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image IDs before/after).
 - `deploy-service.sh` records a healthy deployed tag in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep it instead of reverting to the tag in the secrets file.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB health, run `backup-mongodb.sh`, then apply `migrate-mongo status/up` in a one-off API container before recreating the API. A failed backup or migration stops the deploy and leaves the previous API running. `web-admin` and `web-game` deploys never run migrations.

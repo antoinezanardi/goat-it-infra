@@ -52,6 +52,10 @@ flowchart LR
   fails, it redeploys that image for the affected service only, pinned to
   `<tag>@sha256:<registry-manifest>`, re-asserts health and exits non-zero. The broker stays red.
   API deploys that applied a migration skip the automatic rollback and escalate instead.
+- The broker runs `deploy-broker.sh`, which holds the global deploy lock across `sync-checkout.sh`
+  and the deploy. A second run waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) and is
+  audited; the shared checkout cannot change under a running deploy. Production and preproduction
+  serialize.
 - The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
   always manual.
 

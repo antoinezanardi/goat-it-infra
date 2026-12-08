@@ -35,7 +35,7 @@ readonly CHECKOUT_ROOT
 [[ -d "${CHECKOUT_ROOT}/.git" ]] || die "Not a Git checkout: ${CHECKOUT_ROOT}"
 
 ensure_state_dir
-acquire_lock "${STATE_DIR}/deploy.lock"
+acquire_lock "${STATE_DIR}/deploy.lock" "sync-checkout"
 
 cd "${CHECKOUT_ROOT}"
 git fetch --prune origin

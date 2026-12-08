@@ -40,7 +40,7 @@ readonly WAIT_TIMEOUT
 require_secret_file "${ENV_FILE}"
 refuse_placeholders "${ENV_FILE}"
 ensure_state_dir
-acquire_lock "${STATE_DIR}/deploy.lock"
+acquire_lock "${STATE_DIR}/deploy.lock" "deploy-service"
 
 if [[ -n "${TAG}" ]]; then
   export "${TAG_VARIABLE}=${TAG}"
