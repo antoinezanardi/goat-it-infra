@@ -1,7 +1,14 @@
 # VPS Cutover Checklist
 
-> **Do not execute this checklist yet.** It is the phase 2 plan. The repository work so far has not
-> touched the VPS.
+> **Status:** executed on 2026-12-08 for preproduction and production. Keep this checklist as the
+> rollback reference; the checkboxes below record the original plan.
+>
+> **Result:** production uses the pinned `v1.27.0` / `v1.11.0` / `v1.11.0` images, preproduction
+> uses `develop`, and both MongoDB instances are pinned to `8.2.9`. The new secret files are mode
+> `600` in `700` directories. The compatibility wrappers call `deploy-stack.sh --pull`, and a
+> config-only deploy recreated no containers. A preproduction rollback to the old Compose file was
+> rehearsed and then reversed. See the 2026-12-08 comment on [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2)
+> for the detailed state; the encrypted pre-cutover archive is stored off-server.
 
 Tracked in [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
 
@@ -48,8 +55,9 @@ ssh werewolves-assistant '
 Use it to:
 
 - Pin the **tags actually running** (the environment files must not say `latest`/`develop` for
-  production). The database image is `mongo:8`, a floating tag now resolving to 8.3.x, while the
-  API tests on `mongo:9`: decide the supported version before the cutover and record it.
+  production). The database image was `mongo:8`, resolving to 8.2.9 at cutover; it is now pinned to
+  `mongo:8.2.9` (tag and digest). The API tests on `mongo:9`; the major upgrade is tracked in
+  [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15).
 - Confirm the MongoDB **volume names currently mounted**. They must match the ones the new
   Compose files will use (`goat-it-<env>_<volume>`), otherwise the new stack starts on an
   **empty** database. Step 4 checks this again.
