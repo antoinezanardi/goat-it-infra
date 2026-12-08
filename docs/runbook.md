@@ -192,11 +192,12 @@ vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-d
 block serves the ACME challenge location, and the renewal configuration reloads Nginx through a
 deploy hook.
 
-The certificate lineage `goat-it.fr` covers all ten names, including `www.goat-it.fr`,
-`www.staging.goat-it.fr`, `www.admin.staging.goat-it.fr` and `www.api.staging.goat-it.fr`. HTTP
-redirects are: apex and `www` to `https://goat-it.fr` (301), the staging `www` aliases to their
-canonical host (301 for the site and admin, 308 for the API), admin and staging hosts to the same
-host over HTTPS (301), API hosts to the same host over HTTPS (308, preserving methods).
+The certificate lineage `goat-it.fr` covers all twelve names: the site, admin and API hosts in both
+environments plus their `www` aliases (`www.goat-it.fr`, `www.admin.goat-it.fr`,
+`www.api.goat-it.fr`, `www.staging.goat-it.fr`, `www.admin.staging.goat-it.fr`,
+`www.api.staging.goat-it.fr`). HTTP redirects are: every host to its canonical HTTPS host (301 for
+the site and admin hosts, 308 for the API hosts), with the `www` aliases canonicalised to the
+non-`www` names.
 
 To add a domain, add it to the vhost and to the renewal domains, then run:
 
@@ -206,6 +207,7 @@ sudo certbot certonly --webroot -w /var/www/certbot --cert-name goat-it.fr --exp
   -d goat-it.fr -d www.goat-it.fr -d admin.goat-it.fr -d admin.staging.goat-it.fr \
   -d api.goat-it.fr -d api.staging.goat-it.fr -d staging.goat-it.fr \
   -d www.staging.goat-it.fr -d www.admin.staging.goat-it.fr -d www.api.staging.goat-it.fr \
+  -d www.admin.goat-it.fr -d www.api.goat-it.fr \
   --deploy-hook "systemctl reload nginx"
 sudo certbot renew --dry-run
 ```

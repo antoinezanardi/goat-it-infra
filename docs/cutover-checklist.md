@@ -67,8 +67,9 @@ Use it to:
   **empty** database. Step 4 checks this again.
 - Set the CI Nginx image (`scripts/check-nginx.sh`) close to the VPS Nginx version.
 - Certbot uses `certonly --webroot` with `/var/www/certbot`; every port-80 vhost exposes the ACME
-  location and the `goat-it.fr` certificate covers the `www` aliases for the site and all staging
-  hosts. Do not use `certbot --nginx` against these vhosts (see [runbook §4](runbook.md#certbot)).
+  location and the `goat-it.fr` certificate covers the `www` aliases for all app hosts in both
+  environments. Do not use `certbot --nginx` against these vhosts (see
+  [runbook §4](runbook.md#certbot)).
 
 ## 1. Archive the current state
 
