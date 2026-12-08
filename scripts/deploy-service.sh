@@ -59,7 +59,7 @@ record_running_images before
 if [[ "${SERVICE}" == "api" ]]; then
   migrate_api
 fi
-"${COMPOSE[@]}" up -d --no-deps "${SERVICE}"
+"${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 180 "${SERVICE}"
 "${SCRIPT_DIR}/health-check.sh" "${ENVIRONMENT}" "${SERVICE}"
 
 # Only a healthy deployment becomes the recorded state that later config deploys will keep.

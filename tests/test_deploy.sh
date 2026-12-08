@@ -39,6 +39,7 @@ run "${STACK}" production
 assert_status 0 "${STATUS}" "deploys with valid secrets"
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
 assert_contains "${LOG}" "up -d --remove-orphans" "runs compose up"
+assert_contains "${LOG}" "--wait --wait-timeout 180" "waits for container healthchecks"
 assert_not_contains "${LOG}" " pull " "does not pull by default"
 assert_not_contains "${LOG}" " down" "never runs compose down"
 assert_contains "${LOG}" "migrate-mongo status" "runs the migration status preview"
@@ -57,7 +58,7 @@ run "${SERVICE}" production api 1.2.3
 assert_status 0 "${STATUS}" "deploys one service with an explicit tag"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=1.2.3" "records the deployed tag"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "runs migrations for an API service deploy"
-assert_before "run --rm --no-deps api" "up -d --no-deps api" "migrates before recreating the API"
+assert_before "run --rm --no-deps api" "up -d --no-deps" "migrates before recreating the API"
 : > "${FAKE_DOCKER_LOG}"
 run "${STACK}" production
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
@@ -82,7 +83,7 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAIL
 FAKE_DOCKER_FAIL_ON="run --rm --no-deps api" run "${SERVICE}" production api 7.7.7
 assert_nonzero "${STATUS}" "fails when an API service migration fails"
 assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "7.7.7" "does not record a tag after a failed migration"
-assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps api" "does not recreate the API after a failed migration"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API after a failed migration"
 
 echo "- failed deployments do not change recorded state"
 FAKE_DOCKER_FAIL_ON="up -d --no-deps" run "${SERVICE}" production api 9.9.9

@@ -208,8 +208,9 @@ The full model is in [docs/security-model.md](docs/security-model.md). Things to
 - `admin.staging.goat-it.fr` is currently unprotected (phase 6). Do not restore production data
   into preproduction until it is protected.
 - The web-admin and web-game image healthchecks resolve `localhost` to IPv6 while the applications
-  listen on IPv4; the Compose files override them with `127.0.0.1` probes. The deploy scripts do
-  not use `--wait` yet: enable it in phase 6 once the overrides are proven on the VPS.
+  listen on IPv4; the Compose files override them with `127.0.0.1` probes. The deploy scripts use
+  `docker compose up --wait --wait-timeout 180`, so a container that never becomes healthy fails
+  the deploy.
 - MongoDB has no authentication and the API has no variable to authenticate with; it is reachable
   only from the Compose network. Adding credentials needs an API change first (phase 6).
 - MongoDB is pinned to `mongo:8.2.9` (tag and digest) on both environments. The API tests against
