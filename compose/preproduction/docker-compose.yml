@@ -104,7 +104,7 @@ services:
 
   mongodb:
     container_name: goat-it-mongodb-preproduction
-    image: "mongo:8.2.9@sha256:b679e74db730c6fc4aa7f2b6b0d360692fcc0f045d063cf9283511da732f7ffb"
+    image: "mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b"
     volumes:
       - goat_it_mongodb_data_container_preproduction:/data/db
     healthcheck:

@@ -339,6 +339,49 @@ docker exec -i goat-it-mongodb-production mongorestore \
 
 `--drop` removes the existing collections in the target database before restoring them.
 
+### Major version upgrades and FCV
+
+MongoDB separates the binaries from the data format through `featureCompatibilityVersion` (FCV).
+A newer binary can run at the previous FCV; while it does, the data stays readable by the previous
+version and a single-version downgrade is still possible. Raising FCV enables the new data formats;
+after that, a rollback is a restore, not a downgrade. `setFeatureCompatibilityVersion` is online;
+only the image swap needs downtime.
+
+MongoDB 9.0 only upgrades from 8.3 or 8.0, so the 8.2 deployment went through 8.3.17:
+
+| Step | Image | FCV before | FCV after |
+| --- | --- | --- | --- |
+| 1 | `mongo:8.3.17@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa` | 8.2 | 8.3 |
+| 2 | `mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b` | 8.3 | 9.0 |
+
+Preproduction is on 9.0.8 / FCV 9.0. Production remains on 8.2.9 / FCV 8.2 until its window.
+
+Procedure per environment:
+
+1. `./scripts/backup-mongodb.sh <environment>`; verify the archive with `gzip -t` and, when
+   possible, a scratch restore.
+2. Pre-pull the target image so the swap stays inside the maintenance window.
+3. Stop the API container to stop writes.
+4. Recreate only MongoDB with a temporary Compose override kept outside the repository (mode `600`):
+   ```bash
+   cd /home/debian/goat-it-infra
+   source scripts/lib/common.sh
+   load_environment <environment>
+   build_compose_command
+   "${COMPOSE[@]}" -f /home/debian/goat-it-state/mongodb-<version>.override.yml \
+     up -d --no-deps --wait --wait-timeout 120 mongodb
+   ```
+5. Verify `db.version()`, the counts (`questions` 1100, `question_themes` 17,
+   `migration_changelog` 3), the indexes and `db.runCommand({validate: "<collection>"})`.
+6. Set FCV only after the burn-in:
+   `db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})` (or `"8.3"` at the
+   intermediate step).
+7. Start the API and run `./scripts/health-check.sh <environment>`.
+
+Never deploy a Compose file with an older MongoDB pin after FCV 9.0. To roll back before the FCV
+step, recreate the previous image; after FCV 9.0, restore the verified backup into a scratch
+database, then follow the live restore procedure.
+
 ## 8. Disaster recovery
 
 For a new VPS:
