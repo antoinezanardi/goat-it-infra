@@ -7,6 +7,14 @@
   "minimumReleaseAge": "3 days",
   "osvVulnerabilityAlerts": true,
   "semanticCommits": "enabled",
+  "packageRules": [
+    {
+      "description": "Keep MongoDB on 9.x until the next major upgrade is planned.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["mongo"],
+      "allowedVersions": ">=9.0.8 <10"
+    }
+  ],
   "assignees": [
     "antoinezanardi"
   ],

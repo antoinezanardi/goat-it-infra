@@ -354,7 +354,7 @@ MongoDB 9.0 only upgrades from 8.3 or 8.0, so the 8.2 deployment went through 8.
 | 1 | `mongo:8.3.17@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa` | 8.2 | 8.3 |
 | 2 | `mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b` | 8.3 | 9.0 |
 
-Preproduction is on 9.0.8 / FCV 9.0. Production remains on 8.2.9 / FCV 8.2 until its window.
+Both environments are on 9.0.8 / FCV 9.0 (upgraded 2026-12-08; production outage 34s).
 
 Procedure per environment:
 

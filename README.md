@@ -228,9 +228,9 @@ The full model is in [docs/security-model.md](docs/security-model.md). Things to
   the deploy.
 - MongoDB has no authentication and the API has no variable to authenticate with; it is reachable
   only from the Compose network. Adding credentials needs an API change first (phase 6).
-- MongoDB runs `mongo:9.0.8` (tag and digest) in preproduction; production remains on
-  `mongo:8.2.9` until its upgrade window. The 8.2 -> 9.0 path goes through `8.3.17`, because
-  MongoDB 9.0 only upgrades from 8.3 or 8.0. The rehearsal, FCV steps and rollback are in the
+- MongoDB runs `mongo:9.0.8` (tag and digest) on both environments, upgraded from `8.2.9` through
+  `8.3.17` because MongoDB 9.0 only upgrades from 8.3 or 8.0. FCV is `9.0` on both; the rehearsal,
+  FCV steps and rollback are in the
   [runbook](docs/runbook.md#major-version-upgrades-and-fcv) and tracked in
   [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15).
 - Container logs are bounded (10 MB x 3 per container) and containers run with `no-new-privileges`.
