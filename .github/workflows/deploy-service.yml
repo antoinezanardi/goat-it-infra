@@ -74,7 +74,7 @@ jobs:
     needs: validate-inputs
     if: inputs.environment == 'preproduction' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment:
       name: preproduction
       url: https://staging.goat-it.fr/
@@ -94,15 +94,14 @@ jobs:
           ssh-server-address: ${{ secrets.PREPRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/sync-checkout.sh ${{ github.sha }} &&
-            /home/debian/goat-it-infra/scripts/deploy-service.sh preproduction ${{ inputs.service }} ${{ inputs.tag }}
+            /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction service ${{ inputs.service }} ${{ inputs.tag }}
 
   deploy-production:
     name: Deploy to production 🚀
     needs: validate-inputs
     if: inputs.environment == 'production' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment:
       name: production
       url: https://goat-it.fr/
@@ -122,5 +121,4 @@ jobs:
           ssh-server-address: ${{ secrets.PRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/sync-checkout.sh --require-tip ${{ github.sha }} &&
-            /home/debian/goat-it-infra/scripts/deploy-service.sh production ${{ inputs.service }} ${{ inputs.tag }}
+            /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ github.sha }} production service ${{ inputs.service }} ${{ inputs.tag }}
