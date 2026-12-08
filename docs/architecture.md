@@ -45,7 +45,8 @@ flowchart LR
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. A failed backup or migration stops before the
   old API container is replaced.
-- The deploy jobs are disabled until the repository variable `INFRA_DEPLOY_ENABLED` is `true`.
+- The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
+  always manual.
 
 ## What lives where
 

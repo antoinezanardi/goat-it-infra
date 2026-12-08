@@ -96,8 +96,8 @@ make secrets # gitleaks working tree + history
 - Pin GitHub Actions by full commit SHA (repository setting `sha_pinning_required` is on); Renovate
   updates pins. `zizmor` audits workflows at medium severity.
 - Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
-  `true`. Production is a manual dispatch requiring the full 40-character tip SHA; never add an
-  automatic production deploy.
+  `true` (it is currently enabled; set it to `false` to pause). Production is a manual dispatch
+  requiring the full 40-character tip SHA; never add an automatic production deploy.
 - A push to `main` triggers preproduction deployment when it touches
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
