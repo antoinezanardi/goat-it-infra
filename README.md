@@ -2,8 +2,9 @@
 
 Private source of truth for the Goat It runtime configuration on the `werewolves-assistant` VPS.
 
-> **Status:** initial import complete and hardened. The VPS has **not** been modified by this
-> repository yet. The first VPS-touching phase is [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
+> **Status:** phase 2 cutover complete (2026-12-08). Production and preproduction run this
+> configuration from `/home/debian/goat-it-infra`; the legacy `/home/debian/goat-it` directory is
+> kept as the rollback reference.
 
 Start with [docs/architecture.md](docs/architecture.md) (diagrams and glossary) and
 [docs/security-model.md](docs/security-model.md) (what protects what, and known gaps).
@@ -186,7 +187,7 @@ The restore script refuses to target the live `goat-it` database. See the
 | Phase | Issue |
 |---|---|
 | 1 — Repository bootstrap | [#1](https://github.com/antoinezanardi/goat-it-infra/issues/1) |
-| 2 — VPS cutover | [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2) |
+| 2 — VPS cutover (done 2026-12-08) | [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2) |
 | 3 — Nginx apply automation | [#3](https://github.com/antoinezanardi/goat-it-infra/issues/3) |
 | 4 — Config-only deploy workflows | [#4](https://github.com/antoinezanardi/goat-it-infra/issues/4) |
 | 5 — Service-scoped app deploys | [#5](https://github.com/antoinezanardi/goat-it-infra/issues/5) |
@@ -208,8 +209,9 @@ The full model is in [docs/security-model.md](docs/security-model.md). Things to
   listen on IPv4, so the deploy scripts do not use `--wait` yet (phase 6).
 - MongoDB has no authentication and the API has no variable to authenticate with; it is reachable
   only from the Compose network. Adding credentials needs an API change first (phase 6).
-- `mongo:8` is a floating tag (currently 8.3.x) while the API tests against `mongo:9`: pin the
-  version in use before the cutover (see the cutover checklist).
+- MongoDB is pinned to `mongo:8.2.9` (tag and digest) on both environments. The API tests against
+  `mongo:9`; the major upgrade and its rollback plan are tracked in
+  [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15).
 - Container log rotation is not configured yet (phase 6).
 
 ## Related repositories

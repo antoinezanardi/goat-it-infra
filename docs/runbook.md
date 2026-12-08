@@ -351,8 +351,8 @@ cd /home/debian/goat-it-infra
 ./scripts/deploy-stack.sh production
 ```
 
-If the checkout itself is unavailable, the previous `/home/debian/goat-it` directory is kept as a
-compatibility wrapper until phase 2 is complete.
+If the checkout itself is unavailable, the previous `/home/debian/goat-it` directory is kept as the
+rollback reference.
 
 If a GitHub ruleset blocks an urgent fix on `main`, follow the temporary-bypass procedure used in
 `goat-it-api/docs/ci-cd.md`: add the bypass, merge, and remove it within 24 hours.
