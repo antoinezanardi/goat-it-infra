@@ -49,3 +49,4 @@ __pycache__/
 # Logs and OS files.
 *.log
 .DS_Store
+.idea
