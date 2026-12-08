@@ -76,6 +76,12 @@ ssh werewolves-assistant '
 
 ## 2. Deploy one application image
 
+From an application release, the app workflow triggers `deploy-service.yml` in this repository
+through its `INFRA_DEPLOY_TOKEN` secret. Only this repository holds the VPS SSH keys. The broker
+waits for the service deploy and then the app workflow runs its public health check.
+
+Manual break-glass command:
+
 ```bash
 cd /home/debian/goat-it-infra
 ./scripts/deploy-service.sh production api 1.2.3

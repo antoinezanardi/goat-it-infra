@@ -135,6 +135,13 @@ When the service is healthy, the tag is recorded in `/home/debian/goat-it-state/
 later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
 the next configuration deploy.
 
+### From an application release
+
+An app release triggers `deploy-service.yml` in this repository through the app repository's
+`INFRA_DEPLOY_TOKEN` secret. The workflow dispatches one service and tag to the matching
+environment, waits for the deploy run, and then the app workflow runs its public health check.
+Only this repository holds the VPS SSH keys; the manual command above remains for break-glass.
+
 ### Health checks
 
 ```bash
@@ -176,6 +183,7 @@ restore procedure.
 | `validate.yml` | Pull request, push to `main` (paths not covered below), weekly, manual, reusable | Workflow lint and zizmor, tracked-file and env guards, ShellCheck, script tests, Compose and consistency checks, Nginx `nginx -t`, secret scan |
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
+| `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; validates the tag and records history |
 
 - Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled
   (set it to `false` to pause CI deployments). They only run from `main`, and the VPS re-checks
@@ -183,6 +191,9 @@ restore procedure.
 - Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
   repository.
+- Each application repository needs an `INFRA_DEPLOY_TOKEN` secret: a fine-grained token limited
+  to this repository with Actions read/write. It triggers `deploy-service.yml`; only this
+  repository holds the VPS SSH keys.
 - GitHub environments protect **less** than you might expect on a private repository: required
   reviewers are unavailable below GitHub Enterprise, so the production gate is the PR merged to
   `main` plus the manual dispatch with a typed SHA. Details in
