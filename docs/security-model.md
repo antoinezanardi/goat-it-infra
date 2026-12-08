@@ -44,9 +44,10 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 - `admin.staging.goat-it.fr` is intentionally public for contributor testing; production data
   must never be restored there. No security headers, HSTS or request limiting on the vhosts; the
   fail2ban filter is captured under `host/`, but jail tuning remains (#6).
-- Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
-  `8.2.9`. Logs are bounded and `no-new-privileges` is on. No resource limits, read-only root
-  filesystems or network segmentation yet (#5, #6).
+- Images: preproduction uses `develop`; production uses pinned release tags; MongoDB runs `9.0.8`
+  in preproduction and remains `8.2.9` in production until the `#15` window. Logs are bounded and
+  `no-new-privileges` is on. No resource limits, read-only root filesystems or network segmentation
+  yet (#5, #6).
 
 ## Verifying the VPS
 

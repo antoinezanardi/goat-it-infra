@@ -6,10 +6,12 @@
 > verified.
 >
 > **Result:** production uses the pinned `v1.27.0` / `v1.11.0` / `v1.11.0` images, preproduction
-> uses `develop`, and both MongoDB instances are pinned to `8.2.9`. The new secret files are mode
-> `600` in `700` directories. The compatibility wrappers call `deploy-stack.sh --pull`, and a
-> config-only deploy recreated no containers. A preproduction rollback to the old Compose file was
-> rehearsed and then reversed. See the 2026-12-08 comment on [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2)
+> uses `develop`, and both MongoDB instances were cut over on `8.2.9` (later upgraded through
+> `8.3.17` to `9.0.8` in [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15)). The new
+> secret files are mode `600` in `700` directories. The compatibility wrappers call
+> `deploy-stack.sh --pull`, and a config-only deploy recreated no containers. A preproduction
+> rollback to the old Compose file was rehearsed and then reversed. See the 2026-12-08 comment on
+> [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2)
 > for the detailed state; the encrypted pre-cutover archive is stored off-server.
 
 Tracked in [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
@@ -57,9 +59,9 @@ ssh werewolves-assistant '
 Use it to:
 
 - Pin the **tags actually running** (the environment files must not say `latest`/`develop` for
-  production). The database image was `mongo:8`, resolving to 8.2.9 at cutover; it is now pinned to
-  `mongo:8.2.9` (tag and digest). The API tests on `mongo:9`; the major upgrade is tracked in
-  [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15).
+  production). The database image was `mongo:8`, resolving to 8.2.9 at cutover and pinned to
+  `mongo:8.2.9` at that time. It was later upgraded through `8.3.17` to `mongo:9.0.8` in
+  [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15); the API tests run on `mongo:9`.
 - Confirm the MongoDB **volume names currently mounted**. They must match the ones the new
   Compose files will use (`goat-it-<env>_<volume>`), otherwise the new stack starts on an
   **empty** database. Step 4 checks this again.
