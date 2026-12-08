@@ -8,12 +8,12 @@
 # They lock against overlapping runs.
 #
 # The installed cron calls the VPS-only wrapper, which appends to the environment log and sends a
-# failure message to the local `debian` mailbox. External email needs an SMTP relay; external
-# heartbeat monitoring is tracked in #25. Encrypted off-site upload is tracked in #23.
+# failure message to the local `debian` mailbox. External email needs an SMTP relay.
 #
-# Strongly recommended once alerting exists: set GOAT_IT_BACKUP_PING_URL per environment, for example:
-#   15 3 * * * GOAT_IT_BACKUP_PING_URL=https://hc-ping.example/<prod-uuid> /home/debian/goat-it-secrets/backup-alert.sh production
-# Keep real values out of Git.
+# The wrapper calls backup-mongodb.sh, which loads /home/debian/goat-it-secrets/backup.env (mode
+# 600) for cron, deploy-triggered and manual runs. That file enables the encrypted Backblaze B2
+# hook and the healthchecks.io dead-man's switch per environment. See host/backup/README.md and
+# keep the real ping URLs, keys and rclone configuration out of Git.
 
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin

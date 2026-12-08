@@ -11,7 +11,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A secret is used while still a placeholder | The deploy scripts refuse `CHANGE_ME`-style values and report only variable names (VPS) |
 | A secrets file is readable by others | Deploy scripts require mode 600/400, owner = caller, non-writable directory; they stop otherwise (VPS) |
 | A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values |
-| Backups leak data | Created with `umask 077` (600/700), verified before pruning, optional encrypted off-site hook (VPS) |
+| Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline (VPS) |
 | A service is exposed by mistake | CI fails unless every published port is bound to `127.0.0.1`, MongoDB publishes nothing, and no service is privileged, uses host namespaces, or mounts `/` or the Docker socket |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts in CI; `apply-nginx.sh` tests before reload and restores the previous files on failure (covered by a regression test) |
@@ -55,7 +55,7 @@ After the cutover (read-only checks):
 ```bash
 ss -tlnp                                   # only 22, 80, 443 (and Docker's 127.0.0.1 ports) listen
 docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
-stat -c '%a %U %n' /home/debian/goat-it-secrets/*.env /home/debian/goat-it-secrets   # 600 debian, 700
+stat -c '%a %U %n' /home/debian/goat-it-secrets/*.env /home/debian/goat-it-secrets/rclone.conf /home/debian/goat-it-secrets   # 600 debian, 700
 stat -c '%a %n' /home/debian/backups/goat-it /home/debian/backups/goat-it/*         # 700
 tail -n 20 /home/debian/goat-it-state/deploy-history.log
 ```

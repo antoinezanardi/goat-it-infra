@@ -168,13 +168,13 @@ It only manages the six Goat It vhosts; `werewolves-assistant` vhosts are untouc
 ```
 
 Backups are private (`600`), verified with `gzip -t`, pruned by age and count after the new backup
-is verified, and can call an off-site hook (`GOAT_IT_BACKUP_POST_HOOK`) and a dead-man's switch
-(`GOAT_IT_BACKUP_PING_URL`). A daily cron at 03:15/03:20 UTC writes both environments through
-`backup-alert.sh`; failures go to the local `debian` mailbox for now. External alerting is tracked
-in [#25](https://github.com/antoinezanardi/goat-it-infra/issues/25) and encrypted off-site copies in
-[#23](https://github.com/antoinezanardi/goat-it-infra/issues/23). The restore script refuses to
-target the live `goat-it` database. See the [runbook](docs/runbook.md) for the manual production
-restore procedure.
+is verified. A VPS-only `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted
+off-site copy: the post hook encrypts the archive with `age` using a public key only and uploads it
+to Backblaze B2 with `rclone`, and a healthchecks.io dead-man's switch is pinged only after a
+verified upload. The daily cron at 03:15/03:20 UTC writes both environments through
+`backup-alert.sh`; failures also go to the local `debian` mailbox. The restore script refuses to
+target the live `goat-it` database. See the [runbook](docs/runbook.md) for the off-site layout and
+the [backup reference](host/backup/README.md) for key handling and the restore drill.
 
 ## CI/CD
 

@@ -8,6 +8,9 @@ applied automatically by this repository.
 | `fail2ban/jail.local` | Goat It admin authentication jail |
 | `fail2ban/filter.d/nginx-admin-auth.conf` | Goat It admin authentication filter, captured from the VPS |
 | `fail2ban/README.md` | Status of the custom filter |
+| `backup/offsite-backup.sh` | Encrypted Backblaze B2 upload hook (`GOAT_IT_BACKUP_POST_HOOK`) |
+| `backup/backup-alert.sh` | Cron wrapper that logs and mails backup failures |
+| `backup/README.md` | Off-site setup, key handling, alerting and restore drill |
 | `crontab.example` | MongoDB backup schedule |
 | `sudoers/goat-it-nginx` | Optional Nginx apply permission (read its warning first) |
 | `docker/daemon.json.example` | Container log rotation for the Docker daemon (phase 6) |

@@ -5,7 +5,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | Script | Purpose |
 |---|---|
 | `apply-nginx.sh` | Install the six Goat It vhosts, validate with `nginx -t`, reload and roll back on failure |
-| `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive, prune by age and count, and optionally run an off-site hook and dead-man's switch |
+| `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive, prune by age and count, and run the encrypted off-site hook and dead-man's switch configured in the VPS-only `backup.env` |
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; `--pull` also pulls the three application images (never MongoDB) |
 | `deploy-service.sh` | Pull and recreate one application service; API deploys also back up and migrate first; optional image tag |
@@ -27,6 +27,7 @@ All scripts assume the server layout described in the [repository README](../REA
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB health, run `backup-mongodb.sh`, then apply `migrate-mongo status/up` in a one-off API container before recreating the API. A failed backup or migration stops the deploy and leaves the previous API running. `web-admin` and `web-game` deploys never run migrations.
 - Both deploy scripts run `docker compose up` with `--wait --wait-timeout 180`; a container that never becomes healthy fails the deploy.
 - `backup-mongodb.sh` prunes by age (14 days production, 7 preproduction) and count (50/14) only after the new archive is verified; a lock prevents overlapping backups for the same environment.
+- `backup-mongodb.sh` also loads `/home/debian/goat-it-secrets/backup.env` (mode `600`/`400`, outside the repository) when it exists, so cron, deploy-triggered and manual backups share the same off-site hook and dead-man's switch. Only an allow-list of keys is accepted; unknown keys, placeholders and unsafe permissions stop the backup. Without the file, backups stay local.
 
 `GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
 
