@@ -1,7 +1,9 @@
 # VPS Cutover Checklist
 
 > **Status:** executed on 2026-12-08 for preproduction and production. Keep this checklist as the
-> rollback reference; the checkboxes below record the original plan.
+> historical record; the checkboxes below record the original plan. The legacy
+> `/home/debian/goat-it/` directory was removed on 2026-12-08 after the encrypted archive was
+> verified.
 >
 > **Result:** production uses the pinned `v1.27.0` / `v1.11.0` / `v1.11.0` images, preproduction
 > uses `develop`, and both MongoDB instances are pinned to `8.2.9`. The new secret files are mode

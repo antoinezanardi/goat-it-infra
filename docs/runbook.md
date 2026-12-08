@@ -399,8 +399,8 @@ cd /home/debian/goat-it-infra
 ./scripts/deploy-stack.sh production
 ```
 
-If the checkout itself is unavailable, the previous `/home/debian/goat-it` directory is kept as the
-rollback reference.
+If the checkout itself is unavailable, restore from the encrypted pre-cutover archive (off-server) or
+re-clone the repository; the legacy `/home/debian/goat-it` directory was removed.
 
 If a GitHub ruleset blocks an urgent fix on `main`, follow the temporary-bypass procedure used in
 `goat-it-api/docs/ci-cd.md`: add the bypass, merge, and remove it within 24 hours.

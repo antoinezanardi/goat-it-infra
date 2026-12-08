@@ -2,9 +2,9 @@
 
 Private source of truth for the Goat It runtime configuration on the `werewolves-assistant` VPS.
 
-> **Status:** phase 2 cutover complete (2026-12-08). Production and preproduction run this
-> configuration from `/home/debian/goat-it-infra`; the legacy `/home/debian/goat-it` directory is
-> kept as the rollback reference.
+> **Status:** phase 2 cutover and phase 7 cleanup complete (2026-12-08). Production and
+> preproduction run this configuration from `/home/debian/goat-it-infra`; the legacy
+> `/home/debian/goat-it` directory was removed after the encrypted pre-cutover archive was verified.
 
 Start with [docs/architecture.md](docs/architecture.md) (diagrams and glossary) and
 [docs/security-model.md](docs/security-model.md) (what protects what, and known gaps).
