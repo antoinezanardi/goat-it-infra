@@ -1,0 +1,115 @@
+# AGENTS.md
+
+## What this repository is
+
+- Infrastructure-as-code for the Goat It stack on the shared `werewolves-assistant` VPS: two Docker
+  Compose stacks (`production`, `preproduction`), six host-Nginx vhosts, deployment/backup Bash
+  scripts and CI.
+- App source, Dockerfiles and image releases stay in `goat-it-api`, `goat-it-web-admin` and
+  `goat-it-web-game`; this repo only decides how those images run.
+- The VPS is already live with a legacy deployment under `/home/debian/goat-it/`. This repository
+  is **not** deployed there yet (cutover is phase 2, issue #2), so editing files here changes
+  nothing on the host. Read `README.md`, `docs/architecture.md`, `docs/security-model.md` and
+  `docs/runbook.md` before infrastructure changes.
+- The VPS is reachable as `ssh werewolves-assistant`. Treat it as production: read-only checks
+  unless the user explicitly asks for a deploy. The host also runs `werewolves-assistant`; never
+  prune Docker, restart the daemon, or make other host-wide changes without accounting for both
+  projects. The legacy Compose files contain real secrets — never copy them into the repo, docs or
+  tests.
+
+## Commands
+
+```bash
+make hooks   # once per clone: installs pre-commit secret scan + pre-push guards
+make check   # local checks: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
+make guards  # repository guards + Compose validation
+make lint    # ShellCheck + actionlint
+make nginx   # parse the six vhosts with nginx -t
+make test    # Bash test suite
+make secrets # gitleaks working tree + history
+```
+
+- Needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and `git`.
+  ShellCheck, actionlint, gitleaks and nginx run from versions declared in the Makefile/scripts;
+  don't rely on local installs. `make check` does not run `zizmor` — that check exists only in CI.
+- Tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
+  container. `tests/lib.sh` refuses to run outside it; never execute `tests/test_*.sh` directly
+  on the host.
+- Run one test file with the same wrapper:
+  ```bash
+  docker run --rm -v "$PWD:/repo:ro" -e GOAT_IT_TESTS_IN_CONTAINER=1 debian:stable \
+    bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates && bash /repo/tests/test_deploy.sh'
+  ```
+- Fixtures must not look like real secrets: gitleaks has an extra `NAME=value` rule and no
+  allow-list for real-looking values. Use `CHANGE_ME` / `*.invalid` or values generated at runtime,
+  as `tests/lib.sh` does. Never add a gitleaks allow-list to silence a finding; fix the fixture.
+
+## Cross-file invariants
+
+- `scripts/lib/common.sh` is the single source of per-environment constants: ports (`9696`/`9494`
+  API, `3006`/`3004` web-admin, `3007`/`3005` web-game), container/project names and vhosts.
+  `scripts/check-consistency.sh` cross-checks Compose, Nginx and this file; change all of them
+  together.
+- In both Compose stacks, every published port must bind `127.0.0.1`; MongoDB publishes none; no
+  privileged, host-network or Docker-socket access. `check-consistency.sh` fails otherwise.
+- `TRUST_PROXY` must equal the Compose network gateway: `172.19.0.1` production, `172.18.0.1`
+  preproduction. Changing a subnet requires updating the API value, and the two environments must
+  keep different subnets.
+- The API vhosts deliberately overwrite `X-Forwarded-For` with `$remote_addr`; don't "fix" it.
+- The API has two probes: Compose healthchecks hit `GET /` (liveness), while
+  `scripts/health-check.sh` hits `GET /health` (readiness, includes MongoDB). Keep them distinct.
+- Only the six Goat It files in `nginx/sites-available/` are managed. Host Nginx is shared with
+  `werewolves-assistant`; never replace or delete other vhosts. Vhost files intentionally have no
+  `.conf` suffix (CI copies them with one), and `apply-nginx.sh` has a hardcoded `FILES` list:
+  adding or renaming a vhost means updating that list and `scripts/lib/common.sh` too.
+- `env/*.env.example` must contain exactly the union of variables referenced by
+  `compose/*/docker-compose.yml`, with placeholders only; real env files are never tracked. Adding
+  a variable means updating both examples, the Compose files and `scripts/check-env-examples.sh`
+  for a new secret placeholder.
+
+## Deploy model
+
+- All deploy commands run on the VPS as `debian`, from `/home/debian/goat-it-infra` — not from a
+  workstation.
+- `scripts/deploy-stack.sh <env>` applies configuration with `up -d --remove-orphans`; it never
+  runs `down`. It does not pull images unless `--pull`, and `--pull` never pulls MongoDB.
+- `scripts/deploy-service.sh <env> <api|web-admin|web-game> [tag]` deploys one application image
+  and records the healthy tag in `/home/debian/goat-it-state/<env>.images.env`; later config
+  deploys load that state so a rollback is not silently reverted.
+- `scripts/sync-checkout.sh` accepts only commits on `origin/main`, and production requires
+  `--require-tip`. Don't bypass these guards.
+- Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
+  non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
+  `/home/debian/goat-it-state/deploy-history.log`. Preserve those checks.
+- `scripts/apply-nginx.sh` is root-only (`--dry-run` works without sudo), backs up the current
+  files, runs `nginx -t`, reloads only on success and restores the previous files on failure.
+- `scripts/restore-mongodb.sh` refuses the live `goat-it` database. `admin.staging.goat-it.fr` is
+  still unprotected (phase 6): never restore production data into preproduction.
+
+## CI and workflow rules
+
+- `${{ }}` must stay out of `run:` bodies; `scripts/check-workflow-run-expressions.py` fails
+  otherwise. Pass expressions through `env:` or `with:`.
+- Pin GitHub Actions by full commit SHA (repository setting `sha_pinning_required` is on); Renovate
+  updates pins. `zizmor` audits workflows at medium severity.
+- Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
+  `true`. Production is a manual dispatch requiring the full 40-character tip SHA; never add an
+  automatic production deploy.
+- A push to `main` triggers preproduction deployment when it touches
+  `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
+  `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
+  are validated but not deployed.
+- The VPS runs nginx 1.22.1 and `scripts/check-nginx.sh` now parses with `nginx:1.22.1-alpine`.
+  Keep them in sync if the host is upgraded; the container is only for syntax validation.
+
+## Conventions
+
+- Bash: `set -euo pipefail`, source `scripts/lib/common.sh`, keep ShellCheck clean.
+- EditorConfig: 2-space indent, LF, final newline; Nginx vhosts keep their imported 4-space
+  formatting; `Makefile` uses tabs.
+- Commit messages follow Conventional Commits (`feat(scripts): ...`, `fix(scripts): ...`,
+  `ci: ...`, `docs: ...`), consistent with the existing log.
+- A PR must not touch the VPS itself; VPS-touching steps stay in the phase checklists. Update
+  `README.md`, `docs/runbook.md` and `scripts/README.md` when behavior changes.
+- `host/` files are references only; no script or workflow applies them. Don't install them
+  speculatively (the fail2ban filter has not been captured yet).
