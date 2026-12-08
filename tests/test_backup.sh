@@ -33,6 +33,18 @@ assert_no_file "${DIR}/goat-it-OLD.archive.gz" "prunes expired backups after a v
 GOAT_IT_BACKUP_RETENTION_DAYS=0 run "${BACKUP}" production
 assert_status 2 "${STATUS}" "rejects a retention of 0"
 
+echo "- count retention"
+for i in 1 2 3; do
+  printf 'old-backup' | gzip -c > "${DIR}/goat-it-manual-${i}.archive.gz"
+  touch -d "${i} hours ago" "${DIR}/goat-it-manual-${i}.archive.gz"
+done
+GOAT_IT_BACKUP_RETENTION_COUNT=2 run "${BACKUP}" production
+assert_status 0 "${STATUS}" "writes a backup with a count cap"
+COUNT="$(find "${DIR}" -maxdepth 1 -type f -name 'goat-it-*.archive.gz' | wc -l | tr -d ' ')"
+assert_status 2 "${COUNT}" "keeps only the configured count"
+GOAT_IT_BACKUP_RETENTION_COUNT=0 run "${BACKUP}" production
+assert_status 2 "${STATUS}" "rejects a retention count of 0"
+
 echo "- off-site hook and dead-man's switch"
 cat > "${SANDBOX}/hook" <<'HOOK'
 #!/usr/bin/env bash

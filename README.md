@@ -160,10 +160,10 @@ It only manages the six Goat It vhosts; `werewolves-assistant` vhosts are untouc
 ./scripts/restore-mongodb.sh production /home/debian/backups/goat-it/production/backup.archive.gz goat-it-restore
 ```
 
-Backups are private (`600`), verified with `gzip -t` before older ones are pruned, and can call an
-off-site hook (`GOAT_IT_BACKUP_POST_HOOK`) and a dead-man's switch (`GOAT_IT_BACKUP_PING_URL`).
-The restore script refuses to target the live `goat-it` database. See the
-[runbook](docs/runbook.md) for the manual production restore procedure.
+Backups are private (`600`), verified with `gzip -t`, pruned by age and count after the new backup
+is verified, and can call an off-site hook (`GOAT_IT_BACKUP_POST_HOOK`) and a dead-man's switch
+(`GOAT_IT_BACKUP_PING_URL`). The restore script refuses to target the live `goat-it` database. See
+the [runbook](docs/runbook.md) for the manual production restore procedure.
 
 ## CI/CD
 

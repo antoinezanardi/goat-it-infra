@@ -280,8 +280,9 @@ Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpas
 ```
 
 Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`, files `600`),
-verified with `gzip -t`, and older ones are pruned after 14 days by default (only after a
-verified new backup). Override with `GOAT_IT_BACKUP_RETENTION_DAYS`.
+verified with `gzip -t`, then pruned by age and count after the new backup is verified:
+production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. Override with
+`GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT`.
 
 Backups on the same disk do not survive losing the VPS. Set `GOAT_IT_BACKUP_POST_HOOK` to an
 executable that **encrypts** the file and uploads it off-site, and `GOAT_IT_BACKUP_PING_URL` to a

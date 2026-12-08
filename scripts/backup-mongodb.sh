@@ -16,9 +16,18 @@ load_environment "$1" || { usage; exit 2; }
 
 readonly DATABASE="goat-it"
 BACKUP_ROOT="${GOAT_IT_BACKUP_DIR:-/home/debian/backups/goat-it}"
-RETENTION_DAYS="${GOAT_IT_BACKUP_RETENTION_DAYS:-14}"
-readonly BACKUP_ROOT RETENTION_DAYS
+if [[ "${ENVIRONMENT}" == "production" ]]; then
+  default_retention_days=14
+  default_retention_count=50
+else
+  default_retention_days=7
+  default_retention_count=14
+fi
+RETENTION_DAYS="${GOAT_IT_BACKUP_RETENTION_DAYS:-${default_retention_days}}"
+RETENTION_COUNT="${GOAT_IT_BACKUP_RETENTION_COUNT:-${default_retention_count}}"
+readonly BACKUP_ROOT RETENTION_DAYS RETENTION_COUNT
 [[ "${RETENTION_DAYS}" =~ ^[1-9][0-9]*$ ]] || usage_error "GOAT_IT_BACKUP_RETENTION_DAYS must be a positive integer"
+[[ "${RETENTION_COUNT}" =~ ^[1-9][0-9]*$ ]] || usage_error "GOAT_IT_BACKUP_RETENTION_COUNT must be a positive integer"
 
 DEST_DIR="${BACKUP_ROOT}/${ENVIRONMENT}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -41,7 +50,12 @@ chmod 600 "${PARTIAL_FILE}"
 mv "${PARTIAL_FILE}" "${DEST_FILE}"
 
 # Prune only after the new backup is verified, so a failing job never erodes the retention window.
+# Age-based retention (14/7 days) plus a hard count cap (50/14) bounds frequent deploy backups.
 find "${DEST_DIR}" -type f -name 'goat-it-*.archive.gz' -mtime +"${RETENTION_DAYS}" -delete
+mapfile -t excess < <(find "${DEST_DIR}" -maxdepth 1 -type f -name 'goat-it-*.archive.gz' -printf '%T@\t%p\n' | sort -rn | tail -n +"$((RETENTION_COUNT + 1))" | cut -f2-)
+for old in "${excess[@]}"; do
+  rm -f -- "${old}"
+done
 
 echo "Backup written: ${DEST_FILE}"
 du -h "${DEST_FILE}"
