@@ -1,17 +1,19 @@
 # Fail2ban
 
-`jail.local` is the Goat It admin jail. It references the custom filter `nginx-admin-auth`, which
-lives in `/etc/fail2ban/filter.d/` on the VPS.
+`jail.local` is the Goat It admin jail. It references the custom filter `nginx-admin-auth`,
+captured verbatim from the VPS at `filter.d/nginx-admin-auth.conf`.
 
-The filter file has not been captured yet. Capture it during the phase 2 cutover, add it as
-`host/fail2ban/filter.d/nginx-admin-auth.conf`, and verify it with:
+Install or compare both files with:
 
 ```bash
+sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
+sudo install -m 0644 host/fail2ban/jail.local /etc/fail2ban/jail.d/
 sudo fail2ban-client -t
+sudo systemctl reload fail2ban
 sudo fail2ban-client status nginx-admin-goat
 ```
 
-Do not guess the filter regex; copy the live file exactly.
+Do not guess or edit the filter regex; re-capture the live file exactly if it changes.
 
 ## Review before installing
 
