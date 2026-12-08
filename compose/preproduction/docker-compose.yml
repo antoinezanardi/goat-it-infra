@@ -73,7 +73,7 @@ services:
 
   mongodb:
     container_name: goat-it-mongodb-preproduction
-    image: mongo:8
+    image: "mongo:8.2.9@sha256:b679e74db730c6fc4aa7f2b6b0d360692fcc0f045d063cf9283511da732f7ffb"
     volumes:
       - goat_it_mongodb_data_container_preproduction:/data/db
     healthcheck:
