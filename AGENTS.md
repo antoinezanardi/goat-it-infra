@@ -76,6 +76,9 @@ make secrets # gitleaks working tree + history
 - `scripts/deploy-service.sh <env> <api|web-admin|web-game> [tag]` deploys one application image
   and records the healthy tag in `/home/debian/goat-it-state/<env>.images.env`; later config
   deploys load that state so a rollback is not silently reverted.
+- Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
+  `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
+  deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`, and production requires
   `--require-tip`. Don't bypass these guards.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a

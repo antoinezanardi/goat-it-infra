@@ -45,6 +45,7 @@ record_running_images before
 if [[ "${PULL}" -eq 1 ]]; then
   "${COMPOSE[@]}" pull "${APP_SERVICES[@]}"
 fi
+migrate_api
 "${COMPOSE[@]}" up -d --remove-orphans
 "${COMPOSE[@]}" ps
 "${SCRIPT_DIR}/health-check.sh" "${ENVIRONMENT}"

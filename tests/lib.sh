@@ -20,6 +20,16 @@ assert_status() { # expected actual description
 assert_nonzero() { # actual description
   if [[ "$1" != "0" ]]; then ok "$2"; else ko "$2 (expected a failure, got status 0)"; fi
 }
+assert_before() { # first second description
+  local first_line second_line
+  first_line="$(grep -n -F "$1" "${FAKE_DOCKER_LOG}" 2>/dev/null | head -n 1 | cut -d: -f1)"
+  second_line="$(grep -n -F "$2" "${FAKE_DOCKER_LOG}" 2>/dev/null | head -n 1 | cut -d: -f1)"
+  if [[ -n "${first_line}" && -n "${second_line}" && "${first_line}" -lt "${second_line}" ]]; then
+    ok "$3"
+  else
+    ko "$3 (expected '$1' before '$2')"
+  fi
+}
 assert_contains() { # haystack needle description
   if [[ "$1" == *"$2"* ]]; then ok "$3"; else ko "$3 (missing: $2)"; fi
 }
@@ -58,6 +68,14 @@ echo "docker $*" >> "${FAKE_DOCKER_LOG}"
 case "$*" in
   *"${FAKE_DOCKER_FAIL_ON:-__never__}"*) echo "fake docker: forced failure" >&2; exit 1 ;;
 esac
+if [[ "$1" == "compose" && "$*" == *"config --images"* ]]; then
+  echo "antoinezanardi/goat-it-api:test"
+  exit 0
+fi
+if [[ "$1" == "inspect" && "$*" == *"State.Health.Status"* ]]; then
+  echo "healthy"
+  exit 0
+fi
 if [[ "$1" == "exec" && "$*" == *mongodump* ]]; then
   case "${FAKE_MONGODUMP_MODE:-ok}" in
     ok) printf 'archive-bytes' | gzip -c ;;
@@ -78,6 +96,7 @@ FAKE
 
   export GOAT_IT_SECRETS_DIR="${SANDBOX}/secrets"
   export GOAT_IT_STATE_DIR="${SANDBOX}/state"
+  export GOAT_IT_BACKUP_DIR="${SANDBOX}/backups"
   export GOAT_IT_HEALTH_RETRY_DELAY=0
   mkdir -m 700 "${GOAT_IT_SECRETS_DIR}" "${GOAT_IT_STATE_DIR}"
 }

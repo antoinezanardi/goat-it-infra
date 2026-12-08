@@ -42,6 +42,9 @@ flowchart LR
 
 - Application images are built and released in the application repositories. This repository
   only decides how they run.
+- `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
+  pending API migrations before recreating the API. A failed backup or migration stops before the
+  old API container is replaced.
 - The deploy jobs are disabled until the repository variable `INFRA_DEPLOY_ENABLED` is `true`.
 
 ## What lives where

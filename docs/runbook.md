@@ -53,6 +53,9 @@ you roll back (see section 5). `deploy-stack.sh`:
   placeholder values (it names the variables, never prints values);
 - takes a lock, so a second deployment fails immediately instead of racing;
 - validates the Compose model with the environment file;
+- verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
+  pending API migrations before any container is recreated — a failed backup or migration stops
+  the deploy and leaves the previous API running;
 - runs `docker compose up -d --remove-orphans`;
 - prints the container status and runs the health checks;
 - records who/when/which commit and the image IDs before and after in
@@ -79,7 +82,9 @@ cd /home/debian/goat-it-infra
 ```
 
 The third argument is optional. Without it, the tag already in effect is used. The script pulls
-only the target image and recreates only that service with `--no-deps`. When the service is
+only the target image and recreates only that service with `--no-deps`. For `api`, it also verifies
+MongoDB, takes a verified backup and applies pending migrations before recreating the container;
+`web-admin` and `web-game` never run migrations. When the service is
 healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`; later
 `deploy-stack.sh` runs load that file after the secrets file, so they keep your tag instead of
 reverting to the one in the secrets file. A failed deployment records nothing.
@@ -97,6 +102,25 @@ To roll back a service, pass the previous tag:
 ```
 
 Prefer immutable release tags; a rollback to `latest` or `develop` cannot restore what ran before.
+
+### Database migrations
+
+The API image contains `migrate-mongo`, `configs/migrations/migrate-mongo.config.mjs` and the
+versioned `migrations/` directory. `deploy-stack.sh` and an `api` service deploy run this sequence
+before recreating the API:
+
+1. verify the MongoDB container is healthy;
+2. run `backup-mongodb.sh <environment>` and stop if the backup fails;
+3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container;
+4. only if both succeed, recreate the API and run the health checks.
+
+A failed migration exits non-zero before the API is touched; the previous API keeps serving. A
+successful migration followed by an unhealthy API still fails the deploy and records no new tag.
+Migrations are not automatically rolled back with the image: prefer a forward fix. Use
+`migrate-mongo down` only for the last recorded migration when its `down` is tested; for destructive
+or incompatible changes, restore the verified backup (the live restore remains manual). An API image
+that predates the bundled migration runner cannot be deployed through these scripts; use a forward
+fix or the verified backup instead.
 
 ## 3. Health checks
 
@@ -157,7 +181,8 @@ vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-d
 
 `/etc/letsencrypt` stays on the host. The current vhosts contain Certbot-managed comments. If a
 new domain is issued with `certbot --nginx`, Certbot may rewrite the vhost; review and commit that
-diff. Phase 3 covers switching to `certbot certonly --webroot` so Certbot stops editing vhosts.
+diff. The switch to `certbot certonly --webroot` and the `www.goat-it.fr` certificate gap are
+tracked in [#17](https://github.com/antoinezanardi/goat-it-infra/issues/17).
 
 ## 5. Rollback
 
@@ -183,7 +208,9 @@ revert promptly; the history log shows what was deployed when.
 ./scripts/deploy-service.sh production api <previous-tag>
 ```
 
-Do not use a global `docker image prune -a --force`; keep previous images available for rollback.
+Data migrations are not reverted by an image rollback; see [Database migrations](#database-migrations)
+for the forward-fix and restore rules. Do not use a global `docker image prune -a --force`; keep
+previous images available for rollback.
 
 ### Nginx rollback
 

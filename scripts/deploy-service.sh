@@ -56,6 +56,9 @@ trap finish EXIT
 record_running_images before
 "${COMPOSE[@]}" config -q
 "${COMPOSE[@]}" pull "${SERVICE}"
+if [[ "${SERVICE}" == "api" ]]; then
+  migrate_api
+fi
 "${COMPOSE[@]}" up -d --no-deps "${SERVICE}"
 "${SCRIPT_DIR}/health-check.sh" "${ENVIRONMENT}" "${SERVICE}"
 
