@@ -34,7 +34,7 @@ jobs:
     needs: validate
     # Only main may deploy: a workflow_dispatch from another branch must never reach the VPS.
     if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
-    timeout-minutes: 10
+    timeout-minutes: 25
     environment:
       name: preproduction
       url: https://staging.goat-it.fr/
@@ -55,5 +55,4 @@ jobs:
           known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           # The exact validated commit is deployed; the VPS refuses it unless it is on origin/main.
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/sync-checkout.sh ${{ github.sha }} &&
-            /home/debian/goat-it-infra/scripts/deploy-stack.sh preproduction
+            /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction stack

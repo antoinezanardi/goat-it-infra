@@ -30,7 +30,7 @@ jobs:
     needs: validate
     # Only main may deploy: a workflow_dispatch from another branch must never reach the VPS.
     if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
-    timeout-minutes: 10
+    timeout-minutes: 25
     environment:
       name: production
       url: https://goat-it.fr/
@@ -65,5 +65,4 @@ jobs:
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           # Typed-SHA confirmation (validated above); the VPS also requires it to be the tip of main.
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/sync-checkout.sh --require-tip ${{ inputs.sha }} &&
-            /home/debian/goat-it-infra/scripts/deploy-stack.sh production
+            /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ inputs.sha }} production stack
