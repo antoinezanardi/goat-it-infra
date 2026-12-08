@@ -65,17 +65,82 @@ new_sandbox() {
   cat > "${SANDBOX}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "${FAKE_DOCKER_LOG}"
-case "$*" in
-  *"${FAKE_DOCKER_FAIL_ON:-__never__}"*) echo "fake docker: forced failure" >&2; exit 1 ;;
-esac
-if [[ "$1" == "compose" && "$*" == *"config --images"* ]]; then
-  echo "antoinezanardi/goat-it-api:test"
+
+fail_on="${FAKE_DOCKER_FAIL_ON:-__never__}"
+if [[ "${fail_on}" != "__never__" && "$*" == *"${fail_on}"* ]]; then
+  if [[ "${FAKE_DOCKER_FAIL_ONCE:-0}" == "1" ]]; then
+    marker="${SANDBOX}/docker-fail-once"
+    if [[ ! -e "${marker}" ]]; then
+      : > "${marker}"
+      echo "fake docker: forced failure" >&2
+      exit 1
+    fi
+  else
+    echo "fake docker: forced failure" >&2
+    exit 1
+  fi
+fi
+
+# compose ps -q <service>
+if [[ "$1" == "compose" && "$*" == *" ps -q "* ]]; then
+  echo "cid-${!#}"
   exit 0
 fi
+
+if [[ "$1" == "compose" && "$*" == *"config --images"* ]]; then
+  echo "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:-v1.0.0}"
+  echo "antoinezanardi/goat-it-web-game:${WEB_GAME_TAG:-v1.0.0}"
+  echo "antoinezanardi/goat-it-api:${API_TAG:-v1.0.0}"
+  exit 0
+fi
+
+# migrate-mongo status: migrate-mongo prints PENDING in the Applied At column.
+if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
+  echo "┌──────────┬────────────┬─────────────────┐"
+  echo "│ Filename │ Applied At │ Migration block │"
+  echo "├──────────┼────────────┼─────────────────┤"
+  for ((i = 1; i <= ${FAKE_MIGRATION_PENDING:-0}; i++)); do
+    printf '│ 2026010100000%d-pending.ts │ PENDING │ │\n' "${i}"
+  done
+  echo "└──────────┴────────────┴─────────────────┘"
+  exit 0
+fi
+
 if [[ "$1" == "inspect" && "$*" == *"State.Health.Status"* ]]; then
   echo "healthy"
   exit 0
 fi
+
+# docker inspect --format ... <container>
+if [[ "$1" == "inspect" ]]; then
+  container="${!#}"
+  case "${container}" in
+    cid-web-admin) image="antoinezanardi/goat-it-web-admin:v1.0.0" ;;
+    cid-web-game) image="antoinezanardi/goat-it-web-game:v1.0.0" ;;
+    *) image="antoinezanardi/goat-it-api:v1.0.0" ;;
+  esac
+  if [[ "$*" == *"Config.Image}}@"* ]]; then
+    echo "${image}@sha256:$(printf 'd%.0s' {1..64})"
+  elif [[ "$*" == *"Config.Image"* ]]; then
+    echo "${image}"
+  fi
+  exit 0
+fi
+
+# docker image inspect <ref> --format ...
+if [[ "$1" == "image" && "$2" == "inspect" ]]; then
+  ref="$3"
+  case "${ref}" in
+    *goat-it-web-admin*) digest="$(printf 'b%.0s' {1..64})" ;;
+    *goat-it-web-game*) digest="$(printf 'c%.0s' {1..64})" ;;
+    *) digest="$(printf 'a%.0s' {1..64})" ;;
+  esac
+  repo="${ref%@*}"
+  repo="${repo%:*}"
+  echo "${repo}@sha256:${digest}"
+  exit 0
+fi
+
 if [[ "$1" == "exec" && "$*" == *mongodump* ]]; then
   case "${FAKE_MONGODUMP_MODE:-ok}" in
     ok) printf 'archive-bytes' | gzip -c ;;
@@ -90,6 +155,14 @@ FAKE
   cat > "${SANDBOX}/bin/curl" <<'FAKE'
 #!/usr/bin/env bash
 echo "curl $*" >> "${FAKE_DOCKER_LOG}"
+count_file="${SANDBOX}/curl.count"
+count=0
+[[ -f "${count_file}" ]] && count="$(cat "${count_file}")"
+count=$((count + 1))
+echo "${count}" > "${count_file}"
+if (( count <= ${FAKE_CURL_FAIL_FIRST_N:-0} )); then
+  exit 1
+fi
 [[ "${FAKE_CURL_FAIL:-0}" != "1" ]]
 FAKE
   chmod +x "${SANDBOX}/bin/docker" "${SANDBOX}/bin/curl"

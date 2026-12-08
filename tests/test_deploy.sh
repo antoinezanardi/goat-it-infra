@@ -94,6 +94,71 @@ assert_nonzero "${STATUS}" "fails when the health check fails"
 assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "8.8.8" "does not record a tag that is unhealthy"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "deploy-service FAILED" "audits the failure"
 
+echo "- automatic rollback after a failed gate"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+rm -f "${SANDBOX}/curl.count" "${SANDBOX}/docker-fail-once"
+FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=10 FAKE_MIGRATION_PENDING=0 \
+  run "${SERVICE}" production api 10.0.0
+assert_nonzero "${STATUS}" "fails the deploy after the gate"
+assert_status 2 "$(grep -c 'up -d --no-deps' "${FAKE_DOCKER_LOG}")" "recreates the failed service and then rolls back"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback start env=production service=api" "audits the rollback start"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback ok env=production service=api" "audits the successful rollback"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "@sha256:" "records digest-pinned references"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "10.0.0" "does not record the failed tag"
+
+echo "- a failed rollback is loud and leaves the state alone"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+rm -f "${SANDBOX}/curl.count"
+FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=1 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=0 \
+  run "${SERVICE}" production api 11.0.0
+assert_nonzero "${STATUS}" "fails when the rollback also fails"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback FAILED env=production service=api" "audits the failed rollback"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "reason=health" "records the rollback failure reason"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "11.0.0" "does not record the failed tag after a failed rollback"
+
+echo "- failures before recreate never roll back"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_DOCKER_FAIL_ON="pull api" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=0 \
+  run "${SERVICE}" production api 12.0.0
+assert_nonzero "${STATUS}" "fails when the image pull fails"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback" "does not roll back when nothing was recreated"
+assert_status 0 "$(grep -c 'up -d --no-deps' "${FAKE_DOCKER_LOG}")" "does not recreate the service"
+
+echo "- API rollback is skipped after a migration"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+rm -f "${SANDBOX}/curl.count"
+FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=1 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=1 \
+  run "${SERVICE}" production api 13.0.0
+assert_nonzero "${STATUS}" "fails the deploy after a migration"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback skipped env=production service=api reason=migrations-applied applied=1" "skips the API rollback after a migration"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback start" "does not start a rollback after a migration"
+assert_status 1 "$(grep -c 'up -d --no-deps' "${FAKE_DOCKER_LOG}")" "does not recreate the API after a migration"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "13.0.0" "does not record the failed tag after a migration"
+
+echo "- rollback covers web-admin"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+rm -f "${SANDBOX}/curl.count"
+FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=10 FAKE_MIGRATION_PENDING=0 \
+  run "${SERVICE}" production web-admin 2.0.0
+assert_nonzero "${STATUS}" "fails a web-admin deploy after the gate"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback ok env=production service=web-admin" "rolls back web-admin"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "previous=antoinezanardi/goat-it-web-admin:v1.0.0@sha256:" "pins the web-admin digest"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "2.0.0" "does not record the failed web-admin tag"
+
+echo "- deploy wait timeout"
+GOAT_IT_DEPLOY_WAIT_TIMEOUT=0 run "${SERVICE}" production api
+assert_status 2 "${STATUS}" "rejects a non-positive deploy wait timeout"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=0 \
+  GOAT_IT_DEPLOY_WAIT_TIMEOUT=42 run "${SERVICE}" production web-game
+assert_status 0 "${STATUS}" "accepts a custom deploy wait timeout"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--wait-timeout 42" "passes the custom wait timeout to Compose"
+
 echo "- concurrency lock"
 ( exec 9> "${GOAT_IT_STATE_DIR}/deploy.lock"; flock 9; sleep 5 ) &
 HOLDER=$!

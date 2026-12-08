@@ -48,6 +48,10 @@ flowchart LR
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. A failed backup or migration stops before the
   old API container is replaced.
+- A service deploy captures the running image before pulling. If `up --wait` or `health-check.sh`
+  fails, it redeploys that image for the affected service only, pinned to
+  `<tag>@sha256:<registry-manifest>`, re-asserts health and exits non-zero. The broker stays red.
+  API deploys that applied a migration skip the automatic rollback and escalate instead.
 - The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
   always manual.
 

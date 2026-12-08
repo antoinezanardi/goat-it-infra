@@ -232,15 +232,48 @@ git log --oneline -5
 The next preproduction deployment moves the checkout back to the tip of `main`, so commit the
 revert promptly; the history log shows what was deployed when.
 
-### Image rollback
+### Automatic rollback
+
+`deploy-service.sh` captures the image running before the pull and treats both a Compose `--wait`
+failure and a `health-check.sh` failure as a failed post-deploy gate. On failure it redeploys that
+image for the affected service only, pinned to its registry digest (`<tag>@sha256:<manifest>`),
+re-runs the same health check, and exits non-zero. The broker run stays red even when the rollback
+succeeds, and `<environment>.images.env` keeps the last successful tag.
+
+- One attempt, never recursive. A failed rollback leaves the failed container in place for manual
+  intervention and audits `rollback FAILED`.
+- Failures before the recreate (lock, secrets, Compose validation, pull, backup, migration, MongoDB
+  health) never reach the gate, so the previous container is untouched.
+- API deploys that applied a migration **skip** the automatic rollback: the new image understands
+  the new schema, the old one may not. The audit says
+  `rollback skipped reason=migrations-applied applied=N`; decide manually.
+- `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default `180` seconds) bounds both the initial and the rollback
+  `--wait`.
+
+Audit examples:
+
+```
+rollback start env=production service=api failed=<failed-ref> previous=<previous-ref>
+rollback ok env=production service=api previous=<previous-ref> health=pass
+rollback FAILED env=production service=api previous=<previous-ref> reason=health
+rollback skipped env=production service=api reason=migrations-applied applied=1 failed=<failed-ref>
+```
+
+**Rehearsal (staging only):** deploy a distinct valid tag, pause the new container while `--wait`
+runs, let the gate fail, and verify the audit restores the previous digest. Use a short
+`GOAT_IT_DEPLOY_WAIT_TIMEOUT=30` to bound the interruption. Never pause production.
+
+### Manual image rollback
+
+If the automatic rollback was skipped (migrations) or failed, redeploy the previous tag manually:
 
 ```bash
 ./scripts/deploy-service.sh production api <previous-tag>
 ```
 
-Data migrations are not reverted by an image rollback; see [Database migrations](#database-migrations)
-for the forward-fix and restore rules. Do not use a global `docker image prune -a --force`; keep
-previous images available for rollback.
+The audit log records the exact previous digest. Data migrations are not reverted by an image
+rollback; see [Database migrations](#database-migrations) for the forward-fix and restore rules.
+Do not use a global `docker image prune -a --force`; keep previous images available for rollback.
 
 ### Nginx rollback
 

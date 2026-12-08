@@ -16,6 +16,10 @@ STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
 readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid'
 readonly APP_SERVICES=(api web-admin web-game)
 
+# Set by migrate_api: 0 when no migration was pending, N when N migrations were applied, -1 when
+# the status output could not be parsed (an automatic rollback must then be skipped).
+MIGRATIONS_APPLIED=0
+
 die() {
   echo "Error: $*" >&2
   exit 1
@@ -154,10 +158,43 @@ record_running_images() {
   done
 }
 
+# Prints the container ID of a Compose service, or nothing when it is not running.
+service_container() {
+  "${COMPOSE[@]}" ps -q "$1" 2>/dev/null | head -n 1
+}
+
+# Prints the registry manifest digest of an image, matching the repository part.
+# Example: antoinezanardi/goat-it-api@sha256:... -> sha256:...
+# The repository names used here have no registry port, so stripping the last colon is safe.
+image_manifest_digest() {
+  local image="$1" repo line digest=""
+  repo="${image%@*}"
+  repo="${repo%:*}"
+  while IFS= read -r line; do
+    if [[ "${line}" == "${repo}@"* ]]; then
+      digest="${line#*@}"
+      break
+    fi
+  done < <(docker image inspect "${image}" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null)
+  printf '%s' "${digest}"
+}
+
+# Prints the image reference (repo:tag) of the running service, or nothing when there is none.
+running_service_image() {
+  local service="$1" container image
+  container="$(service_container "${service}")"
+  [[ -n "${container}" ]] || return 1
+  image="$(docker inspect --format '{{.Config.Image}}' "${container}" 2>/dev/null)"
+  [[ -n "${image}" ]] || return 1
+  printf '%s' "${image}"
+}
+
 # Applies the API's versioned MongoDB migrations before the API container is recreated.
 # The caller must already hold the deploy lock. A verified backup is always taken first.
+# Sets MIGRATIONS_APPLIED for the caller: 0 when nothing was pending, N when N migrations were
+# applied, -1 when the status output could not be parsed.
 migrate_api() {
-  local api_image mongo_health
+  local api_image mongo_health status_output pending
   api_image="$("${COMPOSE[@]}" config --images 2>/dev/null | grep -F 'goat-it-api' | head -n 1 || true)"
   [[ -n "${api_image}" ]] || die "Cannot resolve the target API image from Compose"
 
@@ -174,13 +211,33 @@ migrate_api() {
     die "MongoDB backup failed; the API was not recreated"
   fi
 
+  echo "Checking API migrations for ${ENVIRONMENT} (${api_image})..."
+  if ! status_output="$("${COMPOSE[@]}" run --rm --no-deps api sh -c \
+    './node_modules/.bin/migrate-mongo status --file configs/migrations/migrate-mongo.config.mjs')"; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=status"
+    die "MongoDB migration status failed; the API was not recreated"
+  fi
+  printf '%s\n' "${status_output}"
+
+  # migrate-mongo reports unapplied files as "PENDING" in the Applied At column.
+  MIGRATIONS_APPLIED=-1
+  if [[ "${status_output}" == *"Filename"* && "${status_output}" == *"Applied At"* ]]; then
+    pending="$(grep -c 'PENDING' <<< "${status_output}" || true)"
+    pending="${pending:-0}"
+    if [[ "${pending}" =~ ^[0-9]+$ ]]; then
+      MIGRATIONS_APPLIED="${pending}"
+    fi
+  else
+    echo "Warning: could not parse migrate-mongo status; automatic rollback will be skipped." >&2
+  fi
+
   echo "Applying API migrations for ${ENVIRONMENT} (${api_image})..."
   if ! "${COMPOSE[@]}" run --rm --no-deps api sh -c \
-    './node_modules/.bin/migrate-mongo status --file configs/migrations/migrate-mongo.config.mjs && ./node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
+    './node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=migrate"
     die "API migrations failed; the previous API container was left running"
   fi
-  audit "migrate ok env=${ENVIRONMENT} image=${api_image}"
+  audit "migrate ok env=${ENVIRONMENT} image=${api_image} applied=${MIGRATIONS_APPLIED}"
 }
 
 current_commit() {

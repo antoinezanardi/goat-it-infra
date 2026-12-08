@@ -79,6 +79,10 @@ make secrets # gitleaks working tree + history
   with `up -d --no-deps --wait --wait-timeout 180` and records the healthy tag in
   `/home/debian/goat-it-state/<env>.images.env`; later config deploys load that state so a rollback
   is not silently reverted.
+- A failed service-deploy gate (`up --wait` or `health-check.sh`) redeploys the previously running
+  image for that service only, pinned to its registry digest, once, then re-checks health. The
+  broker run stays red and `<env>.images.env` is not updated. API deploys that applied a migration
+  skip the automatic rollback and audit `rollback skipped reason=migrations-applied`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
   deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.

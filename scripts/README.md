@@ -8,7 +8,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive, prune by age and count, and run the encrypted off-site hook and dead-man's switch configured in the VPS-only `backup.env` |
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; `--pull` also pulls the three application images (never MongoDB) |
-| `deploy-service.sh` | Pull and recreate one application service; API deploys also back up and migrate first; optional image tag |
+| `deploy-service.sh` | Pull and recreate one application service; API deploys also back up and migrate first; a failed post-deploy gate redeploys the previous digest-pinned image once; optional image tag |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production) |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
@@ -28,6 +28,7 @@ All scripts assume the server layout described in the [repository README](../REA
 - Both deploy scripts run `docker compose up` with `--wait --wait-timeout 180`; a container that never becomes healthy fails the deploy.
 - `backup-mongodb.sh` prunes by age (14 days production, 7 preproduction) and count (50/14) only after the new archive is verified; a lock prevents overlapping backups for the same environment.
 - `backup-mongodb.sh` also loads `/home/debian/goat-it-secrets/backup.env` (mode `600`/`400`, outside the repository) when it exists, so cron, deploy-triggered and manual backups share the same off-site hook and dead-man's switch. Only an allow-list of keys is accepted; unknown keys, placeholders and unsafe permissions stop the backup. Without the file, backups stay local.
+- `deploy-service.sh` captures the running image before pulling. If `up --wait` or `health-check.sh` fails, it redeploys that image for the affected service only, pinned to its registry digest, re-checks health and exits non-zero; the state file is not updated. API deploys that applied a migration skip the rollback (`rollback skipped reason=migrations-applied`). `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default 180) bounds both waits.
 
 `GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
 
