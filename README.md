@@ -115,10 +115,11 @@ a lock, checks the secrets file, and appends to `/home/debian/goat-it-state/depl
 ./scripts/deploy-stack.sh production
 ```
 
-`deploy-stack.sh` validates the Compose model, runs `docker compose up -d --remove-orphans`, and
-checks health. It does **not** pull images (unless you pass `--pull`, which pulls only `api`,
-`web-admin` and `web-game`, never MongoDB) and never runs `docker compose down`, so only
-changed containers are recreated.
+`deploy-stack.sh` validates the Compose model, verifies MongoDB, takes a verified backup, applies
+pending API migrations, runs `docker compose up -d --remove-orphans`, and checks health. It does
+**not** pull images (unless you pass `--pull`, which pulls only `api`, `web-admin` and `web-game`,
+never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
+failed backup or migration stops the deploy before the API is recreated.
 
 ### Deploy one application image
 
@@ -128,8 +129,9 @@ changed containers are recreated.
 ```
 
 The third argument is optional; without it the tag already in effect is used. The script pulls
-only the target image and recreates only that service with `--no-deps`. When the service is
-healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`, which
+only the target image and recreates only that service with `--no-deps`. An `api` deploy also takes
+a verified backup and applies pending migrations first; `web-admin` and `web-game` never migrate.
+When the service is healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`, which
 later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
 the next configuration deploy.
 

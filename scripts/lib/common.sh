@@ -154,6 +154,35 @@ record_running_images() {
   done
 }
 
+# Applies the API's versioned MongoDB migrations before the API container is recreated.
+# The caller must already hold the deploy lock. A verified backup is always taken first.
+migrate_api() {
+  local api_image mongo_health
+  api_image="$("${COMPOSE[@]}" config --images 2>/dev/null | grep -F 'goat-it-api' | head -n 1 || true)"
+  [[ -n "${api_image}" ]] || die "Cannot resolve the target API image from Compose"
+
+  audit "migrate start env=${ENVIRONMENT} image=${api_image}"
+
+  mongo_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "${MONGO_CONTAINER}" 2>/dev/null || true)"
+  if [[ "${mongo_health}" != "healthy" ]]; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=mongo-health"
+    die "MongoDB container ${MONGO_CONTAINER} is not healthy (status: ${mongo_health:-unknown}); the API was not recreated"
+  fi
+
+  if ! "${SCRIPT_DIR}/backup-mongodb.sh" "${ENVIRONMENT}"; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup"
+    die "MongoDB backup failed; the API was not recreated"
+  fi
+
+  echo "Applying API migrations for ${ENVIRONMENT} (${api_image})..."
+  if ! "${COMPOSE[@]}" run --rm --no-deps api sh -c \
+    './node_modules/.bin/migrate-mongo status --file configs/migrations/migrate-mongo.config.mjs && ./node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=migrate"
+    die "API migrations failed; the previous API container was left running"
+  fi
+  audit "migrate ok env=${ENVIRONMENT} image=${api_image}"
+}
+
 current_commit() {
   git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown
 }

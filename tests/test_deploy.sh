@@ -41,6 +41,11 @@ LOG="$(cat "${FAKE_DOCKER_LOG}")"
 assert_contains "${LOG}" "up -d --remove-orphans" "runs compose up"
 assert_not_contains "${LOG}" " pull " "does not pull by default"
 assert_not_contains "${LOG}" " down" "never runs compose down"
+assert_contains "${LOG}" "migrate-mongo status" "runs the migration status preview"
+assert_contains "${LOG}" "migrate-mongo up" "applies migrations"
+assert_contains "${LOG}" "configs/migrations/migrate-mongo.config.mjs" "uses the migration config"
+assert_before "mongodump" "run --rm --no-deps api" "backs up before migrating"
+assert_before "run --rm --no-deps api" "up -d --remove-orphans" "migrates before recreating the stack"
 : > "${FAKE_DOCKER_LOG}"
 run "${STACK}" --pull production
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull api web-admin web-game" "--pull pulls only the three app images (never mongodb)"
@@ -51,6 +56,8 @@ echo "- tag state: a service deploy survives a later config deploy"
 run "${SERVICE}" production api 1.2.3
 assert_status 0 "${STATUS}" "deploys one service with an explicit tag"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=1.2.3" "records the deployed tag"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "runs migrations for an API service deploy"
+assert_before "run --rm --no-deps api" "up -d --no-deps api" "migrates before recreating the API"
 : > "${FAKE_DOCKER_LOG}"
 run "${STACK}" production
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
@@ -58,6 +65,24 @@ assert_contains "${LOG}" "--env-file ${GOAT_IT_STATE_DIR}/production.images.env"
 run "${SERVICE}" production api 1.2.4
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=1.2.4" "a newer tag replaces the old one"
 assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "1.2.3" "no stale tag is left behind"
+
+echo "- migrations are API-only"
+: > "${FAKE_DOCKER_LOG}"
+run "${SERVICE}" production web-admin
+assert_status 0 "${STATUS}" "deploys web-admin without migrations"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo" "does not run migrations for web-admin"
+
+echo "- migration failures stop the deploy"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_DOCKER_FAIL_ON="run --rm --no-deps api" run "${STACK}" production
+assert_nonzero "${STATUS}" "fails when the stack migration fails"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --remove-orphans" "does not recreate the stack after a failed migration"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED" "audits a failed migration"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_DOCKER_FAIL_ON="run --rm --no-deps api" run "${SERVICE}" production api 7.7.7
+assert_nonzero "${STATUS}" "fails when an API service migration fails"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "7.7.7" "does not record a tag after a failed migration"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps api" "does not recreate the API after a failed migration"
 
 echo "- failed deployments do not change recorded state"
 FAKE_DOCKER_FAIL_ON="up -d --no-deps" run "${SERVICE}" production api 9.9.9
