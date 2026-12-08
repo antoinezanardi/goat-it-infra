@@ -187,10 +187,27 @@ vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-d
 
 ### Certbot
 
-`/etc/letsencrypt` stays on the host. The current vhosts contain Certbot-managed comments. If a
-new domain is issued with `certbot --nginx`, Certbot may rewrite the vhost; review and commit that
-diff. The switch to `certbot certonly --webroot` and the `www.goat-it.fr` certificate gap are
-tracked in [#17](https://github.com/antoinezanardi/goat-it-infra/issues/17).
+`/etc/letsencrypt` stays on the host. The vhosts are managed in this repository and Certbot uses
+`certonly --webroot` with `/var/www/certbot`; it never edits the Nginx files. Every port-80 server
+block serves the ACME challenge location, and the renewal configuration reloads Nginx through a
+deploy hook.
+
+The certificate lineage `goat-it.fr` covers all seven names, including `www.goat-it.fr`. HTTP
+redirects are: apex and `www` to `https://goat-it.fr` (301), admin and staging hosts to the same
+host over HTTPS (301), API hosts to the same host over HTTPS (308, preserving methods).
+
+To add a domain, add it to the vhost and to the renewal domains, then run:
+
+```bash
+sudo mkdir -p /var/www/certbot/.well-known/acme-challenge
+sudo certbot certonly --webroot -w /var/www/certbot --cert-name goat-it.fr --expand \
+  -d goat-it.fr -d www.goat-it.fr -d admin.goat-it.fr -d admin.staging.goat-it.fr \
+  -d api.goat-it.fr -d api.staging.goat-it.fr -d staging.goat-it.fr \
+  --deploy-hook "systemctl reload nginx"
+sudo certbot renew --dry-run
+```
+
+Do not use `certbot --nginx` against these vhosts: it rewrites files owned by the repository.
 
 ## 5. Rollback
 
