@@ -289,6 +289,17 @@ executable that **encrypts** the file and uploads it off-site, and `GOAT_IT_BACK
 dead-man's-switch URL that alerts when pings stop. A backup is not real until a restore has been
 rehearsed.
 
+### Scheduled backups
+
+The `debian` crontab runs `/home/debian/goat-it-secrets/backup-alert.sh` at 03:15 UTC for
+production and 03:20 UTC for preproduction. The wrapper appends to
+`/home/debian/backups/goat-it/<environment>.log` and sends a failure message to the local `debian`
+mailbox. External email requires an SMTP relay; external heartbeat monitoring is tracked in
+[#25](https://github.com/antoinezanardi/goat-it-infra/issues/25). Encrypted off-site copies are
+tracked in [#23](https://github.com/antoinezanardi/goat-it-infra/issues/23).
+
+Retention is production 14 days / 50 archives and preproduction 7 days / 14 archives.
+
 ### Verify a backup
 
 ```bash
@@ -303,7 +314,8 @@ docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'd
 ```
 
 The script refuses to target the live `goat-it` database. This is deliberate. Do not restore
-production data into preproduction while `admin.staging.goat-it.fr` is unprotected.
+production data into preproduction: `admin.staging.goat-it.fr` is intentionally public for
+contributor testing and is not an access boundary.
 
 ### Live restore (destructive)
 

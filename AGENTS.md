@@ -89,7 +89,7 @@ make secrets # gitleaks working tree + history
 - `scripts/apply-nginx.sh` is root-only (`--dry-run` works without sudo), backs up the current
   files, runs `nginx -t`, reloads only on success and restores the previous files on failure.
 - `scripts/restore-mongodb.sh` refuses the live `goat-it` database. `admin.staging.goat-it.fr` is
-  still unprotected (phase 6): never restore production data into preproduction.
+  intentionally public for contributor testing: never restore production data into preproduction.
 
 ## CI and workflow rules
 
