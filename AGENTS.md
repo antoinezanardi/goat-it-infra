@@ -12,7 +12,8 @@
   verified. Editing files here still changes nothing on the host until a deploy. Read `README.md`,
   `docs/architecture.md`, `docs/security-model.md` and `docs/runbook.md` before infrastructure
   changes.
-- The VPS is reachable as `ssh werewolves-assistant`. Treat it as production: read-only checks
+- The VPS is reachable over SSH as the `debian` user; use your local alias
+  (`ssh <vps-alias>`). Treat it as production: read-only checks
   unless the user explicitly asks for a deploy. The host also runs `werewolves-assistant`; never
   prune Docker, restart the daemon, or make other host-wide changes without accounting for both
   projects. The encrypted pre-cutover archive is off-server and holds the retired Compose files;

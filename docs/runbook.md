@@ -72,12 +72,14 @@ you roll back (see section 5). `deploy-stack.sh`:
 ### Manually, from a workstation
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   cd /home/debian/goat-it-infra &&
   ./scripts/sync-checkout.sh &&
   ./scripts/deploy-stack.sh preproduction
 '
 ```
+
+`<vps-alias>` is your local SSH alias for the VPS; it is intentionally not stored in this repository.
 
 ## 2. Deploy one application image
 
@@ -601,7 +603,7 @@ for the committed files). The preproduction equivalent is `172.18.0.1`.
 If GitHub Actions is unavailable:
 
 ```bash
-ssh werewolves-assistant
+ssh <vps-alias>
 cd /home/debian/goat-it-infra
 ./scripts/sync-checkout.sh
 ./scripts/deploy-stack.sh production
