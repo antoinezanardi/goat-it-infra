@@ -135,6 +135,11 @@ When the service is healthy, the tag is recorded in `/home/debian/goat-it-state/
 later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
 the next configuration deploy.
 
+If the post-deploy gate fails, the script redeploys the previously running image for that service,
+pinned to its registry digest, re-checks health and exits non-zero; the broker stays red. An API
+deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_WAIT_TIMEOUT`
+(default 180) bounds the wait.
+
 ### From an application release
 
 An app release triggers `deploy-service.yml` in this repository through the app repository's

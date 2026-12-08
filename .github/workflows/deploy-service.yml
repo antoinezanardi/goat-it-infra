@@ -74,7 +74,7 @@ jobs:
     needs: validate-inputs
     if: inputs.environment == 'preproduction' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment:
       name: preproduction
       url: https://staging.goat-it.fr/
@@ -102,7 +102,7 @@ jobs:
     needs: validate-inputs
     if: inputs.environment == 'production' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment:
       name: production
       url: https://goat-it.fr/
