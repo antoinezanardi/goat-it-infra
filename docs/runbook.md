@@ -312,21 +312,65 @@ verified with `gzip -t`, then pruned by age and count after the new backup is ve
 production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. Override with
 `GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT`.
 
-Backups on the same disk do not survive losing the VPS. Set `GOAT_IT_BACKUP_POST_HOOK` to an
-executable that **encrypts** the file and uploads it off-site, and `GOAT_IT_BACKUP_PING_URL` to a
-dead-man's-switch URL that alerts when pings stop. A backup is not real until a restore has been
-rehearsed.
+Backups on the same disk do not survive losing the VPS. The encrypted off-site copy and the
+dead-man's switch are described below. A backup is not real until a restore has been rehearsed.
 
 ### Scheduled backups
 
 The `debian` crontab runs `/home/debian/goat-it-secrets/backup-alert.sh` at 03:15 UTC for
 production and 03:20 UTC for preproduction. The wrapper appends to
 `/home/debian/backups/goat-it/<environment>.log` and sends a failure message to the local `debian`
-mailbox. External email requires an SMTP relay; external heartbeat monitoring is tracked in
-[#25](https://github.com/antoinezanardi/goat-it-infra/issues/25). Encrypted off-site copies are
-tracked in [#23](https://github.com/antoinezanardi/goat-it-infra/issues/23).
+mailbox. External email requires an SMTP relay; the off-site dead-man's switch covers missed
+backups, and broader external monitoring is tracked in
+[#25](https://github.com/antoinezanardi/goat-it-infra/issues/25).
 
-Retention is production 14 days / 50 archives and preproduction 7 days / 14 archives.
+Local retention is production 14 days / 50 archives and preproduction 7 days / 14 archives.
+
+### Off-site encrypted copies
+
+Each verified backup is encrypted and uploaded before the dead-man's switch is pinged:
+
+| Item | Value |
+| --- | --- |
+| Destination | Backblaze B2, private bucket in the EU region, `<bucket>/<environment>/` |
+| Object name | `goat-it-<timestamp>.archive.gz.age` |
+| Encryption | `age`, X25519; only the public key is on the VPS |
+| Uploader | `rclone`, bucket-scoped application key with read/write/list/delete |
+| Off-site retention | 14 days per environment |
+| Alerting | healthchecks.io, one check per environment (daily period, ~6h grace) |
+
+`scripts/backup-mongodb.sh` loads `/home/debian/goat-it-secrets/backup.env` (mode `600`). The file
+sets `GOAT_IT_BACKUP_POST_HOOK` to `/home/debian/goat-it-secrets/offsite-backup.sh`, the public
+`AGE_RECIPIENT`, `OFFSITE_PATH` (`b2:<bucket>`), `RCLONE_CONFIG`, `OFFSITE_RETENTION_DAYS`, and one
+`GOAT_IT_BACKUP_PING_URL_<ENVIRONMENT>` per environment. Because the script loads it, the
+03:15/03:20 cron, deploy-triggered backups and manual runs all upload. Unknown keys, placeholder
+values and a mode other than `600`/`400` stop the backup before anything is uploaded.
+
+The hook encrypts into a private temporary directory, uploads with `rclone copyto`, verifies the
+remote object size, prunes objects older than 14 days, and exits non-zero on any failure. A failed
+encryption or upload fails the backup, so the dead-man's switch is not pinged and a deploy that
+needs the backup stops before touching the API.
+
+The age identity is **not** on the VPS. It lives in the password manager and in an encrypted local
+backup; losing it makes every off-site copy unreadable. Keep the private key out of Git and off the
+server.
+
+Reference copies of the hook, the cron wrapper and the full setup and restore procedure are in
+[`host/backup/`](../host/backup/README.md). Never restore production data into preproduction.
+
+Verify the latest objects:
+
+```bash
+sudo -u debian rclone --config /home/debian/goat-it-secrets/rclone.conf \
+  lsl b2:goat-it-backups/production
+sudo -u debian rclone --config /home/debian/goat-it-secrets/rclone.conf \
+  lsl b2:goat-it-backups/preproduction
+```
+
+A restore drill downloads and decrypts a copy on a trusted machine, then restores it into a scratch
+database with `restore-mongodb.sh`; the exact steps are in `host/backup/README.md`. Rehearse at least
+once per quarter and after any key rotation. Rotating the age identity requires re-encrypting the
+current copies or keeping the old identity until the old copies expire.
 
 ### Verify a backup
 

@@ -14,6 +14,60 @@ if [[ $# -ne 1 ]]; then
 fi
 load_environment "$1" || { usage; exit 2; }
 
+# Optional VPS-only settings file (mode 600/400, outside the repository). Loading it here means
+# cron, deploy-triggered and manual backups all run the same off-site hook and dead-man's switch.
+BACKUP_ENV_FILE="${GOAT_IT_BACKUP_ENV_FILE:-${SECRETS_DIR}/backup.env}"
+readonly BACKUP_ENV_FILE
+readonly BACKUP_ENV_KEYS=(
+  AGE_RECIPIENT
+  GOAT_IT_BACKUP_PING_URL
+  GOAT_IT_BACKUP_PING_URL_PREPRODUCTION
+  GOAT_IT_BACKUP_PING_URL_PRODUCTION
+  GOAT_IT_BACKUP_POST_HOOK
+  OFFSITE_PATH
+  OFFSITE_RETENTION_DAYS
+  RCLONE_CONFIG
+)
+
+# Parses allow-listed KEY=VALUE pairs without executing the file.
+load_backup_env_file() {
+  local file="$1" line key value allowed candidate
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    [[ "${line}" == *=* ]] || die "Invalid line in ${file}: expected KEY=VALUE"
+    key="${line%%=*}"
+    value="${line#*=}"
+    allowed=0
+    for candidate in "${BACKUP_ENV_KEYS[@]}"; do
+      if [[ "${key}" == "${candidate}" ]]; then
+        allowed=1
+        break
+      fi
+    done
+    (( allowed )) || die "Unsupported key '${key}' in ${file}"
+    printf -v "${key}" '%s' "${value}"
+    export "${key?}"
+  done < "${file}"
+}
+
+if [[ -n "${GOAT_IT_BACKUP_ENV_FILE:-}" ]]; then
+  [[ -r "${BACKUP_ENV_FILE}" ]] || die "GOAT_IT_BACKUP_ENV_FILE is not readable: ${BACKUP_ENV_FILE}"
+  require_secret_file "${BACKUP_ENV_FILE}"
+  refuse_placeholders "${BACKUP_ENV_FILE}"
+  load_backup_env_file "${BACKUP_ENV_FILE}"
+elif [[ -e "${BACKUP_ENV_FILE}" ]]; then
+  require_secret_file "${BACKUP_ENV_FILE}"
+  refuse_placeholders "${BACKUP_ENV_FILE}"
+  load_backup_env_file "${BACKUP_ENV_FILE}"
+fi
+
+# A per-environment ping URL wins over the shared one.
+readonly PING_URL_VARIABLE="GOAT_IT_BACKUP_PING_URL_${ENVIRONMENT^^}"
+if [[ -n "${!PING_URL_VARIABLE:-}" ]]; then
+  GOAT_IT_BACKUP_PING_URL="${!PING_URL_VARIABLE}"
+fi
+
 readonly DATABASE="goat-it"
 BACKUP_ROOT="${GOAT_IT_BACKUP_DIR:-/home/debian/backups/goat-it}"
 if [[ "${ENVIRONMENT}" == "production" ]]; then
