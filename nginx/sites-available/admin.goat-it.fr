@@ -1,7 +1,11 @@
 # limit_req_zone $binary_remote_addr zone=admin_limit:10m rate=5r/s;
 
 server {
-    server_name admin.goat-it.fr;
+    server_name admin.goat-it.fr www.admin.goat-it.fr;
+
+    if ($host = www.admin.goat-it.fr) {
+        return 301 https://admin.goat-it.fr$request_uri;
+    }
 
     location / {
        auth_basic "Acces Restreint";
@@ -27,13 +31,13 @@ server {
 }
 server {
     listen 80;
-    server_name admin.goat-it.fr;
+    server_name admin.goat-it.fr www.admin.goat-it.fr;
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/certbot;
     }
 
     location / {
-        return 301 https://$host$request_uri;
+        return 301 https://admin.goat-it.fr$request_uri;
     }
 }
