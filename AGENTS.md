@@ -7,15 +7,16 @@
   scripts and CI.
 - App source, Dockerfiles and image releases stay in `goat-it-api`, `goat-it-web-admin` and
   `goat-it-web-game`; this repo only decides how those images run.
-- Phase 2 cutover is complete: both stacks run from `/home/debian/goat-it-infra`, and
-  `/home/debian/goat-it/` is kept as the rollback reference. Editing files here still changes
-  nothing on the host until a deploy. Read `README.md`, `docs/architecture.md`,
-  `docs/security-model.md` and `docs/runbook.md` before infrastructure changes.
+- Phase 2 cutover is complete: both stacks run from `/home/debian/goat-it-infra`; the legacy
+  `/home/debian/goat-it/` directory was removed after the encrypted pre-cutover archive was
+  verified. Editing files here still changes nothing on the host until a deploy. Read `README.md`,
+  `docs/architecture.md`, `docs/security-model.md` and `docs/runbook.md` before infrastructure
+  changes.
 - The VPS is reachable as `ssh werewolves-assistant`. Treat it as production: read-only checks
   unless the user explicitly asks for a deploy. The host also runs `werewolves-assistant`; never
   prune Docker, restart the daemon, or make other host-wide changes without accounting for both
-  projects. The legacy Compose files still contain the old inline secrets — never copy them into
-  the repo, docs or tests.
+  projects. The encrypted pre-cutover archive is off-server and holds the retired Compose files;
+  keep it out of the repo, docs and tests.
 
 ## Commands
 
