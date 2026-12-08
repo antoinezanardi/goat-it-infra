@@ -319,10 +319,9 @@ dead-man's switch are described below. A backup is not real until a restore has 
 
 The `debian` crontab runs `/home/debian/goat-it-secrets/backup-alert.sh` at 03:15 UTC for
 production and 03:20 UTC for preproduction. The wrapper appends to
-`/home/debian/backups/goat-it/<environment>.log` and sends a failure message to the local `debian`
-mailbox. External email requires an SMTP relay; the off-site dead-man's switch covers missed
-backups, and broader external monitoring is tracked in
-[#25](https://github.com/antoinezanardi/goat-it-infra/issues/25).
+`/home/debian/backups/goat-it/<environment>.log` and also mails failures to the local `debian`
+mailbox. External alerting is handled by healthchecks.io; the local mailbox is a secondary record
+and remote email would still need an SMTP relay.
 
 Local retention is production 14 days / 50 archives and preproduction 7 days / 14 archives.
 
@@ -337,7 +336,7 @@ Each verified backup is encrypted and uploaded before the dead-man's switch is p
 | Encryption | `age`, X25519; only the public key is on the VPS |
 | Uploader | `rclone`, bucket-scoped application key with read/write/list/delete |
 | Off-site retention | 14 days per environment |
-| Alerting | healthchecks.io, one check per environment (daily period, ~6h grace) |
+| Alerting | healthchecks.io, one check per environment (period 1 day, grace 2 hours, email to the maintainer) |
 
 `scripts/backup-mongodb.sh` loads `/home/debian/goat-it-secrets/backup.env` (mode `600`). The file
 sets `GOAT_IT_BACKUP_POST_HOOK` to `/home/debian/goat-it-secrets/offsite-backup.sh`, the public
@@ -371,6 +370,39 @@ A restore drill downloads and decrypts a copy on a trusted machine, then restore
 database with `restore-mongodb.sh`; the exact steps are in `host/backup/README.md`. Rehearse at least
 once per quarter and after any key rotation. Rotating the age identity requires re-encrypting the
 current copies or keeping the old identity until the old copies expire.
+
+### Heartbeat alerting
+
+Two healthchecks.io checks cover the daily backups:
+
+| Check | Period | Grace | Alerts |
+| --- | --- | --- | --- |
+| `goat-it production backup` | 1 day | 2 hours | Email to the maintainer |
+| `goat-it preproduction backup` | 1 day | 2 hours | Email to the maintainer |
+
+`backup-mongodb.sh` pings the environment's URL only after the local archive is verified and the
+off-site hook returns success. A failed dump, encryption or upload fails the backup before the ping,
+so healthchecks.io alerts when the ping is late or missing. Deploy-triggered and manual backups
+also ping, so a successful deploy backup resets the timer.
+
+The ping URLs live only in `/home/debian/goat-it-secrets/backup.env` (mode `600`, variables
+`GOAT_IT_BACKUP_PING_URL_PRODUCTION` and `GOAT_IT_BACKUP_PING_URL_PREPRODUCTION`). They are not in
+Git, the crontab or the Compose env files. The healthchecks.io account and the alert mailbox belong
+to the maintainer (Antoine Zanardi).
+
+Test the alert path without waiting a day by sending a failure signal, then recover with a
+successful backup:
+
+```bash
+sudo -u debian bash -c 'set -a; . /home/debian/goat-it-secrets/backup.env; set +a
+  curl -fsS --max-time 10 "${GOAT_IT_BACKUP_PING_URL_PRODUCTION%/}/fail"'
+./scripts/backup-mongodb.sh production
+```
+
+An explicit failure produces a `DOWN` email immediately; a missing ping produces one after the
+period plus the grace. The next successful backup produces the `UP` email. To rotate a leaked ping
+URL, recreate the check in healthchecks.io, update the matching variable in `backup.env`, and run a
+backup to confirm the new URL.
 
 ### Verify a backup
 
