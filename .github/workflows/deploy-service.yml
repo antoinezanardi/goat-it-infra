@@ -1,0 +1,126 @@
+name: 🚀 Deploy One Service
+
+run-name: "Deploy ${{ inputs.service }} to ${{ inputs.environment }} (${{ inputs.tag }}) [${{ inputs.correlation_id }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - preproduction
+          - production
+      service:
+        description: Service to deploy
+        required: true
+        type: choice
+        options:
+          - api
+          - web-admin
+          - web-game
+      tag:
+        description: Image tag to deploy
+        required: true
+        type: string
+      correlation_id:
+        description: Caller correlation ID, used to find this run
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-service-${{ inputs.environment }}-${{ inputs.service }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate-inputs:
+    name: Validate inputs ✅
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Validate environment, service, tag and correlation ID 🧪
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          SERVICE: ${{ inputs.service }}
+          TAG: ${{ inputs.tag }}
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+        run: |
+          case "$ENVIRONMENT" in
+            production | preproduction) ;;
+            *) echo "::error::Unsupported environment: $ENVIRONMENT"; exit 1 ;;
+          esac
+          case "$SERVICE" in
+            api | web-admin | web-game) ;;
+            *) echo "::error::Unsupported service: $SERVICE"; exit 1 ;;
+          esac
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid image tag: $TAG"
+            exit 1
+          fi
+          if [[ ! "$CORRELATION_ID" =~ ^[A-Za-z0-9._/-]{1,160}$ ]]; then
+            echo "::error::Invalid correlation_id"
+            exit 1
+          fi
+
+  deploy-preproduction:
+    name: Deploy to preproduction 🚀
+    needs: validate-inputs
+    if: inputs.environment == 'preproduction' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: preproduction
+      url: https://staging.goat-it.fr/
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository 📡
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Deploy service 🚀
+        uses: ./.github/actions/deploy
+        with:
+          ssh-private-key: ${{ secrets.PREPRODUCTION_SERVER_SSH_PRIVATE_KEY }}
+          ssh-user: ${{ secrets.PREPRODUCTION_SERVER_SSH_USER }}
+          ssh-server-address: ${{ secrets.PREPRODUCTION_SERVER_SSH_ADDRESS }}
+          known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
+          remote-command: >-
+            /home/debian/goat-it-infra/scripts/sync-checkout.sh ${{ github.sha }} &&
+            /home/debian/goat-it-infra/scripts/deploy-service.sh preproduction ${{ inputs.service }} ${{ inputs.tag }}
+
+  deploy-production:
+    name: Deploy to production 🚀
+    needs: validate-inputs
+    if: inputs.environment == 'production' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://goat-it.fr/
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository 📡
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Deploy service 🚀
+        uses: ./.github/actions/deploy
+        with:
+          ssh-private-key: ${{ secrets.PRODUCTION_SERVER_SSH_PRIVATE_KEY }}
+          ssh-user: ${{ secrets.PRODUCTION_SERVER_SSH_USER }}
+          ssh-server-address: ${{ secrets.PRODUCTION_SERVER_SSH_ADDRESS }}
+          known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
+          remote-command: >-
+            /home/debian/goat-it-infra/scripts/sync-checkout.sh --require-tip ${{ github.sha }} &&
+            /home/debian/goat-it-infra/scripts/deploy-service.sh production ${{ inputs.service }} ${{ inputs.tag }}
