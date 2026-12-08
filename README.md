@@ -171,10 +171,11 @@ Backups are private (`600`), verified with `gzip -t`, pruned by age and count af
 is verified. A VPS-only `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted
 off-site copy: the post hook encrypts the archive with `age` using a public key only and uploads it
 to Backblaze B2 with `rclone`, and a healthchecks.io dead-man's switch is pinged only after a
-verified upload. The daily cron at 03:15/03:20 UTC writes both environments through
-`backup-alert.sh`; failures also go to the local `debian` mailbox. The restore script refuses to
-target the live `goat-it` database. See the [runbook](docs/runbook.md) for the off-site layout and
-the [backup reference](host/backup/README.md) for key handling and the restore drill.
+verified upload, and it emails the maintainer when a backup stops. The daily cron at 03:15/03:20 UTC
+writes both environments through `backup-alert.sh`; failures are also logged and mailed to the local
+`debian` mailbox. The restore script refuses to target the live `goat-it` database. See the
+[runbook](docs/runbook.md) for the off-site layout and the
+[backup reference](host/backup/README.md) for key handling and the restore drill.
 
 ## CI/CD
 

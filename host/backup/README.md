@@ -89,10 +89,11 @@ sudo -u debian rclone --config /home/debian/goat-it-secrets/rclone.conf lsd b2:g
 
 ## Alerting
 
-Create two checks on <https://healthchecks.io> (free plan: 20 checks), one per environment, with a
-period of 1 day and a grace time of about 6 hours. Put their ping URLs in `backup.env`. A missing
-ping, a failed encryption, or a failed upload triggers the alert; a successful ping is sent only
-after the upload is verified. `backup-alert.sh` also mails local failures to `debian`.
+Create two checks on <https://healthchecks.io> (free plan: 20 checks), one per environment, named
+`goat-it production backup` and `goat-it preproduction backup`, with a period of 1 day and a grace
+time of 2 hours. Put their ping URLs in `backup.env`. A missing ping, a failed encryption, or a
+failed upload triggers the email alert; a successful ping is sent only after the upload is verified.
+`backup-alert.sh` also mails local failures to `debian`.
 
 The daily cron runs at 03:15 UTC (production) and 03:20 UTC (preproduction); see
 `../../host/crontab.example`.
