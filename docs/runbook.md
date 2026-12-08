@@ -47,12 +47,17 @@ Then, when preproduction is verified:
 ./scripts/deploy-stack.sh production
 ```
 
+The two-command form takes and releases the lock twice. When another deploy may be running, use
+`./scripts/deploy-broker.sh <sha> <environment> stack` instead: the wrapper holds the lock across
+the checkout sync and the deploy.
+
 `sync-checkout.sh <sha>` deploys an older commit **only if it is on `origin/main`**, which is how
 you roll back (see section 5). `deploy-stack.sh`:
 
 - refuses to run when the secrets file is not `600`/`400`, not owned by you, or still contains
   placeholder values (it names the variables, never prints values);
-- takes a lock, so a second deployment fails immediately instead of racing;
+- takes the global deploy lock, waiting up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) for a
+  running deploy; a timeout fails before any change;
 - validates the Compose model with the environment file;
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
   pending API migrations before any container is recreated — a failed backup or migration stops
@@ -109,6 +114,35 @@ To roll back a service, pass the previous tag:
 ```
 
 Prefer immutable release tags; a rollback to `latest` or `develop` cannot restore what ran before.
+
+### Concurrent deploys and the lock
+
+Every deploy takes one global lock, `$STATE_DIR/deploy.lock`, shared by production and
+preproduction. A second run waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` seconds (default 600)
+instead of failing immediately. The wait and timeout are written to the deploy history:
+
+```
+lock waiting context=deploy-broker lock=... timeout=600s
+lock acquired context=deploy-broker lock=... waited=312s
+lock timeout context=deploy-broker lock=... waited=600s
+```
+
+A timeout fails before any pull or recreate, so containers and `<environment>.images.env` are
+untouched.
+
+The broker workflows call `scripts/deploy-broker.sh`, which holds the lock across
+`sync-checkout.sh` and the deploy. The wrapper copies itself to a temporary path before syncing,
+because the sync resets the checkout. The inner scripts skip the lock through
+`GOAT_IT_DEPLOY_LOCK_HELD=1`. Use the same wrapper for a manual synced deploy:
+
+```bash
+./scripts/deploy-broker.sh <sha> production stack
+./scripts/deploy-broker.sh <sha> production service api <tag>
+```
+
+Production and preproduction serialize on the same lock. There is no strict priority: a production
+run can wait behind staging and fails loudly if the bounded wait expires. The broker per-service
+concurrency groups are unchanged; the host lock is the actual queue.
 
 ### Database migrations
 
@@ -542,7 +576,7 @@ complete.
 | `has mode 644; expected 600` | `chmod 600` the file; `chmod 700` its directory |
 | `still contains example placeholder values for: ...` | Replace those variables in the server env file |
 | `required variable is missing` | Add the variable to the server env file |
-| `Another operation holds ...deploy.lock` | A deployment is running; wait, or check `ps` before removing anything |
+| `Timed out after 600s waiting for ...deploy.lock` | A deploy is holding the lock; inspect `deploy-history.log` for `lock waiting`/`lock acquired`, wait, or re-dispatch. Raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` only if the wait is expected |
 | `is not on origin/main` / `is not the tip` | Merge the commit to `main`; for production, re-dispatch from the current tip |
 | `permission denied` on Docker | The deploy user is in the `docker` group |
 | API unhealthy | `docker logs --tail 200 goat-it-api-production`; `curl http://127.0.0.1:9696/health` |

@@ -163,9 +163,10 @@ echo "- concurrency lock"
 ( exec 9> "${GOAT_IT_STATE_DIR}/deploy.lock"; flock 9; sleep 5 ) &
 HOLDER=$!
 sleep 1
-run "${STACK}" production
-assert_nonzero "${STATUS}" "refuses to run while another deployment holds the lock"
-assert_contains "${OUT}" "Another operation holds" "explains why"
+GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "times out while another deployment holds the lock"
+assert_contains "${OUT}" "Timed out after 1s" "explains the lock timeout"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "lock timeout context=deploy-stack" "audits the lock timeout"
 kill "${HOLDER}" 2> /dev/null || true
 
 finish_tests

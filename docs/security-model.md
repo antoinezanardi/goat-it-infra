@@ -16,7 +16,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts in CI; `apply-nginx.sh` tests before reload and restores the previous files on failure (covered by a regression test) |
 | An unreviewed or stale commit is deployed | Deploys name an explicit commit that must be on `origin/main`; production additionally requires the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS) |
-| Two deployments race | A lock on the VPS (`deploy.lock`) |
+| Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited |
 | A supply-chain change | Actions pinned by SHA (repository setting `sha_pinning_required` is on), nginx image pinned by digest, Renovate keeps pins current, zizmor audits workflows |
 | A compromised workflow token | Workflows run with `contents: read`; credentials are not persisted by checkout |
 

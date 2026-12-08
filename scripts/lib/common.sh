@@ -104,12 +104,41 @@ ensure_state_dir() {
   install -d -m 700 "${STATE_DIR}"
 }
 
-# Serialises operations: a second caller fails immediately instead of racing the first.
+# Serialises operations. A second caller waits up to GOAT_IT_DEPLOY_LOCK_TIMEOUT seconds (default
+# 600) instead of failing at once. The optional context is audited and printed; without it (for
+# example the backup lock), no deploy-history lines are written.
 acquire_lock() {
-  local lock_file="$1"
+  local lock_file="$1" context="${2:-}" timeout="${GOAT_IT_DEPLOY_LOCK_TIMEOUT:-600}" start waited
   command -v flock >/dev/null 2>&1 || die "flock is required"
+  [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_DEPLOY_LOCK_TIMEOUT must be a positive integer"
+
+  # A wrapper that already holds the lock exports this; children must not re-open it.
+  if [[ "${GOAT_IT_DEPLOY_LOCK_HELD:-0}" == "1" ]]; then
+    return 0
+  fi
+
   exec 9>"${lock_file}" || die "Cannot open lock file ${lock_file}"
-  flock -n 9 || die "Another operation holds ${lock_file}; wait for it to finish"
+  start="$(date +%s)"
+  if ! flock -n 9; then
+    if [[ -n "${context}" ]]; then
+      audit "lock waiting context=${context} lock=${lock_file} timeout=${timeout}s"
+      echo "Waiting for ${lock_file} (up to ${timeout}s)..." >&2
+    fi
+    if ! flock -w "${timeout}" 9; then
+      waited=$(( $(date +%s) - start ))
+      if [[ -n "${context}" ]]; then
+        audit "lock timeout context=${context} lock=${lock_file} waited=${waited}s"
+      fi
+      die "Timed out after ${timeout}s waiting for ${lock_file}; another deploy is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
+    fi
+  fi
+  waited=$(( $(date +%s) - start ))
+  if [[ -n "${context}" ]]; then
+    audit "lock acquired context=${context} lock=${lock_file} waited=${waited}s"
+    if (( waited > 0 )); then
+      echo "Lock acquired after ${waited}s." >&2
+    fi
+  fi
 }
 
 syslog_note() {

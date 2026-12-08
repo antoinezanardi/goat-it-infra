@@ -27,7 +27,7 @@ load_environment "${ENVIRONMENT_ARG}" || { usage; exit 2; }
 require_secret_file "${ENV_FILE}"
 refuse_placeholders "${ENV_FILE}"
 ensure_state_dir
-acquire_lock "${STATE_DIR}/deploy.lock"
+acquire_lock "${STATE_DIR}/deploy.lock" "deploy-stack"
 build_compose_command
 
 COMMIT="$(current_commit)"
