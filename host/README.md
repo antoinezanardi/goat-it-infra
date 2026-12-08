@@ -6,6 +6,7 @@ applied automatically by this repository.
 | Path | Purpose |
 |---|---|
 | `fail2ban/jail.local` | Goat It admin authentication jail |
+| `fail2ban/filter.d/nginx-admin-auth.conf` | Goat It admin authentication filter, captured from the VPS |
 | `fail2ban/README.md` | Status of the custom filter |
 | `crontab.example` | MongoDB backup schedule |
 | `sudoers/goat-it-nginx` | Optional Nginx apply permission (read its warning first) |
