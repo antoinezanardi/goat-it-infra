@@ -7,17 +7,17 @@
 # with gzip -t, then prune by age (14 days production, 7 preproduction) and count (50/14).
 # They lock against overlapping runs.
 #
-# Strongly recommended: an off-site hook that ENCRYPTS before uploading, and a
-# dead-man's-switch URL (for example healthchecks.io) that alerts when backups stop:
-#   GOAT_IT_BACKUP_POST_HOOK=/home/debian/goat-it-secrets/offsite-backup.sh
-#   GOAT_IT_BACKUP_PING_URL=https://hc-ping.example/<uuid>
-# Set them per job, with a different ping URL per environment, for example:
-#   15 3 * * * GOAT_IT_BACKUP_PING_URL=https://hc-ping.example/<prod-uuid> /home/debian/goat-it-infra/scripts/backup-mongodb.sh production >> ...
-# Keep the real values out of Git.
+# The installed cron calls the VPS-only wrapper, which appends to the environment log and sends a
+# failure message to the local `debian` mailbox. External email needs an SMTP relay; external
+# heartbeat monitoring is tracked in #25. Encrypted off-site upload is tracked in #23.
+#
+# Strongly recommended once alerting exists: set GOAT_IT_BACKUP_PING_URL per environment, for example:
+#   15 3 * * * GOAT_IT_BACKUP_PING_URL=https://hc-ping.example/<prod-uuid> /home/debian/goat-it-secrets/backup-alert.sh production
+# Keep real values out of Git.
 
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 MAILTO=""
 
-15 3 * * * /home/debian/goat-it-infra/scripts/backup-mongodb.sh production >> /home/debian/backups/goat-it/production.log 2>&1
-20 3 * * * /home/debian/goat-it-infra/scripts/backup-mongodb.sh preproduction >> /home/debian/backups/goat-it/preproduction.log 2>&1
+15 3 * * * /home/debian/goat-it-secrets/backup-alert.sh production
+20 3 * * * /home/debian/goat-it-secrets/backup-alert.sh preproduction

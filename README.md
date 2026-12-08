@@ -162,8 +162,12 @@ It only manages the six Goat It vhosts; `werewolves-assistant` vhosts are untouc
 
 Backups are private (`600`), verified with `gzip -t`, pruned by age and count after the new backup
 is verified, and can call an off-site hook (`GOAT_IT_BACKUP_POST_HOOK`) and a dead-man's switch
-(`GOAT_IT_BACKUP_PING_URL`). The restore script refuses to target the live `goat-it` database. See
-the [runbook](docs/runbook.md) for the manual production restore procedure.
+(`GOAT_IT_BACKUP_PING_URL`). A daily cron at 03:15/03:20 UTC writes both environments through
+`backup-alert.sh`; failures go to the local `debian` mailbox for now. External alerting is tracked
+in [#25](https://github.com/antoinezanardi/goat-it-infra/issues/25) and encrypted off-site copies in
+[#23](https://github.com/antoinezanardi/goat-it-infra/issues/23). The restore script refuses to
+target the live `goat-it` database. See the [runbook](docs/runbook.md) for the manual production
+restore procedure.
 
 ## CI/CD
 
@@ -193,7 +197,7 @@ the [runbook](docs/runbook.md) for the manual production restore procedure.
 | 3 — Nginx apply automation | [#3](https://github.com/antoinezanardi/goat-it-infra/issues/3) |
 | 4 — Config-only deploy workflows (done 2026-12-08) | [#4](https://github.com/antoinezanardi/goat-it-infra/issues/4) |
 | 5 — Service-scoped app deploys | [#5](https://github.com/antoinezanardi/goat-it-infra/issues/5) |
-| 6 — Hardening | [#6](https://github.com/antoinezanardi/goat-it-infra/issues/6) |
+| 6 — Hardening (done 2026-12-08; follow-ups [#23](https://github.com/antoinezanardi/goat-it-infra/issues/23), [#25](https://github.com/antoinezanardi/goat-it-infra/issues/25)) | [#6](https://github.com/antoinezanardi/goat-it-infra/issues/6) |
 | 7 — App repository docs and cleanup | [#7](https://github.com/antoinezanardi/goat-it-infra/issues/7) |
 
 ## Security notes
@@ -205,8 +209,8 @@ The full model is in [docs/security-model.md](docs/security-model.md). Things to
   `172.18.0.1` for preproduction. CI fails if they diverge; changing a Compose subnet requires
   updating the API value.
 - The API vhost overwrites `X-Forwarded-For` with `$remote_addr`; keep that behavior.
-- `admin.staging.goat-it.fr` is currently unprotected (phase 6). Do not restore production data
-  into preproduction until it is protected.
+- `admin.staging.goat-it.fr` is intentionally public so contributors can test it. Never restore
+  production data into preproduction; the vhost is not an access boundary.
 - The web-admin and web-game image healthchecks resolve `localhost` to IPv6 while the applications
   listen on IPv4; the Compose files override them with `127.0.0.1` probes. The deploy scripts use
   `docker compose up --wait --wait-timeout 180`, so a container that never becomes healthy fails
