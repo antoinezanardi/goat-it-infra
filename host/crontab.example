@@ -4,7 +4,8 @@
 #   install -d -m 700 /home/debian/backups/goat-it
 #
 # The scripts create the environment subdirectories (700), write 600 files, verify each dump
-# with gzip -t, then prune files older than 14 days. They lock against overlapping runs.
+# with gzip -t, then prune by age (14 days production, 7 preproduction) and count (50/14).
+# They lock against overlapping runs.
 #
 # Strongly recommended: an off-site hook that ENCRYPTS before uploading, and a
 # dead-man's-switch URL (for example healthchecks.io) that alerts when backups stop:
