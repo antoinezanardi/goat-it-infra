@@ -46,7 +46,7 @@ if [[ "${PULL}" -eq 1 ]]; then
   "${COMPOSE[@]}" pull "${APP_SERVICES[@]}"
 fi
 migrate_api
-"${COMPOSE[@]}" up -d --remove-orphans
+"${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180
 "${COMPOSE[@]}" ps
 "${SCRIPT_DIR}/health-check.sh" "${ENVIRONMENT}"
 record_running_images after

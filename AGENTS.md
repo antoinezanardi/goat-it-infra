@@ -71,11 +71,13 @@ make secrets # gitleaks working tree + history
 
 - All deploy commands run on the VPS as `debian`, from `/home/debian/goat-it-infra` — not from a
   workstation.
-- `scripts/deploy-stack.sh <env>` applies configuration with `up -d --remove-orphans`; it never
-  runs `down`. It does not pull images unless `--pull`, and `--pull` never pulls MongoDB.
+- `scripts/deploy-stack.sh <env>` applies configuration with
+  `up -d --remove-orphans --wait --wait-timeout 180`; it never runs `down`. It does not pull images
+  unless `--pull`, and `--pull` never pulls MongoDB.
 - `scripts/deploy-service.sh <env> <api|web-admin|web-game> [tag]` deploys one application image
-  and records the healthy tag in `/home/debian/goat-it-state/<env>.images.env`; later config
-  deploys load that state so a rollback is not silently reverted.
+  with `up -d --no-deps --wait --wait-timeout 180` and records the healthy tag in
+  `/home/debian/goat-it-state/<env>.images.env`; later config deploys load that state so a rollback
+  is not silently reverted.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
   deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.

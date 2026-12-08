@@ -25,6 +25,7 @@ All scripts assume the server layout described in the [repository README](../REA
 - Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image IDs before/after).
 - `deploy-service.sh` records a healthy deployed tag in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep it instead of reverting to the tag in the secrets file.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB health, run `backup-mongodb.sh`, then apply `migrate-mongo status/up` in a one-off API container before recreating the API. A failed backup or migration stops the deploy and leaves the previous API running. `web-admin` and `web-game` deploys never run migrations.
+- Both deploy scripts run `docker compose up` with `--wait --wait-timeout 180`; a container that never becomes healthy fails the deploy.
 
 `GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
 

@@ -57,7 +57,7 @@ you roll back (see section 5). `deploy-stack.sh`:
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
   pending API migrations before any container is recreated — a failed backup or migration stops
   the deploy and leaves the previous API running;
-- runs `docker compose up -d --remove-orphans`;
+- runs `docker compose up -d --remove-orphans --wait --wait-timeout 180`;
 - prints the container status and runs the health checks;
 - records who/when/which commit and the image IDs before and after in
   `/home/debian/goat-it-state/deploy-history.log`;
@@ -144,8 +144,9 @@ Docker healthcheck deliberately uses the **liveness** endpoint `GET /`, so a dat
 not mark it unhealthy; do not "fix" it to `/health`.
 
 The web-admin and web-game images probe `localhost`, which resolves to IPv6 while the applications
-listen on IPv4; the Compose files override those healthchecks with `127.0.0.1` probes. `--wait` is
-not enabled in the deploy scripts yet (phase 6).
+listen on IPv4; the Compose files override those healthchecks with `127.0.0.1` probes. The deploy
+scripts use `docker compose up --wait --wait-timeout 180`, so an unhealthy container fails the
+deploy instead of being reported as success.
 
 ## 4. Apply Nginx configuration
 
