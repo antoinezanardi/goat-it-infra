@@ -40,7 +40,7 @@ shell history.
 Record the output in #2 (it contains no secrets):
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   cat /etc/os-release | head -2; nginx -v 2>&1; docker --version; docker compose version
   docker ps --format "{{.Names}}  {{.Image}}  {{.Ports}}"
   for c in $(docker ps --format "{{.Names}}" | grep "^goat-it-"); do
@@ -74,7 +74,7 @@ Use it to:
 ## 1. Archive the current state
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   umask 077
   tar -czf /home/debian/goat-it-pre-cutover-$(date -u +%Y%m%dT%H%M%SZ).tar.gz \
     /home/debian/goat-it \
@@ -97,7 +97,7 @@ The old values lived in files that were readable by other users (see #7). Do not
 rotate them now, preproduction first.
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   umask 077
   install -d -m 700 /home/debian/goat-it-secrets /home/debian/goat-it-state
   install -m 600 /dev/null /home/debian/goat-it-secrets/production.env
@@ -119,7 +119,7 @@ the image tags recorded in step 0. Rotation notes:
 Add an SSH alias so the dedicated deploy key is the only identity offered:
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   umask 077
   cat >> /home/debian/.ssh/config <<"EOF"
 Host github-goat-it-infra
@@ -141,7 +141,7 @@ Compare the rendered old and new configuration. The output contains resolved sec
 in a private temporary directory and compare with secret values masked:
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   umask 077
   tmp="$(mktemp -d)"; trap "rm -rf \"$tmp\"" EXIT
   mask() { sed -E "s/^( *(API_KEY_HMAC_SECRET|ADMIN_API_KEY|GAME_API_KEY|SENTRY_DSN|NUXT_PUBLIC_SENTRY_DSN|NUXT_GOAT_IT_API_ADMIN_KEY|NUXT_GOAT_IT_API_GAME_KEY): ).*/\1<masked>/"; }
@@ -166,7 +166,7 @@ Then verify **MongoDB volume continuity** explicitly (a rendered diff can hide a
 mistake):
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   docker inspect goat-it-mongodb-production --format "{{range .Mounts}}{{.Name}}{{end}}"
   cd /home/debian/goat-it-infra && docker compose \
     --env-file /home/debian/goat-it-secrets/production.env \
@@ -184,7 +184,7 @@ The wrappers **must pull**, otherwise a release publishes a new image that never
 while the application's post-deploy probe (liveness only) stays green:
 
 ```bash
-ssh werewolves-assistant '
+ssh <vps-alias> '
   umask 022
   cat > /home/debian/goat-it/update-production-containers.sh <<"EOF"
 #!/bin/bash

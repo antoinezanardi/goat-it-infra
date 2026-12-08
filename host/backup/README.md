@@ -112,7 +112,7 @@ age --decrypt --identity goat-it-backup-age.key --output /tmp/<file>.archive.gz 
 
 # Restore into a scratch database on the VPS
 scp /tmp/<file>.archive.gz werewolves-assistant:/home/debian/backups/goat-it/restore/
-ssh werewolves-assistant \
+ssh <vps-alias> \
   '/home/debian/goat-it-infra/scripts/restore-mongodb.sh production /home/debian/backups/goat-it/restore/<file>.archive.gz'
 ```
 
