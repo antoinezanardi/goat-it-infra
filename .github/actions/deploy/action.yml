@@ -18,6 +18,15 @@ inputs:
   remote-command:
     description: Command to execute on the remote server
     required: true
+  capture-output:
+    description: Capture the remote command stdout as the remote_output output
+    required: false
+    default: "false"
+
+outputs:
+  remote_output:
+    description: The remote command stdout when capture-output is true
+    value: ${{ steps.remote.outputs.remote_output }}
 
 runs:
   using: composite
@@ -66,19 +75,38 @@ runs:
         printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
 
     - name: Run remote command
+      id: remote
       shell: bash
       env:
         SSH_USER: ${{ inputs.ssh-user }}
         SSH_SERVER_ADDRESS: ${{ inputs.ssh-server-address }}
         REMOTE_COMMAND: ${{ inputs.remote-command }}
+        CAPTURE_OUTPUT: ${{ inputs.capture-output }}
       run: |
-        ssh \
-          -o BatchMode=yes \
-          -o ConnectTimeout=15 \
-          -o ServerAliveInterval=30 \
-          -o StrictHostKeyChecking=yes \
-          "$SSH_USER@$SSH_SERVER_ADDRESS" \
-          "$REMOTE_COMMAND"
+        set -euo pipefail
+        if [[ "${CAPTURE_OUTPUT}" == "true" ]]; then
+          output_file="${RUNNER_TEMP}/remote-command-output"
+          ssh \
+            -o BatchMode=yes \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 \
+            -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_SERVER_ADDRESS" \
+            "$REMOTE_COMMAND" | tee "${output_file}"
+          {
+            echo "remote_output<<GOAT_IT_REMOTE_OUTPUT"
+            cat "${output_file}"
+            echo "GOAT_IT_REMOTE_OUTPUT"
+          } >> "${GITHUB_OUTPUT}"
+        else
+          ssh \
+            -o BatchMode=yes \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 \
+            -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_SERVER_ADDRESS" \
+            "$REMOTE_COMMAND"
+        fi
 
     - name: Clean up key material
       if: always()

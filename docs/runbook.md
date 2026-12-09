@@ -84,8 +84,10 @@ ssh <vps-alias> '
 ## 2. Deploy one application image
 
 From an application release, the app workflow triggers `deploy-service.yml` in this repository
-through its `INFRA_DEPLOY_TOKEN` secret. Only this repository holds the VPS SSH keys. The broker
-waits for the service deploy and then the app workflow runs its public health check.
+through an app-repository dispatch credential: the API uses a short-lived `goat-it-shepherd`
+installation token; web-admin and web-game still use `INFRA_DEPLOY_TOKEN` until Phase 3. Only this
+repository holds the VPS SSH keys. The broker waits for the service deploy and then the app
+workflow runs its public health check.
 
 Manual break-glass command:
 
@@ -145,6 +147,20 @@ because the sync resets the checkout. The inner scripts skip the lock through
 Production and preproduction serialize on the same lock. There is no strict priority: a production
 run can wait behind staging and fails loudly if the bounded wait expires. The broker per-service
 concurrency groups are unchanged; the host lock is the actual queue.
+
+### Deployment visibility
+
+The broker publishes a `deploy-summary` artifact on every run: environment, service, requested tag,
+deployed tag and manifest digest, health, migrations applied, rollback details, the caller
+correlation ID and the matching audit lines. The app repositories consume it to create informational
+GitHub Deployments (`Live Staging` / `Live Production`), update one release PR comment on production
+and open one production incident on failure or rollback. The VPS `deploy-history.log` remains the
+source of truth; the artifact is a mirror. This visibility is best-effort and never changes the
+deploy outcome.
+
+The broker workflow passes the caller correlation ID to `deploy-broker.sh`; one run's audit lines are
+bounded by the `deploy-broker start` and `deploy-broker ok` / `deploy-broker FAILED` lines carrying
+`correlation=<id>`.
 
 ### Database migrations
 

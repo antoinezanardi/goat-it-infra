@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Description: Build the deploy summary JSON and step summary from the current broker audit segment.
+# Usage: CI only, through .github/actions/deploy-summary.
+set -euo pipefail
+
+for variable in ENVIRONMENT SERVICE REQUESTED_TAG CORRELATION_ID BROKER_RESULT BROKER_RUN_URL; do
+  if [[ -z "${!variable:-}" ]]; then
+    echo "::error::${variable} is required to build the deploy summary." >&2
+    exit 1
+  fi
+done
+
+OUTPUT_FILE="${OUTPUT_FILE:-${RUNNER_TEMP:-/tmp}/deploy-summary.json}"
+AUDIT_CONTENT="${AUDIT_CONTENT:-}"
+readonly CORRELATION_MARKER="correlation=${CORRELATION_ID}"
+
+segment="$(
+  printf '%s\n' "${AUDIT_CONTENT}" | awk -v marker="${CORRELATION_MARKER}" '
+    index($0, "deploy-broker start ") > 0 && index($0, marker) > 0 { in_segment = 1 }
+    in_segment { print }
+    in_segment && (index($0, "deploy-broker ok ") > 0 || index($0, "deploy-broker FAILED ") > 0) && index($0, marker) > 0 { in_segment = 0 }
+  '
+)"
+
+service_ok_line="$(printf '%s\n' "${segment}" | grep -F "deploy-service ok env=${ENVIRONMENT} service=${SERVICE} " | tail -n 1 || true)"
+deployed_tag="$(sed -n 's/.* tag=\([^ ]*\).*/\1/p' <<< "${service_ok_line}" | head -n 1)"
+digest="$(sed -n 's/.* digest=\([^ ]*\).*/\1/p' <<< "${service_ok_line}" | head -n 1)"
+
+migrate_ok_line="$(printf '%s\n' "${segment}" | grep -F "migrate ok env=${ENVIRONMENT} " | tail -n 1 || true)"
+migrations_applied="$(sed -n 's/.* applied=\([^ ]*\).*/\1/p' <<< "${migrate_ok_line}" | head -n 1)"
+
+rollback_start_line="$(printf '%s\n' "${segment}" | grep -F "rollback start env=${ENVIRONMENT} service=${SERVICE} " | tail -n 1 || true)"
+rollback_ok_line="$(printf '%s\n' "${segment}" | grep -F "rollback ok env=${ENVIRONMENT} service=${SERVICE} " | tail -n 1 || true)"
+rollback_failed_line="$(printf '%s\n' "${segment}" | grep -F "rollback FAILED env=${ENVIRONMENT} service=${SERVICE} " | tail -n 1 || true)"
+rollback_skipped_line="$(printf '%s\n' "${segment}" | grep -F "rollback skipped env=${ENVIRONMENT} service=${SERVICE} " | tail -n 1 || true)"
+
+rollback_attempted="false"
+rollback_result=""
+failed_ref=""
+recovered_ref=""
+rollback_skipped_reason=""
+
+if [[ -n "${rollback_start_line}" ]]; then
+  rollback_attempted="true"
+  failed_ref="$(sed -n 's/.* failed=\([^ ]*\).*/\1/p' <<< "${rollback_start_line}" | head -n 1)"
+  recovered_ref="$(sed -n 's/.* previous=\([^ ]*\).*/\1/p' <<< "${rollback_start_line}" | head -n 1)"
+fi
+if [[ -n "${rollback_ok_line}" ]]; then
+  rollback_result="success"
+  recovered_ref="$(sed -n 's/.* previous=\([^ ]*\).*/\1/p' <<< "${rollback_ok_line}" | head -n 1)"
+fi
+if [[ -n "${rollback_failed_line}" ]]; then
+  rollback_result="failure"
+fi
+if [[ "${rollback_attempted}" == "true" && -z "${rollback_result}" ]]; then
+  rollback_result="failure"
+fi
+if [[ -n "${rollback_skipped_line}" ]]; then
+  rollback_skipped_reason="$(sed -n 's/.* reason=\([^ ]*\).*/\1/p' <<< "${rollback_skipped_line}" | head -n 1)"
+fi
+
+recovered_tag=""
+recovered_digest=""
+if [[ "${recovered_ref}" == *"@"* ]]; then
+  recovered_digest="${recovered_ref##*@}"
+  recovered_ref_without_digest="${recovered_ref%@*}"
+  recovered_tag="${recovered_ref_without_digest##*:}"
+fi
+
+result="${BROKER_RESULT}"
+if [[ "${result}" != "success" ]]; then
+  result="failure"
+fi
+if [[ "${result}" == "success" ]]; then
+  health="pass"
+else
+  health="fail"
+fi
+if [[ -z "${deployed_tag}" ]]; then
+  deployed_tag="${REQUESTED_TAG}"
+fi
+if [[ -z "${segment}" ]]; then
+  error="broker audit segment not found"
+else
+  error=""
+fi
+
+mkdir -p "$(dirname -- "${OUTPUT_FILE}")"
+
+jq -n \
+  --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg environment "${ENVIRONMENT}" \
+  --arg service "${SERVICE}" \
+  --arg requested_tag "${REQUESTED_TAG}" \
+  --arg correlation_id "${CORRELATION_ID}" \
+  --arg broker_result "${BROKER_RESULT}" \
+  --arg result "${result}" \
+  --arg deployed_tag "${deployed_tag}" \
+  --arg digest "${digest}" \
+  --arg health "${health}" \
+  --arg migrations_applied "${migrations_applied}" \
+  --arg rollback_attempted "${rollback_attempted}" \
+  --arg rollback_result "${rollback_result}" \
+  --arg failed_ref "${failed_ref}" \
+  --arg recovered_tag "${recovered_tag}" \
+  --arg recovered_digest "${recovered_digest}" \
+  --arg rollback_skipped_reason "${rollback_skipped_reason}" \
+  --arg audit "${segment}" \
+  --arg broker_run_url "${BROKER_RUN_URL}" \
+  --arg error "${error}" \
+  '{
+    generated_at: $generated_at,
+    environment: $environment,
+    service: $service,
+    requested_tag: $requested_tag,
+    correlation_id: $correlation_id,
+    broker_result: $broker_result,
+    result: $result,
+    deployed_tag: ($deployed_tag | if . == "" then null else . end),
+    digest: ($digest | if . == "" then null else . end),
+    health: $health,
+    migrations_applied: ($migrations_applied | if . == "" then null elif test("^-?[0-9]+$") then tonumber else null end),
+    rollback: {
+      attempted: ($rollback_attempted == "true"),
+      result: ($rollback_result | if . == "" then null else . end),
+      failed_ref: ($failed_ref | if . == "" then null else . end),
+      recovered_tag: ($recovered_tag | if . == "" then null else . end),
+      recovered_digest: ($recovered_digest | if . == "" then null else . end),
+      skipped_reason: ($rollback_skipped_reason | if . == "" then null else . end)
+    },
+    audit_lines: ($audit | split("\n") | map(select(length > 0))),
+    broker_run_url: $broker_run_url,
+    error: ($error | if . == "" then null else . end)
+  }' > "${OUTPUT_FILE}"
+
+{
+  echo "## Deploy summary — ${ENVIRONMENT}/${SERVICE}"
+  echo
+  echo "| Field | Value |"
+  echo "|---|---|"
+  echo "| Requested tag | \`${REQUESTED_TAG}\` |"
+  echo "| Result | \`${result}\` |"
+  echo "| Deployed tag | \`${deployed_tag}\` |"
+  echo "| Digest | \`${digest:-unknown}\` |"
+  echo "| Health | \`${health}\` |"
+  echo "| Migrations | \`${migrations_applied:-n/a}\` |"
+  echo "| Rollback | \`${rollback_attempted}\` result=\`${rollback_result:-none}\` |"
+  if [[ -n "${rollback_skipped_reason}" ]]; then
+    echo "| Rollback skipped | \`${rollback_skipped_reason}\` |"
+  fi
+  if [[ -n "${recovered_tag}" ]]; then
+    echo "| Recovered | \`${recovered_tag}\` (\`${recovered_digest:-unknown}\`) |"
+  fi
+  echo "| Broker run | ${BROKER_RUN_URL} |"
+  echo
+  echo "<details><summary>Audit lines</summary>"
+  echo
+  echo '```text'
+  printf '%s\n' "${segment}"
+  echo '```'
+  echo "</details>"
+} >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+echo "Deploy summary written to ${OUTPUT_FILE}."

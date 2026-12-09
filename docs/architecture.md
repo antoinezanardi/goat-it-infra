@@ -42,9 +42,10 @@ flowchart LR
 
 - Application images are built and released in the application repositories. This repository
   only decides how they run.
-- An application release triggers `deploy-service.yml` in this repository through the app
-  repository's `INFRA_DEPLOY_TOKEN`; only this repository holds the VPS SSH keys. The broker syncs
-  the checkout and runs `deploy-service.sh` for one service.
+- An application release triggers `deploy-service.yml` in this repository through an app-repository
+  dispatch credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin
+  and web-game still use `INFRA_DEPLOY_TOKEN` until Phase 3. Only this repository holds the VPS SSH
+  keys. The broker syncs the checkout and runs `deploy-service.sh` for one service.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. A failed backup or migration stops before the
   old API container is replaced.
@@ -56,6 +57,11 @@ flowchart LR
   and the deploy. A second run waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) and is
   audited; the shared checkout cannot change under a running deploy. Production and preproduction
   serialize.
+- The broker audits the caller correlation ID and publishes a `deploy-summary` artifact
+  (`deploy-summary.json`) on every run: environment, service, requested tag, deployed digest,
+  health, migrations, rollback and the matching audit lines. `deploy-service.sh` audits the target
+  digest on success. The app repositories consume the artifact for informational GitHub Deployments;
+  the VPS `deploy-history.log` remains the source of truth.
 - The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
   always manual.
 
