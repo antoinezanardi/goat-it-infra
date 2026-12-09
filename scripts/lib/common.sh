@@ -38,6 +38,9 @@ load_environment() {
       PROJECT_NAME="goat-it-production"
       COMPOSE_FILE="${REPO_ROOT}/compose/production/docker-compose.yml"
       MONGO_CONTAINER="goat-it-mongodb-production"
+      API_CONTAINER="goat-it-api-production"
+      WEB_ADMIN_CONTAINER="goat-it-web-admin-production"
+      WEB_GAME_CONTAINER="goat-it-web-game-production"
       API_PORT=9696
       WEB_ADMIN_PORT=3006
       WEB_GAME_PORT=3007
@@ -50,6 +53,9 @@ load_environment() {
       PROJECT_NAME="goat-it-preproduction"
       COMPOSE_FILE="${REPO_ROOT}/compose/preproduction/docker-compose.yml"
       MONGO_CONTAINER="goat-it-mongodb-preproduction"
+      API_CONTAINER="goat-it-api-preproduction"
+      WEB_ADMIN_CONTAINER="goat-it-web-admin-preproduction"
+      WEB_GAME_CONTAINER="goat-it-web-game-preproduction"
       API_PORT=9494
       WEB_ADMIN_PORT=3004
       WEB_GAME_PORT=3005
@@ -61,6 +67,7 @@ load_environment() {
       return 1
       ;;
   esac
+  APP_CONTAINERS=("${API_CONTAINER}" "${WEB_ADMIN_CONTAINER}" "${WEB_GAME_CONTAINER}")
   ENV_FILE="${SECRETS_DIR}/${ENVIRONMENT}.env"
   STATE_FILE="${STATE_DIR}/${ENVIRONMENT}.images.env"
 }
@@ -98,6 +105,58 @@ refuse_placeholders() {
   [[ -z "${keys}" ]] || die "${file} still contains example placeholder values for: ${keys}"
   keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*$' | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
   [[ -z "${keys}" ]] || die "${file} has empty values for: ${keys}"
+}
+
+# Optional VPS-only settings file shared by the backup and audit scripts (mode 600/400, outside the
+# repository). Loading it means cron, deploy-triggered and manual backups and the nightly audit read
+# the same off-site configuration. It never contains secrets that the scripts print.
+BACKUP_ENV_FILE="${GOAT_IT_BACKUP_ENV_FILE:-${SECRETS_DIR}/backup.env}"
+readonly BACKUP_ENV_KEYS=(
+  AGE_RECIPIENT
+  GOAT_IT_BACKUP_PING_URL
+  GOAT_IT_BACKUP_PING_URL_PREPRODUCTION
+  GOAT_IT_BACKUP_PING_URL_PRODUCTION
+  GOAT_IT_BACKUP_POST_HOOK
+  OFFSITE_PATH
+  OFFSITE_RETENTION_DAYS
+  RCLONE_CONFIG
+)
+
+# Parses allow-listed KEY=VALUE pairs without executing the file.
+load_backup_env_file() {
+  local file="$1" line key value allowed candidate
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    [[ "${line}" == *=* ]] || die "Invalid line in ${file}: expected KEY=VALUE"
+    key="${line%%=*}"
+    value="${line#*=}"
+    allowed=0
+    for candidate in "${BACKUP_ENV_KEYS[@]}"; do
+      if [[ "${key}" == "${candidate}" ]]; then
+        allowed=1
+        break
+      fi
+    done
+    (( allowed )) || die "Unsupported key '${key}' in ${file}"
+    printf -v "${key}" '%s' "${value}"
+    export "${key?}"
+  done < "${file}"
+}
+
+# Loads the settings file when it is configured or present. An explicitly configured but missing file
+# is an error; an absent file leaves the off-site settings unset, so backups stay local.
+load_backup_env_settings() {
+  if [[ -n "${GOAT_IT_BACKUP_ENV_FILE:-}" ]]; then
+    [[ -r "${BACKUP_ENV_FILE}" ]] || die "GOAT_IT_BACKUP_ENV_FILE is not readable: ${BACKUP_ENV_FILE}"
+    require_secret_file "${BACKUP_ENV_FILE}"
+    refuse_placeholders "${BACKUP_ENV_FILE}"
+    load_backup_env_file "${BACKUP_ENV_FILE}"
+  elif [[ -e "${BACKUP_ENV_FILE}" ]]; then
+    require_secret_file "${BACKUP_ENV_FILE}"
+    refuse_placeholders "${BACKUP_ENV_FILE}"
+    load_backup_env_file "${BACKUP_ENV_FILE}"
+  fi
 }
 
 ensure_state_dir() {

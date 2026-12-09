@@ -565,7 +565,40 @@ Never deploy a Compose file with an older MongoDB pin after FCV 9.0. To roll bac
 step, recreate the previous image; after FCV 9.0, restore the verified backup into a scratch
 database, then follow the live restore procedure.
 
-## 8. Disaster recovery
+## 8. Nightly operations audit
+
+`.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS every day at
+04:37 UTC, and on demand. It is read-only: it never changes the stack, and it uses the
+`goat-it-shepherd` App token only to open and close one `ops audit` issue.
+
+| Check | Passes when | Fails when |
+| --- | --- | --- |
+| Health | `health-check.sh <environment> all` exits 0 for both environments | any endpoint does not answer |
+| TLS | `goat-it.fr` expires in 21 days or more | the certificate expires sooner, is unreadable, or the handshake fails |
+| Off-site backup | the newest B2 object per environment is at most 26 hours old | the directory is empty, listing fails, or the newest object is older |
+| Disk | `/` is under 80% used | 90% or more used (80-89% is a warning) |
+| Restarts | the six app containers restarted 5 times or fewer | more than 5 (usually a crash loop) |
+
+The 26-hour off-site window covers the daily 03:15/03:20 UTC backup plus the two-hour healthchecks.io
+grace: a single missed backup fails the next audit instead of waiting for the dead-man's switch.
+
+A failed run creates, updates or reopens exactly one issue labeled `ops audit` (marker
+`<!-- goat-it-ops-audit -->`) with the report and the run URL; the next green run comments on it and
+closes it. The report also shows the VPS checkout commit, so a stale script is visible.
+
+Thresholds live at the top of `scripts/operations-audit.sh` and in the table above; change both
+together. To exercise the alert path without touching a threshold:
+
+```bash
+# From GitHub: Actions > Nightly Operations Audit > Run workflow, simulate_failure = true
+/home/debian/goat-it-infra/scripts/operations-audit.sh --simulate-failure
+```
+
+`--simulate-failure` adds one deterministic failed check (exit 1) and leaves every real threshold
+unchanged. When `backup.env` is missing or unsafe the audit fails closed and reports why in the
+issue's details section.
+
+## 9. Disaster recovery
 
 For a new VPS:
 
@@ -586,7 +619,7 @@ For a new VPS:
 Never recreate MongoDB data from memory; use the backup and verify it before declaring recovery
 complete.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Check |
 |---|---|
@@ -614,7 +647,7 @@ docker network inspect goat-it-production_goat-it-network-production \
 The value must match `TRUST_PROXY` in `compose/production/docker-compose.yml` (CI enforces this
 for the committed files). The preproduction equivalent is `172.18.0.1`.
 
-## 10. Break-glass
+## 11. Break-glass
 
 If GitHub Actions is unavailable:
 

@@ -199,6 +199,7 @@ writes both environments through `backup-alert.sh`; failures are also logged and
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 | `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; validates the tag and records history |
+| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, restarts); keeps one `ops audit` issue open while a check fails |
 
 - Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled
   (set it to `false` to pause CI deployments). They only run from `main`, and the VPS re-checks
@@ -209,6 +210,8 @@ writes both environments through `backup-alert.sh`; failures are also logged and
 - Each application repository needs a broker dispatch credential: the API uses the
   `goat-it-shepherd` GitHub App with a short-lived installation token; web-admin and web-game still
   use an `INFRA_DEPLOY_TOKEN` secret until Phase 3. Only this repository holds the VPS SSH keys.
+  This repository also mints the same App token for the nightly operations audit, scoped to
+  `issues: write` only.
 - GitHub environments protect **less** than you might expect on a private repository: required
   reviewers are unavailable below GitHub Enterprise, so the production gate is the PR merged to
   `main` plus the manual dispatch with a typed SHA. Details in

@@ -12,6 +12,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; audits the caller correlation ID; used by the broker workflows |
 | `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
+| `operations-audit.sh` | Nightly read-only audit: health, `goat-it.fr` TLS expiry, off-site backup age, disk usage and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` tests the alert path) |
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
@@ -34,6 +35,16 @@ All scripts assume the server layout described in the [repository README](../REA
 
 `GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
 
+## Nightly operations audit
+
+`scripts/operations-audit.sh` is the read-only audit behind
+`.github/workflows/operations-audit.yml`. It shares `backup.env` loading with `backup-mongodb.sh`
+(allow-list in `lib/common.sh`) and checks, per environment: health, the `goat-it.fr` certificate
+(21-day minimum), the newest Backblaze B2 object (26-hour maximum), root disk usage (warn at 80%,
+fail at 90%) and the six application containers' restart counts (fail above 5). A failed check makes
+the script exit 1 and the workflow keeps one `ops audit` issue open until a run passes. Thresholds
+are documented in `docs/runbook.md`; change both together.
+
 ## Tests
 
 `tests/run.sh` runs the whole suite in a disposable Debian container (it needs root and a fake `/etc/nginx`, and never touches the host). It uses fake `docker`/`curl`/`nginx` binaries.
@@ -47,6 +58,7 @@ All scripts assume the server layout described in the [repository README](../REA
 sudo ./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh
 ./scripts/backup-mongodb.sh production
+./scripts/operations-audit.sh              # read-only; add --simulate-failure to test alerts
 ```
 
 `deploy-stack.sh` is for configuration changes. `deploy-service.sh` is for application image
