@@ -143,12 +143,18 @@ deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_W
 
 ### From an application release
 
-An app release triggers `deploy-service.yml` in this repository through the app repository's
-`INFRA_DEPLOY_TOKEN` secret. The workflow dispatches one service and tag to the matching
-environment, waits for the deploy run, and then the app workflow runs its public health check.
-The broker runs `deploy-broker.sh`, which holds the deploy lock across the checkout sync and the
-deploy, so concurrent releases queue instead of racing the shared checkout. Only this repository
+An app release triggers `deploy-service.yml` in this repository through an app-repository dispatch
+credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin and web-game
+still use `INFRA_DEPLOY_TOKEN` until Phase 3. The workflow dispatches one service and tag to the
+matching environment, waits for the deploy run, and then the app workflow runs its public health
+check. The broker runs `deploy-broker.sh`, which holds the deploy lock across the checkout sync and
+the deploy, so concurrent releases queue instead of racing the shared checkout. Only this repository
 holds the VPS SSH keys; the manual command above remains for break-glass.
+
+The broker also publishes a `deploy-summary` artifact on every run: environment, service, requested
+tag, deployed tag and manifest digest, health, migrations, rollback details and the matching audit
+lines. The app repositories consume it for GitHub Deployments. The VPS `deploy-history.log` remains
+the source of truth.
 
 ### Health checks
 
@@ -200,9 +206,9 @@ writes both environments through `backup-alert.sh`; failures are also logged and
 - Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
   repository.
-- Each application repository needs an `INFRA_DEPLOY_TOKEN` secret: a fine-grained token limited
-  to this repository with Actions read/write. It triggers `deploy-service.yml`; only this
-  repository holds the VPS SSH keys.
+- Each application repository needs a broker dispatch credential: the API uses the
+  `goat-it-shepherd` GitHub App with a short-lived installation token; web-admin and web-game still
+  use an `INFRA_DEPLOY_TOKEN` secret until Phase 3. Only this repository holds the VPS SSH keys.
 - GitHub environments protect **less** than you might expect on a private repository: required
   reviewers are unavailable below GitHub Enterprise, so the production gate is the PR merged to
   `main` plus the manual dispatch with a typed SHA. Details in

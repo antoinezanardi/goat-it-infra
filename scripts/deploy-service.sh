@@ -146,4 +146,4 @@ if [[ -n "${TAG}" ]]; then
   record_tag "${TAG_VARIABLE}" "${TAG}"
 fi
 record_running_images after
-audit "deploy-service ok env=${ENVIRONMENT} service=${SERVICE} tag=${TAG:-from-env}"
+audit "deploy-service ok env=${ENVIRONMENT} service=${SERVICE} tag=${TAG:-from-env} digest=${TARGET_DIGEST:-unknown}"

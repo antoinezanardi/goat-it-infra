@@ -87,6 +87,7 @@ jobs:
           persist-credentials: false
 
       - name: Deploy service 🚀
+        id: deploy
         uses: ./.github/actions/deploy
         with:
           ssh-private-key: ${{ secrets.PREPRODUCTION_SERVER_SSH_PRIVATE_KEY }}
@@ -94,7 +95,23 @@ jobs:
           ssh-server-address: ${{ secrets.PREPRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction service ${{ inputs.service }} ${{ inputs.tag }}
+            GOAT_IT_DEPLOY_CORRELATION_ID='${{ inputs.correlation_id }}' /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction service ${{ inputs.service }} ${{ inputs.tag }}
+
+      - name: Publish the deploy summary 📜
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/deploy-summary
+        with:
+          ssh-private-key: ${{ secrets.PREPRODUCTION_SERVER_SSH_PRIVATE_KEY }}
+          ssh-user: ${{ secrets.PREPRODUCTION_SERVER_SSH_USER }}
+          ssh-server-address: ${{ secrets.PREPRODUCTION_SERVER_SSH_ADDRESS }}
+          known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
+          environment: preproduction
+          service: ${{ inputs.service }}
+          requested-tag: ${{ inputs.tag }}
+          correlation-id: ${{ inputs.correlation_id }}
+          broker-result: ${{ steps.deploy.outcome }}
+          broker-run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   deploy-production:
     name: Deploy to production 🚀
@@ -114,6 +131,7 @@ jobs:
           persist-credentials: false
 
       - name: Deploy service 🚀
+        id: deploy
         uses: ./.github/actions/deploy
         with:
           ssh-private-key: ${{ secrets.PRODUCTION_SERVER_SSH_PRIVATE_KEY }}
@@ -121,4 +139,20 @@ jobs:
           ssh-server-address: ${{ secrets.PRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ github.sha }} production service ${{ inputs.service }} ${{ inputs.tag }}
+            GOAT_IT_DEPLOY_CORRELATION_ID='${{ inputs.correlation_id }}' /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ github.sha }} production service ${{ inputs.service }} ${{ inputs.tag }}
+
+      - name: Publish the deploy summary 📜
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/deploy-summary
+        with:
+          ssh-private-key: ${{ secrets.PRODUCTION_SERVER_SSH_PRIVATE_KEY }}
+          ssh-user: ${{ secrets.PRODUCTION_SERVER_SSH_USER }}
+          ssh-server-address: ${{ secrets.PRODUCTION_SERVER_SSH_ADDRESS }}
+          known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
+          environment: production
+          service: ${{ inputs.service }}
+          requested-tag: ${{ inputs.tag }}
+          correlation-id: ${{ inputs.correlation_id }}
+          broker-result: ${{ steps.deploy.outcome }}
+          broker-run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

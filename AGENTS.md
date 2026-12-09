@@ -88,6 +88,11 @@ make secrets # gitleaks working tree + history
   `sync-checkout.sh` and the deploy so the shared checkout cannot change mid-deploy. A second run
   waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s); the wait/timeout is audited. Production
   and preproduction serialize; there is no strict priority.
+- The broker audits the caller correlation ID (`GOAT_IT_DEPLOY_CORRELATION_ID`) and publishes a
+  `deploy-summary` artifact (`deploy-summary.json`) on every run: environment, service, requested
+  tag, deployed digest, health, migrations, rollback and the matching audit lines.
+  `deploy-service.sh` audits the target digest on success. The VPS `deploy-history.log` remains the
+  source of truth; the artifact is a best-effort mirror consumed by the app repositories.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
   deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.
@@ -110,8 +115,9 @@ make secrets # gitleaks working tree + history
 - Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
   `true` (it is currently enabled; set it to `false` to pause). Production is a manual dispatch
   requiring the full 40-character tip SHA; never add an automatic production deploy.
-- App releases trigger `deploy-service.yml`; app repositories need `INFRA_DEPLOY_TOKEN` and never
-  receive VPS SSH keys. Only this repository holds the VPS key.
+- App releases trigger `deploy-service.yml`; app repositories dispatch it with a short-lived
+  `goat-it-shepherd` installation token (web-admin and web-game still use `INFRA_DEPLOY_TOKEN` until
+  Phase 3) and never receive VPS SSH keys. Only this repository holds the VPS key.
 - A push to `main` triggers preproduction deployment when it touches
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths

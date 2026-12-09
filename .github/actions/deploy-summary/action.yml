@@ -1,0 +1,74 @@
+name: Publish Deploy Summary 📜
+description: Read the current broker audit segment and upload the deploy summary artifact.
+author: Antoine ZANARDI
+
+inputs:
+  ssh-private-key:
+    description: Private SSH key used to authenticate (pass as a secret)
+    required: true
+  ssh-user:
+    description: SSH user to connect as
+    required: true
+  ssh-server-address:
+    description: IP address or hostname of the target server
+    required: true
+  known-hosts:
+    description: known_hosts content used for strict host-key checking
+    required: true
+  environment:
+    description: Broker environment (preproduction or production)
+    required: true
+  service:
+    description: Deployed service
+    required: true
+  requested-tag:
+    description: Image tag requested by the caller
+    required: true
+  correlation-id:
+    description: Caller correlation ID
+    required: true
+  broker-result:
+    description: Outcome of the broker deploy step
+    required: true
+  broker-run-url:
+    description: URL of the broker workflow run
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Read the deploy audit 📜
+      id: audit
+      if: always()
+      continue-on-error: true
+      uses: ./.github/actions/deploy
+      with:
+        ssh-private-key: ${{ inputs.ssh-private-key }}
+        ssh-user: ${{ inputs.ssh-user }}
+        ssh-server-address: ${{ inputs.ssh-server-address }}
+        known-hosts: ${{ inputs.known-hosts }}
+        capture-output: true
+        remote-command: tail -n 400 /home/debian/goat-it-state/deploy-history.log
+
+    - name: Build the deploy summary 🧾
+      if: always()
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        SERVICE: ${{ inputs.service }}
+        REQUESTED_TAG: ${{ inputs.requested-tag }}
+        CORRELATION_ID: ${{ inputs.correlation-id }}
+        BROKER_RESULT: ${{ inputs.broker-result }}
+        BROKER_RUN_URL: ${{ inputs.broker-run-url }}
+        AUDIT_CONTENT: ${{ steps.audit.outputs.remote_output }}
+        OUTPUT_FILE: ${{ runner.temp }}/deploy-summary.json
+      run: bash "$GITHUB_WORKSPACE/scripts/build-deploy-summary.sh"
+
+    - name: Upload the deploy summary 📦
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: deploy-summary
+        path: ${{ runner.temp }}/deploy-summary.json
+        if-no-files-found: warn
+        retention-days: 7

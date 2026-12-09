@@ -9,7 +9,8 @@ All scripts assume the server layout described in the [repository README](../REA
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; `--pull` also pulls the three application images (never MongoDB) |
 | `deploy-service.sh` | Pull and recreate one application service; API deploys also back up and migrate first; a failed post-deploy gate redeploys the previous digest-pinned image once; optional image tag |
-| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; used by the broker workflows |
+| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; audits the caller correlation ID; used by the broker workflows |
+| `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |

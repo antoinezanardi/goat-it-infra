@@ -11,7 +11,7 @@ if [[ "${GOAT_IT_TESTS_IN_CONTAINER:-0}" != "1" ]]; then
     -v "${ROOT}:/repo:ro" \
     -e GOAT_IT_TESTS_IN_CONTAINER=1 \
     debian:stable \
-    bash -c 'apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null && bash /repo/tests/run.sh'
+    bash -c 'apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends git ca-certificates jq > /dev/null && bash /repo/tests/run.sh'
 fi
 
 FAILED=0

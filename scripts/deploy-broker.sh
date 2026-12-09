@@ -18,6 +18,8 @@ trap 'rm -f "$0"' EXIT
 # shellcheck source=/dev/null
 source "${GOAT_IT_DEPLOY_BROKER_REPO}/scripts/lib/common.sh"
 
+CORRELATION_ID="${GOAT_IT_DEPLOY_CORRELATION_ID:-unknown}"
+
 usage() {
   cat >&2 <<'EOF'
 Usage:
@@ -69,10 +71,10 @@ case "${KIND}" in
 esac
 
 unset GOAT_IT_DEPLOY_LOCK_HELD
-audit "deploy-broker queued env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA}"
+audit "deploy-broker queued env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA} correlation=${CORRELATION_ID}"
 acquire_lock "${STATE_DIR}/deploy.lock" "deploy-broker"
 export GOAT_IT_DEPLOY_LOCK_HELD=1
-audit "deploy-broker start env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA}"
+audit "deploy-broker start env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA} correlation=${CORRELATION_ID}"
 
 sync_args=("${SHA}")
 if [[ "${REQUIRE_TIP}" -eq 1 ]]; then
@@ -82,7 +84,7 @@ if "${SCRIPT_DIR}/sync-checkout.sh" "${sync_args[@]}"; then
   :
 else
   status=$?
-  audit "deploy-broker FAILED env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} step=sync status=${status}"
+  audit "deploy-broker FAILED env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} step=sync status=${status} correlation=${CORRELATION_ID}"
   exit "${status}"
 fi
 
@@ -103,9 +105,9 @@ else
     :
   else
     status=$?
-    audit "deploy-broker FAILED env=${ENVIRONMENT} kind=${KIND} target=${SERVICE} step=deploy status=${status}"
+    audit "deploy-broker FAILED env=${ENVIRONMENT} kind=${KIND} target=${SERVICE} step=deploy status=${status} correlation=${CORRELATION_ID}"
     exit "${status}"
   fi
 fi
 
-audit "deploy-broker ok env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA}"
+audit "deploy-broker ok env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA} correlation=${CORRELATION_ID}"

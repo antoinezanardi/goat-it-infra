@@ -142,4 +142,14 @@ assert_status 2 "${STATUS}" "rejects an unsupported service"
 run "${BROKER}" "${SHA_A}" production service api 'bad tag;rm'
 assert_status 2 "${STATUS}" "rejects an unsafe tag"
 
+echo "- broker audits the caller correlation id"
+: > "${BROKER_LOG}"
+: > "${AUDIT}"
+export GOAT_IT_DEPLOY_CORRELATION_ID=test-corr
+run timeout 20 "${BROKER}" "${SHA_A}" preproduction service web-game develop
+unset GOAT_IT_DEPLOY_CORRELATION_ID
+assert_status 0 "${STATUS}" "runs with a correlation id"
+assert_contains "$(cat "${AUDIT}")" "deploy-broker ok env=preproduction" "audits the broker success"
+assert_contains "$(cat "${AUDIT}")" "correlation=test-corr" "audits the caller correlation id"
+
 finish_tests
