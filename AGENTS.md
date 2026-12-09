@@ -98,6 +98,10 @@ make secrets # gitleaks working tree + history
   deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`, and production requires
   `--require-tip`. Don't bypass these guards.
+- `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly
+  (04:37 UTC) and on demand. It is read-only, uses the `goat-it-shepherd` token only for
+  `issues: write`, and keeps exactly one open `ops audit` issue. Thresholds live at the top of the
+  script and in `docs/runbook.md`; change both together, and keep `--simulate-failure` working.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`. Preserve those checks.

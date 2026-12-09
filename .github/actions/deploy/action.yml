@@ -86,18 +86,22 @@ runs:
         set -euo pipefail
         if [[ "${CAPTURE_OUTPUT}" == "true" ]]; then
           output_file="${RUNNER_TEMP}/remote-command-output"
+          # Publish the output even when the command fails: callers report failed runs (the nightly
+          # operations audit) from remote_output, and must not lose the report with the exit code.
+          status=0
           ssh \
             -o BatchMode=yes \
             -o ConnectTimeout=15 \
             -o ServerAliveInterval=30 \
             -o StrictHostKeyChecking=yes \
             "$SSH_USER@$SSH_SERVER_ADDRESS" \
-            "$REMOTE_COMMAND" | tee "${output_file}"
+            "$REMOTE_COMMAND" | tee "${output_file}" || status=$?
           {
             echo "remote_output<<GOAT_IT_REMOTE_OUTPUT"
             cat "${output_file}"
             echo "GOAT_IT_REMOTE_OUTPUT"
           } >> "${GITHUB_OUTPUT}"
+          exit "${status}"
         else
           ssh \
             -o BatchMode=yes \

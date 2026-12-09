@@ -36,6 +36,9 @@ for environment in production preproduction; do
   [[ "$(jq -r '.services["web-admin"].ports[0].published' <<< "${rendered}")" == "${WEB_ADMIN_PORT}" ]] || fail "${label}: web-admin port differs from scripts/lib/common.sh"
   [[ "$(jq -r '.services["web-game"].ports[0].published' <<< "${rendered}")" == "${WEB_GAME_PORT}" ]] || fail "${label}: web-game port differs from scripts/lib/common.sh"
   [[ "$(jq -r '.services.mongodb.container_name' <<< "${rendered}")" == "${MONGO_CONTAINER}" ]] || fail "${label}: mongodb container name differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.services.api.container_name' <<< "${rendered}")" == "${API_CONTAINER}" ]] || fail "${label}: api container name differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.services["web-admin"].container_name' <<< "${rendered}")" == "${WEB_ADMIN_CONTAINER}" ]] || fail "${label}: web-admin container name differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.services["web-game"].container_name' <<< "${rendered}")" == "${WEB_GAME_CONTAINER}" ]] || fail "${label}: web-game container name differs from scripts/lib/common.sh"
   [[ "$(jq -r '.name' <<< "${rendered}")" == "${PROJECT_NAME}" ]] || fail "${label}: Compose project name differs from scripts/lib/common.sh"
 
   # 4. TRUST_PROXY must be the network gateway, or rate limits silently merge all clients.
