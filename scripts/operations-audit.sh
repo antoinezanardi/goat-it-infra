@@ -152,13 +152,13 @@ check_offsite_backup() {
     return 0
   fi
 
-  if ! list="$("${rclone_command[@]}" --utc lsl "${OFFSITE_PATH}/${environment}" 2>&1)"; then
+  if ! list="$(TZ=UTC "${rclone_command[@]}" lsl "${OFFSITE_PATH}/${environment}" 2>&1)"; then
     fail "**off-site backup ${environment}** — rclone could not list the remote directory"
     detail "off-site backup ${environment}" "$(printf '%s\n' "${list}" | tail -n 5)"
     return 0
   fi
 
-  # lsl prints "size YYYY-MM-DD HH:MM:SS.fffffffff name"; ISO timestamps sort lexicographically.
+  # lsl prints "size YYYY-MM-DD HH:MM:SS.fffffffff name" in UTC (TZ=UTC); ISO timestamps sort lexicographically.
   newest="$(printf '%s\n' "${list}" | awk 'NF >= 4 { stamp = $2 "T" $3; if (stamp > latest) { latest = stamp; name = $4 } } END { if (latest != "") print latest "\t" name }')"
 
   if [[ -z "${newest}" ]]; then
