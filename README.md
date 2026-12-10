@@ -278,8 +278,7 @@ See the [runbook](docs/runbook.md#7-mongodb-backups) for the off-site layout and
 This repository contains **no real secret values**. The public-repository controls are part of the
 security model:
 
-- Secret scanning runs on the full history, issues and pull requests; push protection is enabled
-  where the plan supports it.
+- Secret scanning runs on the full history, issues and pull requests; push protection is enabled.
 - CodeQL analyses the workflows and the Python helper; private vulnerability reporting is enabled.
 - Renovate owns dependency and pin updates; Dependabot alerts are a passive second signal, and
   Dependabot security updates are disabled to avoid duplicate pull requests.
