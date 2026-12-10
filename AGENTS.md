@@ -117,9 +117,11 @@ make secrets # gitleaks working tree + history
   `--require-tip`. Don't bypass these guards.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly
   (04:37 UTC; the production wait timer starts the job around 04:47 UTC) and on demand. It is
-  read-only, uses the `goat-it-shepherd` token only for `issues: write`, and keeps exactly one open
-  `ops audit` issue. Thresholds live at the top of the script and in `docs/runbook.md`; change both
-  together, and keep `--simulate-failure` working.
+  read-only, uses the `goat-it-shepherd` token only for `issues: write`, and keeps at most one open
+  `ops audit` failure issue and one open `ops warning` issue. The warning issue is assigned to the
+  maintainer and tagged in a comment. Thresholds live at the top of the script and in
+  `docs/runbook.md`; change both together, and keep `--simulate-failure` and `--simulate-warning`
+  working.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`. Preserve those checks.

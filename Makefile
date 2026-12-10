@@ -19,7 +19,7 @@ guards: ## Repository guards and Compose validation
 	docker compose -f compose/preproduction/docker-compose.yml --env-file env/preproduction.env.example config -q
 
 lint: ## ShellCheck and actionlint
-	docker run --rm -v "$$PWD:/mnt:ro" -w /mnt $(SHELLCHECK_IMAGE) -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh .githooks/* host/backup/*.sh
+	docker run --rm -v "$$PWD:/mnt:ro" -w /mnt $(SHELLCHECK_IMAGE) -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh .githooks/* host/backup/*.sh host/docker/*.sh
 	docker run --rm -v "$$PWD:/repo:ro" -w /repo $(ACTIONLINT_IMAGE) -color
 
 nginx: ## Parse the six Nginx vhosts with nginx -t

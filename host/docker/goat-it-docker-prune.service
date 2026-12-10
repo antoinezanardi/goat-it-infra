@@ -1,0 +1,11 @@
+[Unit]
+Description=Prune dangling Docker images older than the configured age
+Documentation=file:///home/debian/goat-it-infra/host/docker/README.md
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/goat-it-docker-prune
+Nice=10
+IOSchedulingClass=idle

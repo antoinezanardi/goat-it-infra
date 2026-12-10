@@ -20,3 +20,7 @@ indent_style = tab
 # Vhosts are imported verbatim from the VPS (Certbot style); keep their 4-space indentation.
 [nginx/sites-available/*]
 indent_size = 4
+
+# Logrotate configurations keep the conventional 4-space block indentation.
+[host/logrotate/*]
+indent_size = 4

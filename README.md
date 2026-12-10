@@ -119,13 +119,13 @@ env/                      Committed example files (placeholders only); real file
 nginx/sites-available/    The six Goat It virtual hosts
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
-host/                     Host-level references (ssh, fail2ban, cron, optional sudoers)
+host/                     Host-level references (ssh, fail2ban, logrotate, journald, swap, firewall, Docker, cron, optional sudoers)
 docs/                     Architecture, security model, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .opencode/                Agent definitions (docs-fetcher, gatekeeper, final-reviewer, receiving-code-review) and the context7 skill
 opencode.json             Shared model, permission guardrails and compaction for OpenCode
 .githooks/                Local pre-commit / pre-push guards (make hooks)
-.editorconfig             EditorConfig rules (2-space, LF, final newline; vhosts keep 4 spaces)
+.editorconfig             EditorConfig rules (2-space, LF, final newline; vhosts and logrotate keep 4 spaces)
 .gitleaks.toml            Secret-scanning rules for local and CI scans
 ```
 
@@ -314,7 +314,7 @@ open a public issue with exploit details.
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 | `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; validates the tag and records history |
-| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, restarts); keeps one `ops audit` issue open while a check fails |
+| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
 
 - Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled
   (set it to `false` to pause CI deployments). They only run from `main`, and the VPS re-checks
@@ -336,7 +336,7 @@ open a public issue with exploit details.
 - **[Security model](docs/security-model.md)** — threats, controls, accepted risks and known gaps.
 - **[Runbook](docs/runbook.md)** — deploy, rollback, Nginx, secrets, backups, audit, disaster recovery and troubleshooting.
 - **[Scripts guide](scripts/README.md)** — every script, its guarantees and the common commands.
-- **[Host references](host/README.md)** — SSH, fail2ban, cron, sudoers and Docker daemon references.
+- **[Host references](host/README.md)** — SSH, fail2ban, logrotate, journald, swap, firewall, Docker and cron references.
 - **[Off-site backups](host/backup/README.md)** — B2, age, rclone, alerting and the restore drill.
 - **[Security policy](SECURITY.md)** — supported versions, private reporting and the response target.
 - **[Contributing](.github/CONTRIBUTING.md)** — branch rules, local checks and the security rules for pull requests.

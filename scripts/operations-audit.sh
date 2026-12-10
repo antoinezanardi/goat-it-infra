@@ -16,16 +16,39 @@ readonly DISK_FAIL_PERCENT=90
 readonly MAX_RESTARTS=5
 readonly DISK_PATH="/"
 readonly AUDIT_ENVIRONMENTS=(production preproduction)
+readonly REBOOT_WARN_DAYS=7
+readonly REBOOT_FAIL_DAYS=14
+readonly MEMORY_PRESSURE_SOME_WARN=10
+readonly MEMORY_PRESSURE_SOME_FAIL=50
+readonly MEMORY_PRESSURE_FULL_WARN=1
+readonly MEMORY_PRESSURE_FULL_FAIL=10
+readonly JOURNALD_WARN_BYTES=$((600 * 1024 * 1024))
+readonly JOURNALD_FAIL_BYTES=$((1024 * 1024 * 1024))
+readonly DOCKER_IMAGE_WARN=50
+readonly DOCKER_IMAGE_FAIL=150
+readonly DOCKER_VOLUME_WARN=200
+readonly DOCKER_VOLUME_FAIL=500
+readonly DOCKER_PRUNE_MAX_AGE_HOURS=192
+readonly REBOOT_REQUIRED_FILE="${GOAT_IT_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
+readonly MEMORY_PRESSURE_FILE="${GOAT_IT_MEMORY_PRESSURE_FILE:-/proc/pressure/memory}"
+readonly SWAPS_FILE="${GOAT_IT_SWAPS_FILE:-/proc/swaps}"
+readonly LOGROTATE_BIN="${GOAT_IT_LOGROTATE_BIN:-/usr/sbin/logrotate}"
+readonly LOGROTATE_CONFIG="${GOAT_IT_LOGROTATE_CONFIG:-/etc/logrotate.conf}"
+readonly BTMP_RULE="${GOAT_IT_BTMP_RULE:-/etc/logrotate.d/btmp}"
+readonly DOCKER_PRUNE_STAMP="${GOAT_IT_DOCKER_PRUNE_STAMP:-${STATE_DIR}/docker-prune.last}"
 
 usage() {
-  echo "Usage: $0 [--simulate-failure]" >&2
-  echo "  --simulate-failure  force a deterministic failure to exercise the alert path" >&2
+  echo "Usage: $0 [--simulate-failure] [--simulate-warning]" >&2
+  echo "  --simulate-failure  force a deterministic failure to exercise the failure-issue path" >&2
+  echo "  --simulate-warning  add a deterministic warning to exercise the warning-issue path" >&2
 }
 
 SIMULATE_FAILURE=0
+SIMULATE_WARNING=0
 for argument in "$@"; do
   case "${argument}" in
     --simulate-failure) SIMULATE_FAILURE=1 ;;
+    --simulate-warning) SIMULATE_WARNING=1 ;;
     -h | --help)
       usage
       exit 0
@@ -36,7 +59,11 @@ for argument in "$@"; do
       ;;
   esac
 done
-readonly SIMULATE_FAILURE
+if (( SIMULATE_FAILURE && SIMULATE_WARNING )); then
+  usage
+  usage_error "--simulate-failure and --simulate-warning cannot be combined"
+fi
+readonly SIMULATE_FAILURE SIMULATE_WARNING
 
 FAILED=0
 WARNED=0
@@ -97,6 +124,7 @@ print_report() {
   else
     printf 'all checks passed, %d warning(s).\n' "${WARNED}"
   fi
+  printf '<!-- goat-it-audit-warnings:%d -->\n' "${WARNED}"
 }
 
 trap print_report EXIT
@@ -202,6 +230,43 @@ check_disk() {
   fi
 }
 
+check_firewall() {
+  if systemctl is-active --quiet ufw 2>/dev/null; then
+    pass "**firewall** — ufw is active"
+  else
+    fail "**firewall** — ufw is not active"
+  fi
+}
+
+check_public_listeners() {
+  local output line netid address port unexpected=""
+  if ! output="$(ss -tulnH 2>/dev/null)"; then
+    fail "**public listeners** — ss exited non-zero"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    netid="${line%% *}"
+    address="$(awk '{ print $5 }' <<< "${line}")"
+    port="${address##*:}"
+    case "${address}" in
+      127.* | \[::1\]* | ::1*) continue ;;
+    esac
+    if [[ "${netid}" == "tcp" && " 22 80 443 " == *" ${port} "* ]]; then
+      continue
+    fi
+    if [[ "${netid}" == "udp" && "${port}" == "68" ]]; then
+      continue
+    fi
+    unexpected+="${netid}:${port} "
+  done <<< "${output}"
+  if [[ -n "${unexpected}" ]]; then
+    fail "**public listeners** — unexpected public sockets: ${unexpected}"
+  else
+    pass "**public listeners** — only 22/80/443, loopback and DHCP"
+  fi
+}
+
 check_restarts() {
   local container count
   for container in "${APP_CONTAINERS[@]}"; do
@@ -217,6 +282,172 @@ check_restarts() {
       pass "**restarts ${container}** — ${count} restart(s)"
     fi
   done
+}
+
+check_swap() {
+  local devices
+  if [[ ! -r "${SWAPS_FILE}" ]]; then
+    fail "**swap** — ${SWAPS_FILE} is not readable"
+    return 0
+  fi
+  devices="$(awk 'NR > 1 && NF { print $1 " (" $3 ")" }' "${SWAPS_FILE}" | tr '\n' ' ' | sed 's/ $//')"
+  if [[ -z "${devices}" ]]; then
+    fail "**swap** — no active swap device"
+  else
+    pass "**swap** — active: ${devices}"
+  fi
+}
+
+check_memory_pressure() {
+  local some full
+  if [[ ! -r "${MEMORY_PRESSURE_FILE}" ]]; then
+    warn "**memory pressure** — ${MEMORY_PRESSURE_FILE} is not readable"
+    return 0
+  fi
+  some="$(awk '/^some / { for (i = 1; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i; exit } }' "${MEMORY_PRESSURE_FILE}")"
+  full="$(awk '/^full / { for (i = 1; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i; exit } }' "${MEMORY_PRESSURE_FILE}")"
+  if [[ -z "${some}" || -z "${full}" ]]; then
+    warn "**memory pressure** — could not parse ${MEMORY_PRESSURE_FILE}"
+    return 0
+  fi
+  if awk -v s="${some}" -v f="${full}" -v sf="${MEMORY_PRESSURE_SOME_FAIL}" -v ff="${MEMORY_PRESSURE_FULL_FAIL}" \
+    'BEGIN { exit !(s >= sf || f >= ff) }'; then
+    fail "**memory pressure** — some avg10=${some}%, full avg10=${full}% (fail at some ${MEMORY_PRESSURE_SOME_FAIL}% or full ${MEMORY_PRESSURE_FULL_FAIL}%)"
+  elif awk -v s="${some}" -v f="${full}" -v sw="${MEMORY_PRESSURE_SOME_WARN}" -v fw="${MEMORY_PRESSURE_FULL_WARN}" \
+    'BEGIN { exit !(s >= sw || f >= fw) }'; then
+    warn "**memory pressure** — some avg10=${some}%, full avg10=${full}% (warn at some ${MEMORY_PRESSURE_SOME_WARN}% or full ${MEMORY_PRESSURE_FULL_WARN}%)"
+  else
+    pass "**memory pressure** — some avg10=${some}%, full avg10=${full}%"
+  fi
+}
+
+check_reboot_required() {
+  local mtime now age_days
+  if [[ ! -e "${REBOOT_REQUIRED_FILE}" ]]; then
+    pass "**reboot required** — no pending reboot"
+    return 0
+  fi
+  if ! mtime="$(stat -c %Y "${REBOOT_REQUIRED_FILE}" 2>/dev/null)"; then
+    fail "**reboot required** — cannot read ${REBOOT_REQUIRED_FILE}"
+    return 0
+  fi
+  now="$(date -u +%s)"
+  age_days=$(( (now - mtime) / 86400 ))
+  if (( age_days < 0 )); then
+    age_days=0
+  fi
+  if (( age_days >= REBOOT_FAIL_DAYS )); then
+    fail "**reboot required** — pending for ${age_days} day(s) (fail at ${REBOOT_FAIL_DAYS})"
+  elif (( age_days >= REBOOT_WARN_DAYS )); then
+    warn "**reboot required** — pending for ${age_days} day(s) (warn at ${REBOOT_WARN_DAYS}, fail at ${REBOOT_FAIL_DAYS})"
+  else
+    pass "**reboot required** — pending for ${age_days} day(s), within the ${REBOOT_WARN_DAYS}-day grace"
+  fi
+}
+
+check_journald() {
+  local usage size bytes
+  if ! usage="$(LC_ALL=C journalctl --disk-usage 2>/dev/null)"; then
+    fail "**journald** — journalctl --disk-usage failed"
+    return 0
+  fi
+  size="$(printf '%s\n' "${usage}" | sed -n 's/.*take up \([0-9.]*[BKMGTP]\).*/\1/p')"
+  if [[ -z "${size}" ]]; then
+    fail "**journald** — could not parse the disk usage"
+    detail "journald" "${usage}"
+    return 0
+  fi
+  if [[ "${size}" =~ ^([0-9]+)B$ ]]; then
+    bytes="${BASH_REMATCH[1]}"
+  elif ! bytes="$(numfmt --from=iec "${size}" 2>/dev/null)"; then
+    fail "**journald** — could not convert ${size} to bytes"
+    return 0
+  fi
+  if (( bytes >= JOURNALD_FAIL_BYTES )); then
+    fail "**journald** — ${size} used (fail at 1G)"
+  elif (( bytes >= JOURNALD_WARN_BYTES )); then
+    warn "**journald** — ${size} used (warn at 600M, fail at 1G)"
+  else
+    pass "**journald** — ${size} used"
+  fi
+}
+
+check_logrotate() {
+  local output
+  if ! systemctl is-active --quiet logrotate.timer 2>/dev/null; then
+    fail "**logrotate** — logrotate.timer is not active"
+    return 0
+  fi
+  if ! output="$("${LOGROTATE_BIN}" -d "${LOGROTATE_CONFIG}" 2>&1)"; then
+    fail "**logrotate** — logrotate -d reported an error"
+    detail "logrotate" "$(printf '%s\n' "${output}" | tail -n 12)"
+    return 0
+  fi
+  pass "**logrotate** — timer active and ${LOGROTATE_CONFIG} parses"
+  if grep -q 'maxsize 100M' "${BTMP_RULE}" 2>/dev/null; then
+    pass "**logrotate btmp** — Goat It override present"
+  else
+    warn "**logrotate btmp** — Goat It override is missing; the package btmp rule is active"
+  fi
+}
+
+check_docker_disk() {
+  local images_output volumes_output images volumes
+  if ! images_output="$(docker image ls --filter dangling=true -q 2>/dev/null)"; then
+    fail "**docker disk** — docker image ls failed"
+    return 0
+  fi
+  if ! volumes_output="$(docker volume ls --filter dangling=true -q 2>/dev/null)"; then
+    fail "**docker disk** — docker volume ls failed"
+    return 0
+  fi
+  images="$(printf '%s\n' "${images_output}" | awk 'NF { count++ } END { print count + 0 }')"
+  volumes="$(printf '%s\n' "${volumes_output}" | awk 'NF { count++ } END { print count + 0 }')"
+  detail "docker system df" "$(docker system df 2>&1 | head -n 10)"
+  if (( images >= DOCKER_IMAGE_FAIL || volumes >= DOCKER_VOLUME_FAIL )); then
+    fail "**docker disk** — ${images} dangling image(s), ${volumes} dangling volume(s) (fail at ${DOCKER_IMAGE_FAIL}/${DOCKER_VOLUME_FAIL})"
+  elif (( images >= DOCKER_IMAGE_WARN || volumes >= DOCKER_VOLUME_WARN )); then
+    warn "**docker disk** — ${images} dangling image(s), ${volumes} dangling volume(s) (warn at ${DOCKER_IMAGE_WARN}/${DOCKER_VOLUME_WARN})"
+  else
+    pass "**docker disk** — ${images} dangling image(s), ${volumes} dangling volume(s)"
+  fi
+}
+
+check_docker_prune_stamp() {
+  local mtime now age_hours
+  if [[ ! -f "${DOCKER_PRUNE_STAMP}" ]]; then
+    warn "**docker prune** — no completed run recorded at ${DOCKER_PRUNE_STAMP}"
+    return 0
+  fi
+  if ! mtime="$(stat -c %Y "${DOCKER_PRUNE_STAMP}" 2>/dev/null)"; then
+    warn "**docker prune** — cannot read ${DOCKER_PRUNE_STAMP}"
+    return 0
+  fi
+  now="$(date -u +%s)"
+  age_hours=$(( (now - mtime) / 3600 ))
+  if (( age_hours < 0 )); then
+    age_hours=0
+  fi
+  if (( age_hours > DOCKER_PRUNE_MAX_AGE_HOURS )); then
+    warn "**docker prune** — last completed run was ${age_hours}h ago (maximum ${DOCKER_PRUNE_MAX_AGE_HOURS}h)"
+  else
+    pass "**docker prune** — last completed run was ${age_hours}h ago"
+  fi
+}
+
+check_docker_updates() {
+  local output packages
+  if ! output="$(apt list --upgradable 2>/dev/null)"; then
+    warn "**docker updates** — could not read the upgradable package list"
+    return 0
+  fi
+  packages="$(printf '%s\n' "${output}" | grep -E '^(docker-ce|docker-ce-cli|containerd\.io|docker-compose-plugin|docker-buildx-plugin)/' || true)"
+  if [[ -n "${packages}" ]]; then
+    warn "**docker updates** — Docker/containerd packages have updates available"
+    detail "apt list --upgradable" "${packages}"
+  else
+    pass "**docker updates** — Docker/containerd packages are current"
+  fi
 }
 
 for environment in "${AUDIT_ENVIRONMENTS[@]}"; do
@@ -240,11 +471,25 @@ for environment in "${AUDIT_ENVIRONMENTS[@]}"; do
 done
 
 check_disk
+check_firewall
+check_public_listeners
+check_swap
+check_memory_pressure
+check_reboot_required
+check_journald
+check_logrotate
+check_docker_disk
+check_docker_prune_stamp
+check_docker_updates
 
 for environment in "${AUDIT_ENVIRONMENTS[@]}"; do
   load_environment "${environment}"
   check_restarts
 done
+
+if (( SIMULATE_WARNING )); then
+  warn "**simulated warning** — --simulate-warning was requested; no threshold changed"
+fi
 
 if (( SIMULATE_FAILURE )); then
   fail "**simulated failure** — --simulate-failure was requested; no threshold changed"

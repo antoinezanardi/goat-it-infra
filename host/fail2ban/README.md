@@ -26,6 +26,10 @@ filter's `journalmatch` (`_SYSTEMD_UNIT=sshd.service + _COMM=sshd`) joins its tw
 which is an OR, so it already matches sshd records through `_COMM=sshd`; the local file names the
 unit explicitly.
 
+The journal is capped at 500M with a one-month retention, far beyond this jail's 10-minute
+`findtime`. Bans live in fail2ban's database; `journalctl -u ssh.service` remains the source for
+recent authentication evidence.
+
 ```bash
 sudo install -m 0644 host/fail2ban/sshd-hardening.local /etc/fail2ban/jail.d/
 sudo fail2ban-client -t
