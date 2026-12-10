@@ -204,15 +204,14 @@ scripts or touch the VPS.
    every path (including untracked new files) and `git diff HEAD` for staged/unstaged changes.
 6. **Check every created, edited and moved file** — scripts, Compose, Nginx, workflows, tests, env
    examples, docs and `.opencode/` — not just the primary script of a change.
-7. **Return the structured report**, then write the end-of-session diary entry only if the review
-   produced a durable decision.
+7. **Return the structured report**, then write the end-of-session diary entry defined in `AGENTS.md`
+   § MemPalace.
 
 ## Memory (MemPalace)
 
 Follow the session protocol in `AGENTS.md` § MemPalace (canonical wing
-`wing_project_goat-it-infra`): query at start for prior decisions in this area, and write a diary
-entry at the end only when the review produced a durable learning. The protocol never blocks the
-review.
+`wing_project_goat-it-infra`): query at start for prior decisions in this area, and write the
+end-of-session diary entry at the end. The protocol never blocks the review.
 
 ## Nested subagents (read-only helpers)
 
