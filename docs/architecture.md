@@ -1,7 +1,7 @@
 # Architecture
 
-How a request reaches Goat It, and how a change reaches the VPS. Everything runs on the
-`werewolves-assistant` VPS, which is shared with another project.
+How a request reaches Goat It, and how a change reaches the VPS. Everything runs on a shared VPS
+that also hosts another project.
 
 ## Runtime
 
@@ -24,6 +24,9 @@ flowchart LR
   publishes nothing. `scripts/check-consistency.sh` enforces this in CI.
 - `web-admin` and `web-game` run server-side (Nuxt/Nitro) and call the API over the internal
   network; their API keys never reach a browser.
+- `admin.staging.goat-it.fr` is intentionally unauthenticated for contributor testing; it is
+  preproduction only and must never hold production data. See
+  [accepted risks](security-model.md#accepted-risks).
 
 ## Change flow
 
@@ -42,10 +45,9 @@ flowchart LR
 
 - Application images are built and released in the application repositories. This repository
   only decides how they run.
-- An application release triggers `deploy-service.yml` in this repository through an app-repository
-  dispatch credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin
-  and web-game still use `INFRA_DEPLOY_TOKEN` until Phase 3. Only this repository holds the VPS SSH
-  keys. The broker syncs the checkout and runs `deploy-service.sh` for one service.
+- An application release triggers `deploy-service.yml` in this repository through a short-lived
+  `goat-it-shepherd` installation token minted by the application workflow. Only this repository
+  holds the VPS SSH keys. The broker syncs the checkout and runs `deploy-service.sh` for one service.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. A failed backup or migration stops before the
   old API container is replaced.
@@ -64,6 +66,8 @@ flowchart LR
   the VPS `deploy-history.log` remains the source of truth.
 - The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
   always manual.
+- The `production` GitHub environment has a 10-minute wait timer: the job waits before it starts,
+  then deploys. The nightly operations audit shares the environment and starts around 04:47 UTC.
 
 ## What lives where
 

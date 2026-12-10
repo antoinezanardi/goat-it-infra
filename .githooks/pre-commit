@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Local guard (install with `make hooks`). On a Free/Pro private repo GitHub offers no push
-# protection, so this is the only barrier before a secret leaves the machine. It fails closed.
+# Local guard (install with `make hooks`). GitHub secret scanning and push protection cover the
+# public repository, but this hook catches a secret before it leaves the machine and works offline.
+# It fails closed.
 cd "$(git rev-parse --show-toplevel)"
 
 scripts/check-tracked-env-files.sh

@@ -1,6 +1,6 @@
 # Goat It Infrastructure Runbook
 
-Operational procedures for the Goat It stack on the `werewolves-assistant` VPS. See
+Operational procedures for the Goat It stack on the shared VPS. See
 [architecture.md](architecture.md) for the big picture and [security-model.md](security-model.md)
 for what each control protects.
 
@@ -18,7 +18,7 @@ for what each control protects.
 | Production Compose project | `goat-it-production` |
 | Preproduction Compose project | `goat-it-preproduction` |
 
-The host Nginx is shared with `werewolves-assistant`. Never replace or delete files outside the
+The host Nginx is shared with another project. Never replace or delete files outside the
 six Goat It vhosts listed in `nginx/sites-available/`.
 
 ## 1. Deploy a configuration change
@@ -29,6 +29,9 @@ six Goat It vhosts listed in `nginx/sites-available/`.
 - `deploy-production.yml` is manual: dispatch it **from `main`** and type the full 40-character SHA
   of the commit to deploy. The run refuses if it differs from the dispatched commit, and the VPS
   refuses unless it is the tip of `origin/main`.
+- The `production` environment has a **10-minute wait timer**: the job waits before it starts, and
+  you can cancel during the window. It applies to config deploys, service deploys and the nightly
+  audit; the audit starts around 04:47 UTC.
 - Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled. Set
   it to `false` to pause CI deployments.
 
@@ -84,10 +87,8 @@ ssh <vps-alias> '
 ## 2. Deploy one application image
 
 From an application release, the app workflow triggers `deploy-service.yml` in this repository
-through an app-repository dispatch credential: the API uses a short-lived `goat-it-shepherd`
-installation token; web-admin and web-game still use `INFRA_DEPLOY_TOKEN` until Phase 3. Only this
-repository holds the VPS SSH keys. The broker waits for the service deploy and then the app
-workflow runs its public health check.
+through a short-lived `goat-it-shepherd` installation token. Only this repository holds the VPS SSH
+keys. The broker waits for the service deploy and then the app workflow runs its public health check.
 
 Manual break-glass command:
 
@@ -503,8 +504,9 @@ docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'd
 ```
 
 The script refuses to target the live `goat-it` database. This is deliberate. Do not restore
-production data into preproduction: `admin.staging.goat-it.fr` is intentionally public for
-contributor testing and is not an access boundary.
+production data into preproduction: `admin.staging.goat-it.fr` is intentionally open for
+contributor testing and is not an access boundary; see
+[accepted risks](security-model.md#accepted-risks).
 
 ### Live restore (destructive)
 
@@ -530,14 +532,9 @@ version and a single-version downgrade is still possible. Raising FCV enables th
 after that, a rollback is a restore, not a downgrade. `setFeatureCompatibilityVersion` is online;
 only the image swap needs downtime.
 
-MongoDB 9.0 only upgrades from 8.3 or 8.0, so the 8.2 deployment went through 8.3.17:
+MongoDB 9.0 only upgrades from 8.3 or 8.0; check the target version's upgrade path before starting.
 
-| Step | Image | FCV before | FCV after |
-| --- | --- | --- | --- |
-| 1 | `mongo:8.3.17@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa` | 8.2 | 8.3 |
-| 2 | `mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b` | 8.3 | 9.0 |
-
-Both environments are on 9.0.8 / FCV 9.0 (upgraded 2026-12-08; production outage 34s).
+Both environments are on 9.0.8 / FCV 9.0.
 
 Procedure per environment:
 
@@ -567,8 +564,9 @@ database, then follow the live restore procedure.
 
 ## 8. Nightly operations audit
 
-`.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS every day at
-04:37 UTC, and on demand. It is read-only: it never changes the stack, and it uses the
+`.github/workflows/operations-audit.yml` triggers `scripts/operations-audit.sh` on the VPS every day
+at 04:37 UTC, and on demand. The production environment wait timer starts the job around 04:47 UTC.
+It is read-only: it never changes the stack, and it uses the
 `goat-it-shepherd` App token only to open and close one `ops audit` issue.
 
 | Check | Passes when | Fails when |
@@ -610,7 +608,7 @@ For a new VPS:
    directory `700`) and `/etc/nginx/.htpasswd_admin`.
 6. Create `/home/debian/goat-it-state/` (`700`) and set the image tags that were running (the
    history log or password-manager notes) with `deploy-service.sh`; pin them, do not rely on `latest`.
-7. Create the MongoDB volumes (their names are legacy and must not be renamed: renaming creates
+7. Create the MongoDB volumes (their names are fixed and must not be renamed: renaming creates
    an empty database) and start the stack: `./scripts/deploy-stack.sh --pull production`.
 8. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
 9. Restore the latest off-site MongoDB backup.
@@ -658,8 +656,7 @@ cd /home/debian/goat-it-infra
 ./scripts/deploy-stack.sh production
 ```
 
-If the checkout itself is unavailable, restore from the encrypted pre-cutover archive (off-server) or
-re-clone the repository; the legacy `/home/debian/goat-it` directory was removed.
+If the checkout itself is unavailable, re-clone the repository.
 
 If a GitHub ruleset blocks an urgent fix on `main`, follow the temporary-bypass procedure used in
 `goat-it-api/docs/ci-cd.md`: add the bypass, merge, and remove it within 24 hours.

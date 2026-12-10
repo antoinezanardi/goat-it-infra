@@ -7,50 +7,95 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 
 | Threat | Controls (where enforced) |
 |---|---|
-| A secret is committed | `.gitignore` deny-list; `check-tracked-env-files.sh` and `check-env-examples.sh` (CI and pre-commit); gitleaks with an extra `NAME=value` rule on every PR, push and weekly (CI) and on staged changes (pre-commit); env examples contain placeholders only (CI) |
+| A secret is committed | `.gitignore` deny-list; `check-tracked-env-files.sh` and `check-env-examples.sh` (CI and pre-commit); gitleaks on every PR, push and weekly (CI) and on staged changes (pre-commit); GitHub secret scanning on the public repository (history, issues and PRs); env examples contain placeholders only (CI) |
 | A secret is used while still a placeholder | The deploy scripts refuse `CHANGE_ME`-style values and report only variable names (VPS) |
 | A secrets file is readable by others | Deploy scripts require mode 600/400, owner = caller, non-writable directory; they stop otherwise (VPS) |
-| A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values |
+| A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values; public Actions logs and artifacts contain no secret values by design |
 | Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline (VPS) |
 | A service is exposed by mistake | CI fails unless every published port is bound to `127.0.0.1`, MongoDB publishes nothing, and no service is privileged, uses host namespaces, or mounts `/` or the Docker socket |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts in CI; `apply-nginx.sh` tests before reload and restores the previous files on failure (covered by a regression test) |
 | An unreviewed or stale commit is deployed | Deploys name an explicit commit that must be on `origin/main`; production additionally requires the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS) |
+| A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production is a manual dispatch with a typed SHA and a 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
 | Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited |
-| A supply-chain change | Actions pinned by SHA (repository setting `sha_pinning_required` is on), nginx image pinned by digest, Renovate keeps pins current, zizmor audits workflows |
-| A compromised workflow token | Workflows run with `contents: read`; credentials are not persisted by checkout |
+| A fork pull request runs unreviewed code | Outside-collaborator workflow approval; read-only `GITHUB_TOKEN`; the validation workflow holds no secrets; deploy workflows only run from `main` or a manual dispatch |
+| A compromised workflow token | Workflows run with `contents: read`; credentials are not persisted by checkout; the App token is short-lived and scoped per job |
+| A supply-chain change | Actions pinned by SHA (repository setting `sha_pinning_required` is on), nginx image pinned by digest, Renovate keeps pins current, zizmor audits workflows, CodeQL analyses the workflows and the Python helper |
+| Public Actions logs or artifacts leak data | Logs never echo secret values (registered secrets are masked), the deploy summary holds tags/digests/health only, and the SSH address is a registered secret that the composite action never prints |
 
-## GitHub plan limits (private repository, GitHub Pro)
+## GitHub controls (public repository)
 
-- Available: protected branches / rulesets, environments with scoped secrets and a
-  deployment-branch policy.
-- **Not available for private repositories below GitHub Enterprise: required reviewers and wait
-  timers on environments.** The production gate therefore is: PR merged to `main`, manual
-  dispatch from `main` with a typed SHA, and the VPS accepting only the tip of `main`.
-- **Not available: secret scanning and push protection** for private repositories. gitleaks
-  (CI plus the local pre-commit hook) is the control; install the hooks with `make hooks`.
-- The GitHub Pro subscription is time-limited (see Settings, Billing and plans). When a plan
-  lapses, protections on private repositories can stop being enforced silently. Controls
-  that live on the VPS (commit must be on `main`, tip-of-main for production, forced locks,
-  checks on secrets files) keep working regardless.
+- **Secret scanning** runs automatically on public repositories and scans the full history, issues
+  and pull requests. **Push protection** is enabled at the account level for your own pushes to
+  public repositories; verify the repository-level setting after the public flip.
+- **CodeQL** default setup covers the GitHub Actions workflows and the Python helper. It is free for
+  public repositories.
+- **Private vulnerability reporting** is enabled and is the channel in [SECURITY.md](../SECURITY.md).
+- **Environments**: `production` has scoped secrets, a `main` branch policy and a **10-minute wait
+  timer**. Required reviewers are available on public repositories but are not configured: with a
+  solo maintainer they would block the nightly audit, which shares the environment. The wait timer is
+  the solo-friendly gate and also gives a cancellable window for a wrong SHA or tag.
+- **Fork pull requests** require approval for all outside collaborators before workflows run.
+  Workflows use read-only tokens, and the validation workflow holds no secrets. Deploys only run from
+  `main` or a manual dispatch by someone with write access.
+- **Actions logs and artifacts are public.** They contain no secret values: the only uploaded
+  artifact is the non-secret `deploy-summary` (environment, service, tags, digest, health,
+  migrations, rollback and audit lines).
+- **Renovate** owns dependency and pin updates and OSV vulnerability alerts. Dependabot alerts are a
+  passive second signal; Dependabot security updates are disabled to avoid duplicate pull requests.
+- **Ruleset**: `main` requires the validation checks, blocks force pushes and deletion, and has no
+  bypass actor.
+- Plan note: required reviewers and wait timers are available on public repositories for GitHub
+  Free, Pro and Team. This repository no longer depends on the GitHub Pro private-repository
+  protections, so a Pro lapse does not silently remove its protections.
 
-## Not covered yet (tracked in the phase issues)
+## Accepted risks
 
-- The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent).
-  A forced-command key restricted to the deploy entrypoints would limit a stolen key (#4, #6).
-- MongoDB has no authentication and the API has no variable to authenticate; the databases
-  share one Compose network with the internet-facing applications (#6).
-- `admin.staging.goat-it.fr` is public; no security headers, HSTS or request limiting on the vhosts;
-- `admin.staging.goat-it.fr` is intentionally public for contributor testing; production data
-  must never be restored there. No security headers, HSTS or request limiting on the vhosts; the
-  fail2ban filter is captured under `host/`, but jail tuning remains (#6).
+### The preproduction admin is intentionally unauthenticated
+
+`admin.staging.goat-it.fr` has no Basic Auth, unlike `admin.goat-it.fr`. This is deliberate: the
+preproduction admin is a public sandbox so contributors and curious visitors can explore the admin UI.
+The safeguards are:
+
+- it is **preproduction only** and must never hold production data;
+- the production admin is protected by Basic Auth (`/etc/nginx/.htpasswd_admin`);
+- the web-admin BFF holds the preproduction admin API key, not the production one;
+- `restore-mongodb.sh` refuses the live `goat-it` database, and the runbook forbids restoring
+  production data into preproduction.
+
+The public documentation states this explicitly. A report that only confirms the staging admin is
+open is out of scope; a report that demonstrates production data in preproduction is in scope.
+
+### The public repository reveals the operational map
+
+The repository documents host paths, loopback ports, the deploy user, the backup architecture, the
+fail2ban tuning and the known gaps. That is accepted: the boundary is Nginx, the VPS SSH key and the
+reviewed `main` branch, not repository obscurity. No real IP address, SSH key, secret value or
+database dump is in the repository or its history.
+
+### The host is shared with another project
+
+The host Nginx and Docker daemon are shared with another project. Current docs generalize the
+project name; the warnings to never replace other vhosts, prune Docker or restart the daemon without
+accounting for the other project remain.
+
+## Not covered yet
+
+- The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent). A
+  forced-command key restricted to the deploy entrypoints would limit a stolen key.
+- MongoDB has no authentication and the API has no variable to authenticate; the databases share one
+  Compose network with the internet-facing applications.
+- The vhosts have no security headers, HSTS or request limiting; the fail2ban filter is captured
+  under `host/`, but jail tuning remains.
 - Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
   `9.0.8` on both environments. Logs are bounded and `no-new-privileges` is on. No resource limits,
-  read-only root filesystems or network segmentation yet (#5, #6).
+  read-only root filesystems or network segmentation yet.
+- The deploy user is root-equivalent through Docker. The review of `scripts/`, `.github/`, `compose/`
+  and `nginx/` is therefore a security control, not a style preference.
 
 ## Verifying the VPS
 
-After the cutover (read-only checks):
+Read-only checks:
 
 ```bash
 ss -tlnp                                   # only 22, 80, 443 (and Docker's 127.0.0.1 ports) listen
@@ -58,4 +103,9 @@ docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
 stat -c '%a %U %n' /home/debian/goat-it-secrets/*.env /home/debian/goat-it-secrets/rclone.conf /home/debian/goat-it-secrets   # 600 debian, 700
 stat -c '%a %n' /home/debian/backups/goat-it /home/debian/backups/goat-it/*         # 700
 tail -n 20 /home/debian/goat-it-state/deploy-history.log
+curl -sS -o /dev/null -w '%{http_code}\n' https://admin.goat-it.fr/          # 401 without credentials
+curl -sS -o /dev/null -w '%{http_code}\n' https://admin.staging.goat-it.fr/  # 200/302; accepted risk
 ```
+
+The production wait timer and the fork-PR approval setting live in GitHub, not on the VPS; verify
+them in the repository settings after the public flip.

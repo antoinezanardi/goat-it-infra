@@ -2,22 +2,21 @@
 
 ## What this repository is
 
-- Infrastructure-as-code for the Goat It stack on the shared `werewolves-assistant` VPS: two Docker
-  Compose stacks (`production`, `preproduction`), six host-Nginx vhosts, deployment/backup Bash
-  scripts and CI.
+- Infrastructure-as-code for the Goat It stack on a shared VPS: two Docker Compose stacks
+  (`production`, `preproduction`), six host-Nginx vhosts, deployment/backup Bash scripts and CI.
+- This repository is public: never commit secrets, real environment values, host addresses or
+  production data. The preproduction admin is intentionally open; see
+  `docs/security-model.md#accepted-risks`.
 - App source, Dockerfiles and image releases stay in `goat-it-api`, `goat-it-web-admin` and
   `goat-it-web-game`; this repo only decides how those images run.
-- Phase 2 cutover is complete: both stacks run from `/home/debian/goat-it-infra`; the legacy
-  `/home/debian/goat-it/` directory was removed after the encrypted pre-cutover archive was
-  verified. Editing files here still changes nothing on the host until a deploy. Read `README.md`,
-  `docs/architecture.md`, `docs/security-model.md` and `docs/runbook.md` before infrastructure
-  changes.
+- Both stacks run from `/home/debian/goat-it-infra`. Editing files here still changes nothing on the
+  host until a deploy. Read `README.md`, `docs/architecture.md`, `docs/security-model.md` and
+  `docs/runbook.md` before infrastructure changes.
 - The VPS is reachable over SSH as the `debian` user; use your local alias
   (`ssh <vps-alias>`). Treat it as production: read-only checks
-  unless the user explicitly asks for a deploy. The host also runs `werewolves-assistant`; never
-  prune Docker, restart the daemon, or make other host-wide changes without accounting for both
-  projects. The encrypted pre-cutover archive is off-server and holds the retired Compose files;
-  keep it out of the repo, docs and tests.
+  unless the user explicitly asks for a deploy. The host is shared with another project; never
+  prune Docker, restart the daemon, or make other host-wide changes without accounting for the
+  other project.
 
 ## Commands
 
@@ -61,7 +60,7 @@ make secrets # gitleaks working tree + history
 - The API has two probes: Compose healthchecks hit `GET /` (liveness), while
   `scripts/health-check.sh` hits `GET /health` (readiness, includes MongoDB). Keep them distinct.
 - Only the six Goat It files in `nginx/sites-available/` are managed. Host Nginx is shared with
-  `werewolves-assistant`; never replace or delete other vhosts. Vhost files intentionally have no
+  another project; never replace or delete other vhosts. Vhost files intentionally have no
   `.conf` suffix (CI copies them with one), and `apply-nginx.sh` has a hardcoded `FILES` list:
   adding or renaming a vhost means updating that list and `scripts/lib/common.sh` too.
 - `env/*.env.example` must contain exactly the union of variables referenced by
@@ -99,9 +98,10 @@ make secrets # gitleaks working tree + history
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`, and production requires
   `--require-tip`. Don't bypass these guards.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly
-  (04:37 UTC) and on demand. It is read-only, uses the `goat-it-shepherd` token only for
-  `issues: write`, and keeps exactly one open `ops audit` issue. Thresholds live at the top of the
-  script and in `docs/runbook.md`; change both together, and keep `--simulate-failure` working.
+  (04:37 UTC; the production wait timer starts the job around 04:47 UTC) and on demand. It is
+  read-only, uses the `goat-it-shepherd` token only for `issues: write`, and keeps exactly one open
+  `ops audit` issue. Thresholds live at the top of the script and in `docs/runbook.md`; change both
+  together, and keep `--simulate-failure` working.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`. Preserve those checks.
@@ -118,10 +118,12 @@ make secrets # gitleaks working tree + history
   updates pins. `zizmor` audits workflows at medium severity.
 - Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
   `true` (it is currently enabled; set it to `false` to pause). Production is a manual dispatch
-  requiring the full 40-character tip SHA; never add an automatic production deploy.
+  requiring the full 40-character tip SHA; never add an automatic production deploy. The production
+  environment also has a 10-minute wait timer that applies to config deploys, service deploys and
+  the nightly audit.
 - App releases trigger `deploy-service.yml`; app repositories dispatch it with a short-lived
-  `goat-it-shepherd` installation token (web-admin and web-game still use `INFRA_DEPLOY_TOKEN` until
-  Phase 3) and never receive VPS SSH keys. Only this repository holds the VPS key.
+  `goat-it-shepherd` installation token and never receive VPS SSH keys. Only this repository holds
+  the VPS key.
 - A push to `main` triggers preproduction deployment when it touches
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
@@ -136,7 +138,8 @@ make secrets # gitleaks working tree + history
   formatting; `Makefile` uses tabs.
 - Commit messages follow Conventional Commits (`feat(scripts): ...`, `fix(scripts): ...`,
   `ci: ...`, `docs: ...`), consistent with the existing log.
-- A PR must not touch the VPS itself; VPS-touching steps stay in the phase checklists. Update
+- A PR must not touch the VPS itself; VPS-touching steps stay in the runbook. Update
   `README.md`, `docs/runbook.md` and `scripts/README.md` when behavior changes.
 - `host/` files are references only; no script or workflow applies them. Don't install them
-  speculatively (the fail2ban filter has not been captured yet).
+  speculatively. The fail2ban filter is captured under `host/fail2ban/`; jail tuning remains a
+  hardening item.
