@@ -79,6 +79,15 @@ The host Nginx and Docker daemon are shared with another project. Current docs g
 project name; the warnings to never replace other vhosts, prune Docker or restart the daemon without
 accounting for the other project remain.
 
+### SSH access
+
+SSH accepts public keys only: password and keyboard-interactive authentication and root login are
+disabled by a drop-in that sorts before the cloud-init one (`host/ssh/`), and an `sshd` fail2ban jail
+bans repeated failures. The authorized keys are the maintainer key, a recovery key kept in the
+maintainer's password manager, and one deploy key per environment. If SSH is lost, the provider's web
+console accepts the `debian` password, and the provider's rescue mode is the last resort. cloud-init
+writes its drop-in once per instance, so re-check `sshd -T` after any VPS reinstall.
+
 ## Not covered yet
 
 - The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent). A
@@ -100,6 +109,8 @@ Read-only checks:
 ```bash
 ss -tlnp                                   # only 22, 80, 443 (and Docker's 127.0.0.1 ports) listen
 docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
+sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin)'   # both "no"
+sudo fail2ban-client status                # nginx-admin-goat and sshd jails
 stat -c '%a %U %n' /home/debian/goat-it-secrets/*.env /home/debian/goat-it-secrets/rclone.conf /home/debian/goat-it-secrets   # 600 debian, 700
 stat -c '%a %n' /home/debian/backups/goat-it /home/debian/backups/goat-it/*         # 700
 tail -n 20 /home/debian/goat-it-state/deploy-history.log
