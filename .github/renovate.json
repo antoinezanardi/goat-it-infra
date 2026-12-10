@@ -3,10 +3,19 @@
   "extends": [
     "config:best-practices"
   ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
+  ],
+  "rangeStrategy": "bump",
   "pinDigests": true,
-  "minimumReleaseAge": "3 days",
-  "osvVulnerabilityAlerts": true,
-  "semanticCommits": "enabled",
   "packageRules": [
     {
       "description": "Keep MongoDB on 9.x until the next major upgrade is planned.",
@@ -15,9 +24,15 @@
       "allowedVersions": ">=9.0.8 <10"
     }
   ],
+  "minimumReleaseAge": "3 days",
+  "osvVulnerabilityAlerts": true,
   "assignees": [
     "antoinezanardi"
   ],
+  "baseBranchPatterns": [
+    "main"
+  ],
+  "semanticCommits": "enabled",
   "reviewers": [
     "antoinezanardi"
   ],
