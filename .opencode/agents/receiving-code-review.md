@@ -77,6 +77,9 @@ permissions:
     resource: "gh pr view *"
     effect: allow
   - action: shell
+    resource: "gh pr list *"
+    effect: allow
+  - action: shell
     resource: "gh pr diff *"
     effect: allow
   - action: shell
@@ -250,6 +253,15 @@ using the `receiving-code-review` procedure."
   - Run `git log --oneline -20` to see recent commits.
   - Run `git diff --stat HEAD~1..HEAD` (or the relevant range) to see which files changed.
   - Read the changed files here.
+  - **Resolve the PR first.**
+    - If the caller gives a PR number or URL, use it.
+    - Otherwise, find the PR created from the current branch:
+      `gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state all --json number,url,state,headRefName,baseRefName`.
+      Prefer the OPEN PR; if several are returned, list them and ask the user which one to use.
+    - If no PR exists for the branch and the user pasted feedback, use the pasted text as the source,
+      read the cited files, and skip the PR-specific `gh` commands. Record `source: pasted feedback`
+      in the triage.
+    - If there is neither a PR nor pasted feedback, stop and ask for the PR number or the feedback.
   - **Collect ALL feedback before triaging any of it** — never triage from a partial paste:
     - PR inline review threads, resolved AND unresolved:
       `gh api repos/<owner>/<repo>/pulls/<n>/comments --paginate`
@@ -261,8 +273,6 @@ using the `receiving-code-review` procedure."
     - Check annotations (CodeQL, actionlint, gitleaks, ...):
       `gh api repos/<owner>/<repo>/check-runs/<id>/annotations --paginate`
     - The patch under review: `gh pr diff <n>`.
-  - If the feedback was pasted without a PR, use the pasted text as the source, read the cited
-    files, and skip the PR-specific `gh` commands. Record `source: pasted feedback` in the triage.
   - Add every collected item to one global triage; a green-looking review does not cancel pending
     CI or annotation findings.
 
