@@ -122,6 +122,8 @@ tests/                    Script tests, run in a disposable container (tests/run
 host/                     Host-level references (fail2ban, cron, optional sudoers)
 docs/                     Architecture, security model, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
+.opencode/                Agent definitions (docs-fetcher, gatekeeper, final-reviewer, receiving-code-review) and the context7 skill
+opencode.json             Shared model, permission guardrails and compaction for OpenCode
 .githooks/                Local pre-commit / pre-push guards (make hooks)
 .editorconfig             EditorConfig rules (2-space, LF, final newline; vhosts keep 4 spaces)
 .gitleaks.toml            Secret-scanning rules for local and CI scans
@@ -141,6 +143,11 @@ scripts, so you do not need local installs. See `make help` for single targets.
 The Bash tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
 container; never run `tests/test_*.sh` directly on the host. The [scripts guide](scripts/README.md)
 documents every script and the guarantees they share.
+
+The `.opencode/` agents wrap this workflow: `gatekeeper` runs the gate with auto-fix,
+`final-reviewer` reviews a branch read-only, `receiving-code-review` triages PR feedback and applies
+approved fixes, and `docs-fetcher` fetches current documentation instead of relying on training
+data.
 
 ## <a name="secrets">🔐 Secrets</a>
 

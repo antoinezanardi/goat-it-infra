@@ -1,0 +1,63 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "git add *", "effect": "allow" },
+        { "action": "shell", "resource": "git commit *", "effect": "allow" },
+        { "action": "shell", "resource": "git push *", "effect": "allow" }
+      ]
+    },
+    "title": {
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+    "explore": {
+      "model": "opencode-go/deepseek-v4.1-flash"
+    }
+  },
+  "experimental": {
+    "subagent_depth": 2,
+    "todo": true
+  },
+  "providers": {
+    "opencode-go": {
+      "compatibility": {
+        "supportsPromptCacheKey": true
+      }
+    }
+  },
+  "permissions": [
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "shell", "resource": "*production.env*", "effect": "deny" },
+    { "action": "shell", "resource": "*preproduction.env*", "effect": "deny" },
+    { "action": "shell", "resource": "*backup.env*", "effect": "deny" },
+    { "action": "shell", "resource": "*.env *", "effect": "deny" },
+    { "action": "shell", "resource": "*.env", "effect": "deny" },
+    { "action": "shell", "resource": "*.env.*", "effect": "deny" },
+    { "action": "shell", "resource": "gh pr merge*", "effect": "deny" },
+    { "action": "shell", "resource": "gh release *", "effect": "deny" },
+    { "action": "shell", "resource": "gh repo delete*", "effect": "deny" },
+    { "action": "shell", "resource": "gh repo archive*", "effect": "deny" },
+    { "action": "shell", "resource": "gh secret set*", "effect": "deny" },
+    { "action": "shell", "resource": "gh secret delete*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api graphql*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *-X*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *--method*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *repos/* -f*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *repos/* -F*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *repos/* --field*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *repos/* --raw-field*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *repos/* --input*", "effect": "deny" },
+    { "action": "shell", "resource": "git add *", "effect": "deny" },
+    { "action": "shell", "resource": "git commit *", "effect": "deny" },
+    { "action": "shell", "resource": "git push *", "effect": "deny" }
+  ],
+  "compaction": {
+    "auto": true,
+    "buffer": 16000
+  }
+}
