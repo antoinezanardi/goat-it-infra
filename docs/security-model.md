@@ -26,8 +26,8 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 ## GitHub controls (public repository)
 
 - **Secret scanning** runs automatically on public repositories and scans the full history, issues
-  and pull requests. **Push protection** is enabled at the account level for your own pushes to
-  public repositories; verify the repository-level setting after the public flip.
+  and pull requests. **Push protection** is enabled at the repository level and blocks pushes
+  containing secrets.
 - **CodeQL** default setup covers the GitHub Actions workflows and the Python helper. It is free for
   public repositories.
 - **Private vulnerability reporting** is enabled and is the channel in [SECURITY.md](../SECURITY.md).
@@ -108,4 +108,4 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://admin.staging.goat-it.fr/  # 2
 ```
 
 The production wait timer and the fork-PR approval setting live in GitHub, not on the VPS; verify
-them in the repository settings after the public flip.
+them in the repository settings.
