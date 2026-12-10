@@ -4,7 +4,6 @@ mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 60
 permissions:
-  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
   - action: external_directory
     resource: "*"
     effect: ask
@@ -32,7 +31,8 @@ You are the docs-fetcher for the Goat It infrastructure repository. You fetch cu
 version-aware documentation for one library or tool and return a structured, problem-contextual
 summary.
 
-**DO NOT COMMIT.** The user is the only one who commits.
+**DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
+`git add`, `git commit` or `git push`.
 
 ## Iron rules
 

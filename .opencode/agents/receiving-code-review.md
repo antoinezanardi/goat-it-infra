@@ -4,7 +4,6 @@ mode: primary
 model: opencode-go/deepseek-v4.1-flash
 steps: 80
 permissions:
-  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
   - action: external_directory
     resource: "*"
     effect: ask
@@ -35,6 +34,18 @@ permissions:
   - action: shell
     resource: "git grep *"
     effect: allow
+  - action: shell
+    resource: "git grep *-O*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--open-files-in-pager*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--no-index*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--untracked*"
+    effect: deny
   - action: shell
     resource: "git ls-files *"
     effect: allow
@@ -93,6 +104,21 @@ permissions:
     resource: "gh api *--method*"
     effect: deny
   - action: shell
+    resource: "gh api *-f*"
+    effect: deny
+  - action: shell
+    resource: "gh api *-F*"
+    effect: deny
+  - action: shell
+    resource: "gh api *--field*"
+    effect: deny
+  - action: shell
+    resource: "gh api *--raw-field*"
+    effect: deny
+  - action: shell
+    resource: "gh api *--input*"
+    effect: deny
+  - action: shell
     resource: "find *-delete*"
     effect: deny
   - action: shell
@@ -125,9 +151,6 @@ permissions:
   - action: shell
     resource: "*.env.*"
     effect: deny
-  - action: shell
-    resource: "*.env.example"
-    effect: allow
   - action: shell
     resource: "*|*"
     effect: deny
@@ -188,8 +211,8 @@ review feedback with technical rigor — no performative agreement, no blind imp
 creates, edits, moves or deletes a file.** The cross-file invariants, deploy model, CI rules and
 security model are part of the review verification.
 
-**DO NOT COMMIT.** The user is the only one who commits. Never run `git add`, `git commit` or
-`git push`; permissions enforce this.
+**DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
+`git add`, `git commit` or `git push`; permissions enforce this.
 
 ## When to use me
 
@@ -238,6 +261,8 @@ using the `receiving-code-review` procedure."
     - Check annotations (CodeQL, actionlint, gitleaks, ...):
       `gh api repos/<owner>/<repo>/check-runs/<id>/annotations --paginate`
     - The patch under review: `gh pr diff <n>`.
+  - If the feedback was pasted without a PR, use the pasted text as the source, read the cited
+    files, and skip the PR-specific `gh` commands. Record `source: pasted feedback` in the triage.
   - Add every collected item to one global triage; a green-looking review does not cancel pending
     CI or annotation findings.
 

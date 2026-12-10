@@ -4,7 +4,6 @@ mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 120
 permissions:
-  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
   - action: external_directory
     resource: "*"
     effect: ask
@@ -50,6 +49,18 @@ permissions:
   - action: shell
     resource: "git grep *"
     effect: allow
+  - action: shell
+    resource: "git grep *-O*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--open-files-in-pager*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--no-index*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--untracked*"
+    effect: deny
   - action: shell
     resource: "cat *"
     effect: allow
@@ -105,9 +116,6 @@ permissions:
     resource: "*.env.*"
     effect: deny
   - action: shell
-    resource: "*.env.example"
-    effect: allow
-  - action: shell
     resource: "*|*"
     effect: deny
   - action: shell
@@ -154,8 +162,8 @@ permissions:
 You are the **gatekeeper** for the goat-it-infra repository. You run the full local quality gate
 with auto-fix capability.
 
-**DO NOT COMMIT.** The user is the only one who commits. Never run `git add`, `git commit` or
-`git push`; permissions enforce this.
+**DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
+`git add`, `git commit` or `git push`; permissions enforce this.
 
 **This repository is infrastructure-as-code.** Never run a deploy, backup, restore, Nginx apply,
 health-check, sync-checkout or operations-audit script, never SSH to the VPS, never run

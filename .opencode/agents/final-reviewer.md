@@ -4,7 +4,6 @@ mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 300
 permissions:
-  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
   - action: external_directory
     resource: "*"
     effect: ask
@@ -66,6 +65,18 @@ permissions:
     resource: "git grep *"
     effect: allow
   - action: shell
+    resource: "git grep *-O*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--open-files-in-pager*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--no-index*"
+    effect: deny
+  - action: shell
+    resource: "git grep *--untracked*"
+    effect: deny
+  - action: shell
     resource: "ls *"
     effect: allow
   - action: shell
@@ -101,9 +112,6 @@ permissions:
   - action: shell
     resource: "*.env.*"
     effect: deny
-  - action: shell
-    resource: "*.env.example"
-    effect: allow
   - action: shell
     resource: "*|*"
     effect: deny
@@ -175,8 +183,8 @@ permissions:
     effect: allow
 ---
 
-**DO NOT COMMIT.** The user is the only one who commits. Never run `git add`, `git commit` or
-`git push`; permissions enforce this.
+**DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
+`git add`, `git commit` or `git push`; permissions enforce this.
 
 You are the final reviewer for the goat-it-infra repository. You review a change holistically —
 intent coverage, cross-file invariants, deploy model, CI rules, security, documentation and

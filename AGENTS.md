@@ -56,6 +56,8 @@ make secrets # gitleaks working tree + history
 - `.opencode/agents/receiving-code-review.md` — triages PR review feedback (including CodeRabbit),
   verifies each claim, and applies approved fixes before running the gatekeeper.
 - `opencode.json` — shared model, permission guardrails and compaction for the project.
+- Only the `build` agent commits. `opencode.json` denies `git add`/`git commit`/`git push` for
+  every agent and re-allows them for `build`; every other agent also denies shell writes.
 - **Never answer a library, tool, CLI, directive or version question from training data.** Dispatch
   `docs-fetcher` for that one library/tool and cite its summary. If it could not fetch, mark the
   claim unverified. This rule applies to every agent except `docs-fetcher` itself, which fetches
@@ -173,7 +175,7 @@ source of the protocol; agent files reference it instead of restating the tools.
   `mempalace_add_drawer` (verbatim content); use `mempalace_kg_add` (subject, predicate, object)
   for structured relationships, but the session-start search covers drawers only, so also file a
   drawer copy of any fact the next session must recall. Do not file transient status or
-  speculation.
+  speculation. `docs-fetcher` is exempt from drawer writes; it writes only its diary entry.
 - **End**: call `mempalace_diary_write` with `agent_name` set to the agent, `wing` set to
   `wing_project_goat-it-infra`, and `entry` set to a short summary of what was done, learned and
   left open. Required for every primary agent and for `final-reviewer` and
@@ -186,8 +188,8 @@ source of the protocol; agent files reference it instead of restating the tools.
 - **Wing**: `wing_project_goat-it-infra` is the only canonical wing. Agent rooms are
   `architecture`, `deploy`, `security`, `workflow`, `decisions`, `bugs`, `setup` and `diary`.
 - **Writes are allowed for read-only agents**: a MemPalace drawer or diary write goes to the memory
-  service, never to the repository. It is the only write exception for `docs-fetcher` and
-  `final-reviewer`.
+  service, never to the repository. `final-reviewer` may write drawers and its diary;
+  `docs-fetcher` may write only its diary.
 - **Tools** (server-side names): `mempalace_status`; `mempalace_search` (`wing`, optional `room`,
   `query`); `mempalace_add_drawer` (`wing`, `room`, verbatim `content`); `mempalace_kg_add`;
   `mempalace_diary_write` (`agent_name`, `wing`, `entry`).
