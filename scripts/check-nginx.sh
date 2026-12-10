@@ -7,7 +7,7 @@ set -euo pipefail
 # Dummy TLS material stands in for /etc/letsencrypt, which stays on the VPS.
 # Keep the Nginx version close to the one on the VPS (`nginx -v`).
 
-readonly NGINX_IMAGE="nginx:1.22.1-alpine@sha256:8745c93f1a1c33a8ec8c82707b9bb1c8fe9ebf2b5d82e9480e78625d809855a1"
+readonly NGINX_IMAGE="nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
