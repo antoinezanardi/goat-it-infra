@@ -1,0 +1,111 @@
+name: 🐛 Bug report
+description: Report a problem with the Goat It infrastructure, deployment or scripts.
+title: "🐛 [Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please search existing issues before opening a new one.
+
+        **Do not include secrets, real environment values, host addresses or production data.** For a
+        security vulnerability, use [SECURITY.md](https://github.com/antoinezanardi/goat-it-infra/blob/main/SECURITY.md)
+        instead of a public issue.
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      description: Where did the problem happen?
+      options:
+        - Production
+        - Preproduction
+        - Local
+        - GitHub Actions / CI
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of the infrastructure is affected?
+      options:
+        - API
+        - Web admin
+        - Web game
+        - MongoDB
+        - Nginx / TLS
+        - Deploy stack
+        - Deploy service
+        - Backups / restore
+        - Operations audit
+        - GitHub Actions / workflow
+        - Host configuration
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: workflow-run
+    attributes:
+      label: Workflow run or commit
+      description: Link the GitHub Actions run or the commit you deployed, if relevant.
+      placeholder: https://github.com/antoinezanardi/goat-it-infra/actions/runs/...
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of the problem.
+      placeholder: Describe what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps that lead to the problem.
+      placeholder: |
+        1. Run '...'
+        2. See the error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or output
+      description: Redact secrets, environment values, host addresses and production data.
+      render: shell
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed secrets, real environment values, host addresses and production data from this report.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true

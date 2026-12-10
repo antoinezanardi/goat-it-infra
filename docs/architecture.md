@@ -1,7 +1,7 @@
 # Architecture
 
-How a request reaches Goat It, and how a change reaches the VPS. Everything runs on the
-`werewolves-assistant` VPS, which is shared with another project.
+How a request reaches Goat It, and how a change reaches the VPS. Everything runs on a shared VPS
+that also hosts another project.
 
 ## Runtime
 
@@ -24,6 +24,9 @@ flowchart LR
   publishes nothing. `scripts/check-consistency.sh` enforces this in CI.
 - `web-admin` and `web-game` run server-side (Nuxt/Nitro) and call the API over the internal
   network; their API keys never reach a browser.
+- `admin.staging.goat-it.fr` is intentionally unauthenticated for contributor testing; it is
+  preproduction only and must never hold production data. See
+  [accepted risks](security-model.md#accepted-risks).
 
 ## Change flow
 
@@ -64,6 +67,8 @@ flowchart LR
   the VPS `deploy-history.log` remains the source of truth.
 - The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
   always manual.
+- The `production` GitHub environment has a 10-minute wait timer: the job waits before it starts,
+  then deploys. The nightly operations audit shares the environment and starts around 04:47 UTC.
 
 ## What lives where
 

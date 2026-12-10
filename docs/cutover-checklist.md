@@ -14,6 +14,9 @@
 > [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2)
 > for the detailed state; the encrypted pre-cutover archive is stored off-server.
 
+> **Historical note:** the repository was private at cutover time. It is public now; this checklist
+> is kept for audit and must not be re-run. The current runbook is the operational source of truth.
+
 Tracked in [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2).
 
 Every command below that handles secrets runs with `umask 077` and writes only to a private
@@ -22,7 +25,7 @@ shell history.
 
 ## Preconditions
 
-- [ ] Phase 1 merged and the repository is private; `make check` is green on `main`.
+- [ ] Phase 1 merged (the repository was private at the time); `make check` is green on `main`.
 - [ ] The old update scripts (`/home/debian/goat-it/update-*-containers.sh`) have been **read**
       and their behavior recorded in #2: do they `docker compose pull`, `down`, `prune -a`?
       The application release workflows only publish an image and then run that script, so it

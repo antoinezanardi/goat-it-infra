@@ -111,7 +111,7 @@ rclone copyto b2:goat-it-backups/production/<file>.archive.gz.age /tmp/<file>.ar
 age --decrypt --identity goat-it-backup-age.key --output /tmp/<file>.archive.gz /tmp/<file>.archive.gz.age
 
 # Restore into a scratch database on the VPS
-scp /tmp/<file>.archive.gz werewolves-assistant:/home/debian/backups/goat-it/restore/
+scp /tmp/<file>.archive.gz <vps-alias>:/home/debian/backups/goat-it/restore/
 ssh <vps-alias> \
   '/home/debian/goat-it-infra/scripts/restore-mongodb.sh production /home/debian/backups/goat-it/restore/<file>.archive.gz'
 ```
@@ -123,5 +123,5 @@ docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'd
 docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.dropDatabase()'
 ```
 
-Never restore production data into preproduction: `admin.staging.goat-it.fr` is public for
-contributor testing.
+Never restore production data into preproduction: `admin.staging.goat-it.fr` is intentionally open
+for contributor testing. See [the accepted risks](../../docs/security-model.md#accepted-risks).

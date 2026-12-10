@@ -1,6 +1,6 @@
 # Goat It Infrastructure Runbook
 
-Operational procedures for the Goat It stack on the `werewolves-assistant` VPS. See
+Operational procedures for the Goat It stack on the shared VPS. See
 [architecture.md](architecture.md) for the big picture and [security-model.md](security-model.md)
 for what each control protects.
 
@@ -18,7 +18,7 @@ for what each control protects.
 | Production Compose project | `goat-it-production` |
 | Preproduction Compose project | `goat-it-preproduction` |
 
-The host Nginx is shared with `werewolves-assistant`. Never replace or delete files outside the
+The host Nginx is shared with another project. Never replace or delete files outside the
 six Goat It vhosts listed in `nginx/sites-available/`.
 
 ## 1. Deploy a configuration change
@@ -29,6 +29,9 @@ six Goat It vhosts listed in `nginx/sites-available/`.
 - `deploy-production.yml` is manual: dispatch it **from `main`** and type the full 40-character SHA
   of the commit to deploy. The run refuses if it differs from the dispatched commit, and the VPS
   refuses unless it is the tip of `origin/main`.
+- The `production` environment has a **10-minute wait timer**: the job waits before it starts, and
+  you can cancel during the window. It applies to config deploys, service deploys and the nightly
+  audit; the audit starts around 04:47 UTC.
 - Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled. Set
   it to `false` to pause CI deployments.
 
@@ -503,8 +506,9 @@ docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'd
 ```
 
 The script refuses to target the live `goat-it` database. This is deliberate. Do not restore
-production data into preproduction: `admin.staging.goat-it.fr` is intentionally public for
-contributor testing and is not an access boundary.
+production data into preproduction: `admin.staging.goat-it.fr` is intentionally open for
+contributor testing and is not an access boundary; see
+[accepted risks](security-model.md#accepted-risks).
 
 ### Live restore (destructive)
 
@@ -567,8 +571,9 @@ database, then follow the live restore procedure.
 
 ## 8. Nightly operations audit
 
-`.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS every day at
-04:37 UTC, and on demand. It is read-only: it never changes the stack, and it uses the
+`.github/workflows/operations-audit.yml` triggers `scripts/operations-audit.sh` on the VPS every day
+at 04:37 UTC, and on demand. The production environment wait timer starts the job around 04:47 UTC.
+It is read-only: it never changes the stack, and it uses the
 `goat-it-shepherd` App token only to open and close one `ops audit` issue.
 
 | Check | Passes when | Fails when |

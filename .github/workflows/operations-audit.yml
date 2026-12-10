@@ -3,6 +3,7 @@ name: 🩺 Nightly Operations Audit Workflow
 on:
   schedule:
     # Daily at 04:37 UTC: after the 03:15/03:20 UTC backups and away from the top of the hour.
+    # The production environment has a 10-minute wait timer, so the job starts around 04:47 UTC.
     - cron: "37 4 * * *"
   workflow_dispatch:
     inputs:

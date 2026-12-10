@@ -19,6 +19,6 @@ Do not install any of these until the matching phase issue is approved. The VPS 
 modified by the initial repository import.
 
 `docker/daemon.json.example` applies to containers created after the Docker daemon restarts, on a
-host shared with `werewolves-assistant`: merge it into the existing `/etc/docker/daemon.json`
+host shared with another project: merge it into the existing `/etc/docker/daemon.json`
 rather than replacing the file, and schedule the restart. Per-service `logging:` limits in the
 Compose files (phase 6) are the alternative that does not touch the other project.

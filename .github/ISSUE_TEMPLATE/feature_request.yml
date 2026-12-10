@@ -1,0 +1,65 @@
+name: 🚀 Feature request
+description: Suggest an idea or improvement for the Goat It infrastructure.
+title: "🚀 [Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve the Goat It infrastructure. Please search existing issues before opening a new one.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Is your feature request related to a problem? Describe it.
+      placeholder: I'm always frustrated when...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the solution you would like, including the affected component or workflow.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the infrastructure does this request target?
+      multiple: true
+      options:
+        - Deployment
+        - Nginx / TLS
+        - Backups / restore
+        - CI/CD
+        - Security
+        - Host configuration
+        - Documentation
+        - Other
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe any alternative solutions or features you have considered.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add any other context, diagrams or links about the feature request.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This request does not include secrets, real environment values, host addresses or production data.
+          required: true

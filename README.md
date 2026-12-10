@@ -1,15 +1,56 @@
-# Goat It Infrastructure
+<h1 align="center">
+  <strong>Goat It Infrastructure</strong>
+</h1>
 
-Private source of truth for the Goat It runtime configuration on the `werewolves-assistant` VPS.
+<p align="center">
+  <img src="docs/assets/logo-512.avif" alt="Goat It logo" width="200"/>
+</p>
 
-> **Status:** phase 2 cutover and phase 7 cleanup complete (2026-12-08). Production and
-> preproduction run this configuration from `/home/debian/goat-it-infra`; the legacy
-> `/home/debian/goat-it` directory was removed after the encrypted pre-cutover archive was verified.
+---
 
-Start with [docs/architecture.md](docs/architecture.md) (diagrams and glossary) and
-[docs/security-model.md](docs/security-model.md) (what protects what, and known gaps).
+[![Docker](https://img.shields.io/badge/-Docker-black?style=for-the-badge&logo=docker&logoColor=white&color=004EA2)](https://www.docker.com/)
+[![Nginx](https://img.shields.io/badge/-Nginx-black?style=for-the-badge&logo=nginx&logoColor=white&color=009639)](https://nginx.org/)
+[![MongoDB](https://img.shields.io/badge/-MongoDB-black?style=for-the-badge&logo=mongodb&logoColor=white&color=127237)](https://www.mongodb.com/)
+[![Bash](https://img.shields.io/badge/-Bash-black?style=for-the-badge&logo=gnubash&logoColor=white&color=4EAA25)](https://www.gnu.org/software/bash/)
+[![GitHub Actions](https://img.shields.io/badge/-GitHub%20Actions-black?style=for-the-badge&logo=githubactions&logoColor=white&color=2088FF)](https://github.com/features/actions)
+[![Debian](https://img.shields.io/badge/-Debian-black?style=for-the-badge&logo=debian&logoColor=white&color=A81D33)](https://www.debian.org/)
 
-## Scope
+[![✅ Validate Configuration Workflow](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/validate.yml/badge.svg)](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/validate.yml)
+[![⛵️ Deploy To Preproduction Workflow](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/deploy-preproduction.yml/badge.svg)](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/deploy-preproduction.yml)
+[![🚀 Deploy To Production Workflow](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/deploy-production.yml/badge.svg)](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/deploy-production.yml)
+[![🩺 Nightly Operations Audit Workflow](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/operations-audit.yml/badge.svg)](https://github.com/antoinezanardi/goat-it-infra/actions/workflows/operations-audit.yml)
+
+[![GitHub license](https://img.shields.io/github/license/antoinezanardi/goat-it-infra.svg)](https://github.com/antoinezanardi/goat-it-infra/blob/main/LICENSE)
+
+Source of truth for the Goat It runtime configuration: two Docker Compose stacks, six Nginx vhosts,
+deployment and backup tooling, and the CI that applies them. The application source, Dockerfiles and
+image releases live in the application repositories; this repository only decides how those images
+run.
+
+> **Status:** production and preproduction run this configuration from `/home/debian/goat-it-infra`.
+> The legacy `/home/debian/goat-it/` directory was removed after the encrypted pre-cutover archive was
+> verified.
+
+## <a name="toc">📖 Table of Contents</a>
+
+- [🐐 What is this repository?](#what-is-this-repository)
+- [🏗️ Architecture](#architecture)
+- [🌍 Environments](#environments)
+- [🧩 Services](#services)
+- [📁 Layout](#layout)
+- [✅ Local checks](#local-checks)
+- [🔐 Secrets](#secrets)
+- [🚀 Deploying](#deploying)
+- [🌐 Nginx](#nginx)
+- [💾 Backups](#backups)
+- [🛡️ Security](#security)
+- [🐙 CI/CD](#cicd)
+- [🗺️ Phase tracking](#phase-tracking)
+- [📚 Documentation](#documentation)
+- [©️ License](#license)
+- [❤️ Maintainer](#maintainer)
+
+## <a name="what-is-this-repository">🐐 What is this repository?</a>
 
 This repository owns:
 
@@ -21,23 +62,47 @@ This repository owns:
 
 This repository does **not** own:
 
-- Application source code or Dockerfiles (`goat-it-api`, `goat-it-web-admin`, `goat-it-web-game`).
+- Application source code or Dockerfiles ([`goat-it-api`](https://github.com/antoinezanardi/goat-it-api),
+  [`goat-it-web-admin`](https://github.com/antoinezanardi/goat-it-web-admin),
+  [`goat-it-web-game`](https://github.com/antoinezanardi/goat-it-web-game)).
 - Docker image builds and releases; those stay in each application repository.
 - TLS certificates and private keys; `/etc/letsencrypt` stays on the VPS.
 - MongoDB data.
 - Real secret values.
 
-`web-admin` is the admin UI and the server-side BFF for admin operations. If a dedicated BFF
-service is introduced, add it here and to both Compose stacks.
+`web-admin` is the admin UI and the server-side BFF for admin operations. If a dedicated BFF service
+is introduced, add it here and to both Compose stacks.
 
-## Environments
+## <a name="architecture">🏗️ Architecture</a>
+
+At a glance: only host Nginx is exposed; every container port is published on `127.0.0.1` and
+MongoDB publishes nothing. The two environments have separate Compose projects, networks and
+MongoDB volumes.
+
+```mermaid
+flowchart LR
+  user([Internet]) -->|443| nginx[Host Nginx<br/>TLS from /etc/letsencrypt]
+  subgraph vps[VPS: Docker, loopback ports only]
+    nginx -->|127.0.0.1:3007 / 3005| game[web-game]
+    nginx -->|127.0.0.1:3006 / 3004<br/>production: Basic Auth| admin[web-admin]
+    nginx -->|127.0.0.1:9696 / 9494| api[api]
+    game --> api
+    admin --> api
+    api --> mongo[(mongodb<br/>no published port)]
+  end
+```
+
+See [docs/architecture.md](docs/architecture.md) for the runtime and change-flow diagrams, the
+glossary and the list of what lives where.
+
+## <a name="environments">🌍 Environments</a>
 
 | Environment | Compose project | Compose file | Public domains |
 |---|---|---|---|
 | Production | `goat-it-production` | `compose/production/docker-compose.yml` | `goat-it.fr`, `admin.goat-it.fr`, `api.goat-it.fr` |
 | Preproduction (a.k.a. staging) | `goat-it-preproduction` | `compose/preproduction/docker-compose.yml` | `staging.goat-it.fr`, `admin.staging.goat-it.fr`, `api.staging.goat-it.fr` |
 
-## Services
+## <a name="services">🧩 Services</a>
 
 | Service | Container (prod / preprod) | Loopback port | `health-check.sh` probe |
 |---|---|---|---|
@@ -49,7 +114,7 @@ service is introduced, add it here and to both Compose stacks.
 The ports, container names and vhosts above are defined once in `scripts/lib/common.sh`;
 `scripts/check-consistency.sh` fails CI if Compose or Nginx disagree.
 
-## Layout
+## <a name="layout">📁 Layout</a>
 
 ```text
 compose/                  Production and preproduction stacks
@@ -58,21 +123,27 @@ nginx/sites-available/    The six Goat It virtual hosts
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (fail2ban, cron, optional sudoers)
-docs/                     Architecture, security model, runbook, cutover checklist
+docs/                     Architecture, security model, runbook, cutover checklist and assets
+.github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .githooks/                Local pre-commit / pre-push guards (make hooks)
-.github/                  Validation and deployment workflows, Renovate, PR template
 ```
 
-## Local checks
+## <a name="local-checks">✅ Local checks</a>
 
 ```bash
-make hooks     # once: install the pre-commit (secret scan) and pre-push guards
+make hooks     # once per clone: installs the pre-commit secret scan and pre-push guards
 make check     # everything CI runs: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
 ```
 
-`make check` needs Docker, `jq`, `openssl` and `python3`. See `make help` for single targets.
+`make check` needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and
+`git`. ShellCheck, actionlint, gitleaks and nginx run from the versions declared in the Makefile and
+scripts, so you do not need local installs. See `make help` for single targets.
 
-## Secrets
+The Bash tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
+container; never run `tests/test_*.sh` directly on the host. The [scripts guide](scripts/README.md)
+documents every script and the guarantees they share.
+
+## <a name="secrets">🔐 Secrets</a>
 
 Real values live only on the VPS and in your password manager:
 
@@ -87,10 +158,11 @@ Real values live only on the VPS and in your password manager:
 - Env files are owned by the deploy user, mode `600`, in a directory with mode `700`. The deploy
   scripts **stop** otherwise.
 - Copy the matching `env/*.env.example`, replace every `CHANGE_ME`, then `chmod 600`. The
-  placeholders are deliberately invalid for the applications and the scripts refuse to deploy
-  while one remains. Use different values in production and preproduction.
+  placeholders are deliberately invalid for the applications and the scripts refuse to deploy while
+  one remains. Use different values in production and preproduction.
 - Never commit the real file, its values, TLS material, `.htpasswd` files or database dumps. The
-  `.gitignore`, the CI guards and the pre-commit hook all enforce this.
+  `.gitignore`, the CI guards and the pre-commit hook all enforce this. Secret scanning and push
+  protection are enabled, but they are a safety net, not a reason to be careless.
 - The scripts pass the file with `docker compose --env-file`; Compose uses `${VAR:?}` for every
   required value, so a missing variable stops the deployment before any container is touched.
 
@@ -102,11 +174,16 @@ Real values live only on the VPS and in your password manager:
 | `SENTRY_DSN` | API Sentry DSN |
 | `NUXT_PUBLIC_SENTRY_DSN` | Web-game Sentry DSN |
 
-## Deploying
+## <a name="deploying">🚀 Deploying</a>
 
 All commands run on the VPS as the deploy user, from `/home/debian/goat-it-infra`. Every run takes
 the global deploy lock (waiting up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s), checks the
 secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
+
+> **Production wait timer:** the `production` GitHub environment has a 10-minute wait timer. Every
+> production deploy — config or service — sits in `Waiting` for 10 minutes before the job starts; you
+> can cancel during that window. The nightly operations audit uses the same environment and therefore
+> starts around 04:47 UTC instead of 04:37.
 
 ### Apply a configuration change
 
@@ -132,8 +209,8 @@ failed backup or migration stops the deploy before the API is recreated.
 The third argument is optional; without it the tag already in effect is used. The script pulls
 only the target image and recreates only that service with `--no-deps`. An `api` deploy also takes
 a verified backup and applies pending migrations first; `web-admin` and `web-game` never migrate.
-When the service is healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`, which
-later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
+When the service is healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`,
+which later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
 the next configuration deploy.
 
 If the post-deploy gate fails, the script redeploys the previously running image for that service,
@@ -145,8 +222,8 @@ deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_W
 
 An app release triggers `deploy-service.yml` in this repository through an app-repository dispatch
 credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin and web-game
-still use `INFRA_DEPLOY_TOKEN` until Phase 3. The workflow dispatches one service and tag to the
-matching environment, waits for the deploy run, and then the app workflow runs its public health
+still use an `INFRA_DEPLOY_TOKEN` secret until Phase 3. The workflow dispatches one service and tag to
+the matching environment, waits for the deploy run, and then the app workflow runs its public health
 check. The broker runs `deploy-broker.sh`, which holds the deploy lock across the checkout sync and
 the deploy, so concurrent releases queue instead of racing the shared checkout. Only this repository
 holds the VPS SSH keys; the manual command above remains for break-glass.
@@ -163,7 +240,10 @@ the source of truth.
 ./scripts/health-check.sh production api
 ```
 
-### Nginx
+The checks hit loopback ports, not the public domains. The full endpoint matrix and the
+liveness/readiness distinction live in the [runbook](docs/runbook.md#3-health-checks).
+
+## <a name="nginx">🌐 Nginx</a>
 
 ```bash
 sudo ./scripts/apply-nginx.sh --dry-run
@@ -171,10 +251,12 @@ sudo ./scripts/apply-nginx.sh
 ```
 
 The script backs up the current files, installs the repository versions, runs `nginx -t`, reloads
-Nginx only if the test passes, and restores the previous files on failure (covered by a test).
-It only manages the six Goat It vhosts; `werewolves-assistant` vhosts are untouched.
+Nginx only if the test passes, and restores the previous files on failure (covered by a test). It
+only manages the six Goat It vhosts; vhosts owned by other projects on the shared host are untouched.
+Do not run `certbot --nginx` against these files: Certbot uses `certonly --webroot`, as documented in
+the [runbook](docs/runbook.md#certbot).
 
-### Backups
+## <a name="backups">💾 Backups</a>
 
 ```bash
 ./scripts/backup-mongodb.sh production
@@ -184,14 +266,42 @@ It only manages the six Goat It vhosts; `werewolves-assistant` vhosts are untouc
 Backups are private (`600`), verified with `gzip -t`, pruned by age and count after the new backup
 is verified. A VPS-only `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted
 off-site copy: the post hook encrypts the archive with `age` using a public key only and uploads it
-to Backblaze B2 with `rclone`, and a healthchecks.io dead-man's switch is pinged only after a
-verified upload, and it emails the maintainer when a backup stops. The daily cron at 03:15/03:20 UTC
-writes both environments through `backup-alert.sh`; failures are also logged and mailed to the local
-`debian` mailbox. The restore script refuses to target the live `goat-it` database. See the
-[runbook](docs/runbook.md) for the off-site layout and the
+to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only after a verified
+upload, and it emails the maintainer when a backup stops. The daily cron at 03:15/03:20 UTC writes
+both environments through `backup-alert.sh`; failures are also logged and mailed to the local
+`debian` mailbox. The restore script refuses to target the live `goat-it` database.
+
+See the [runbook](docs/runbook.md#7-mongodb-backups) for the off-site layout and the
 [backup reference](host/backup/README.md) for key handling and the restore drill.
 
-## CI/CD
+## <a name="security">🛡️ Security</a>
+
+This repository contains **no real secret values**. The public-repository controls are part of the
+security model:
+
+- Secret scanning runs on the full history, issues and pull requests; push protection is enabled
+  where the plan supports it.
+- CodeQL analyses the workflows and the Python helper; private vulnerability reporting is enabled.
+- Renovate owns dependency and pin updates; Dependabot alerts are a passive second signal, and
+  Dependabot security updates are disabled to avoid duplicate pull requests.
+- Fork pull requests require approval before workflows run, and workflows use read-only tokens.
+- The `main` ruleset requires the validation checks; production is a manual dispatch with a typed
+  40-character SHA and the 10-minute wait timer.
+
+The full threat model, the controls and the accepted risks are in
+[docs/security-model.md](docs/security-model.md). In particular:
+
+- `admin.goat-it.fr` is protected by Basic Auth.
+- `admin.staging.goat-it.fr` is **intentionally unauthenticated** so contributors can explore the
+  preproduction admin. It holds no production data; never restore production data into
+  preproduction. See [accepted risks](docs/security-model.md#accepted-risks).
+- MongoDB has no authentication and is reachable only from its Compose network; this remains a
+  tracked hardening item, not an internet-facing service.
+
+Report a vulnerability through the private channel described in [SECURITY.md](SECURITY.md); do not
+open a public issue with exploit details.
+
+## <a name="cicd">🐙 CI/CD</a>
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
@@ -212,10 +322,9 @@ writes both environments through `backup-alert.sh`; failures are also logged and
   use an `INFRA_DEPLOY_TOKEN` secret until Phase 3. Only this repository holds the VPS SSH keys.
   This repository also mints the same App token for the nightly operations audit, scoped to
   `issues: write` only.
-- GitHub environments protect **less** than you might expect on a private repository: required
-  reviewers are unavailable below GitHub Enterprise, so the production gate is the PR merged to
-  `main` plus the manual dispatch with a typed SHA. Details in
-  [docs/security-model.md](docs/security-model.md).
+- The public-repository controls and the production gate are documented in
+  [docs/security-model.md](docs/security-model.md). The production wait timer is configured on the
+  GitHub environment, not in this repository.
 
 ## Phase tracking
 
@@ -229,33 +338,27 @@ writes both environments through `backup-alert.sh`; failures are also logged and
 | 6 — Hardening (done 2026-12-08; follow-ups [#23](https://github.com/antoinezanardi/goat-it-infra/issues/23), [#25](https://github.com/antoinezanardi/goat-it-infra/issues/25)) | [#6](https://github.com/antoinezanardi/goat-it-infra/issues/6) |
 | 7 — App repository docs and cleanup | [#7](https://github.com/antoinezanardi/goat-it-infra/issues/7) |
 
-## Security notes
+## <a name="documentation">📚 Documentation</a>
 
-The full model is in [docs/security-model.md](docs/security-model.md). Things to keep in mind:
+- **[Architecture](docs/architecture.md)** — runtime and change-flow diagrams, glossary and what lives where.
+- **[Security model](docs/security-model.md)** — threats, controls, accepted risks and known gaps.
+- **[Runbook](docs/runbook.md)** — deploy, rollback, Nginx, secrets, backups, audit, disaster recovery and troubleshooting.
+- **[Cutover checklist](docs/cutover-checklist.md)** — historical record of the 2026-12-08 VPS cutover.
+- **[Scripts guide](scripts/README.md)** — every script, its guarantees and the common commands.
+- **[Host references](host/README.md)** — fail2ban, cron, sudoers and Docker daemon references.
+- **[Off-site backups](host/backup/README.md)** — B2, age, rclone, alerting and the restore drill.
+- **[Security policy](SECURITY.md)** — supported versions, private reporting and the response target.
+- **[Contributing](.github/CONTRIBUTING.md)** — branch rules, local checks and the security rules for pull requests.
+- **[Code of Conduct](CODE_OF_CONDUCT.md)** — community expectations and enforcement.
 
-- Host Nginx is shared with `werewolves-assistant`; never replace or delete unrelated vhosts.
-- `TRUST_PROXY` is coupled to the Docker network gateway: `172.19.0.1` for production and
-  `172.18.0.1` for preproduction. CI fails if they diverge; changing a Compose subnet requires
-  updating the API value.
-- The API vhost overwrites `X-Forwarded-For` with `$remote_addr`; keep that behavior.
-- `admin.staging.goat-it.fr` is intentionally public so contributors can test it. Never restore
-  production data into preproduction; the vhost is not an access boundary.
-- The web-admin and web-game image healthchecks resolve `localhost` to IPv6 while the applications
-  listen on IPv4; the Compose files override them with `127.0.0.1` probes. The deploy scripts use
-  `docker compose up --wait --wait-timeout 180`, so a container that never becomes healthy fails
-  the deploy.
-- MongoDB has no authentication and the API has no variable to authenticate with; it is reachable
-  only from the Compose network. Adding credentials needs an API change first (phase 6).
-- MongoDB runs `mongo:9.0.8` (tag and digest) on both environments, upgraded from `8.2.9` through
-  `8.3.17` because MongoDB 9.0 only upgrades from 8.3 or 8.0. FCV is `9.0` on both; the rehearsal,
-  FCV steps and rollback are in the
-  [runbook](docs/runbook.md#major-version-upgrades-and-fcv) and tracked in
-  [#15](https://github.com/antoinezanardi/goat-it-infra/issues/15).
-- Container logs are bounded (10 MB x 3 per container) and containers run with `no-new-privileges`.
-  Memory/CPU limits, read-only root filesystems and network segmentation are phase 6 items.
+## <a name="license">©️ License</a>
 
-## Related repositories
+[![GitHub license](https://img.shields.io/github/license/antoinezanardi/goat-it-infra.svg)](https://github.com/antoinezanardi/goat-it-infra/blob/main/LICENSE)
 
-- [`goat-it-api`](https://github.com/antoinezanardi/goat-it-api)
-- [`goat-it-web-admin`](https://github.com/antoinezanardi/goat-it-web-admin)
-- [`goat-it-web-game`](https://github.com/antoinezanardi/goat-it-web-game)
+This project is licensed under the **[MIT License](./LICENSE)**.
+
+## <a name="maintainer">❤️ Maintainer</a>
+
+Maintained by [Antoine Zanardi](https://github.com/antoinezanardi). Contributions are welcome: read
+the [contributing guide](.github/CONTRIBUTING.md), the [security policy](SECURITY.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md) first.
