@@ -10,7 +10,7 @@ if [[ "${GOAT_IT_TESTS_IN_CONTAINER:-0}" != "1" ]]; then
   exec docker run --rm \
     -v "${ROOT}:/repo:ro" \
     -e GOAT_IT_TESTS_IN_CONTAINER=1 \
-    debian:stable \
+    debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa \
     bash -c 'apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends git ca-certificates jq > /dev/null && bash /repo/tests/run.sh'
 fi
 
