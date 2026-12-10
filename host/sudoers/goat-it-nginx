@@ -8,7 +8,7 @@
 # `docker` group, which is already root-equivalent on this host. This rule therefore adds
 # convenience, not a security boundary: anyone who can change the checkout (including a
 # compromised deploy key or a bad commit on main) can obtain root through it. Install it only if
-# automated Nginx application is required (phase 3), and keep the checks in CI and on the
+# automated Nginx application is required, and keep the checks in CI and on the
 # VPS (commit must be on origin/main) in place.
 #
 # Validate and install this file:

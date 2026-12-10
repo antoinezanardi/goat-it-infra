@@ -88,7 +88,7 @@ ssh <vps-alias> '
 
 From an application release, the app workflow triggers `deploy-service.yml` in this repository
 through an app-repository dispatch credential: the API uses a short-lived `goat-it-shepherd`
-installation token; web-admin and web-game still use `INFRA_DEPLOY_TOKEN` until Phase 3. Only this
+installation token; web-admin and web-game use `INFRA_DEPLOY_TOKEN`. Only this
 repository holds the VPS SSH keys. The broker waits for the service deploy and then the app
 workflow runs its public health check.
 
@@ -534,14 +534,9 @@ version and a single-version downgrade is still possible. Raising FCV enables th
 after that, a rollback is a restore, not a downgrade. `setFeatureCompatibilityVersion` is online;
 only the image swap needs downtime.
 
-MongoDB 9.0 only upgrades from 8.3 or 8.0, so the 8.2 deployment went through 8.3.17:
+MongoDB 9.0 only upgrades from 8.3 or 8.0; check the target version's upgrade path before starting.
 
-| Step | Image | FCV before | FCV after |
-| --- | --- | --- | --- |
-| 1 | `mongo:8.3.17@sha256:a387ca714af4a646dc05ae2006998315875726f93be45fe83be5f7076b636afa` | 8.2 | 8.3 |
-| 2 | `mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b` | 8.3 | 9.0 |
-
-Both environments are on 9.0.8 / FCV 9.0 (upgraded 2026-12-08; production outage 34s).
+Both environments are on 9.0.8 / FCV 9.0.
 
 Procedure per environment:
 
@@ -615,7 +610,7 @@ For a new VPS:
    directory `700`) and `/etc/nginx/.htpasswd_admin`.
 6. Create `/home/debian/goat-it-state/` (`700`) and set the image tags that were running (the
    history log or password-manager notes) with `deploy-service.sh`; pin them, do not rely on `latest`.
-7. Create the MongoDB volumes (their names are legacy and must not be renamed: renaming creates
+7. Create the MongoDB volumes (their names are fixed and must not be renamed: renaming creates
    an empty database) and start the stack: `./scripts/deploy-stack.sh --pull production`.
 8. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
 9. Restore the latest off-site MongoDB backup.
@@ -663,8 +658,7 @@ cd /home/debian/goat-it-infra
 ./scripts/deploy-stack.sh production
 ```
 
-If the checkout itself is unavailable, restore from the encrypted pre-cutover archive (off-server) or
-re-clone the repository; the legacy `/home/debian/goat-it` directory was removed.
+If the checkout itself is unavailable, re-clone the repository.
 
 If a GitHub ruleset blocks an urgent fix on `main`, follow the temporary-bypass procedure used in
 `goat-it-api/docs/ci-cd.md`: add the bypass, merge, and remove it within 24 hours.

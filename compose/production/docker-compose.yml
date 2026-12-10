@@ -127,7 +127,7 @@ networks:
         - subnet: 172.19.0.0/16
           gateway: 172.19.0.1
 
-# Legacy volume name, kept so the existing database is reused. Do NOT rename it: Compose would
+# Fixed volume name, kept so the database is reused. Do NOT rename it: Compose would
 # silently create a new, empty volume and the application would start on an empty database.
 volumes:
   goat_it_production_mongodb_data_container_production:

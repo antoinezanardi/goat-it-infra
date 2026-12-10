@@ -13,12 +13,12 @@ applied automatically by this repository.
 | `backup/README.md` | Off-site setup, key handling, alerting and restore drill |
 | `crontab.example` | MongoDB backup schedule |
 | `sudoers/goat-it-nginx` | Optional Nginx apply permission (read its warning first) |
-| `docker/daemon.json.example` | Container log rotation for the Docker daemon (phase 6) |
+| `docker/daemon.json.example` | Container log rotation for the Docker daemon |
 
-Do not install any of these until the matching phase issue is approved. The VPS has not been
-modified by the initial repository import.
+Do not install any of these without reviewing the matching procedure and its impact on the shared
+host.
 
 `docker/daemon.json.example` applies to containers created after the Docker daemon restarts, on a
 host shared with another project: merge it into the existing `/etc/docker/daemon.json`
 rather than replacing the file, and schedule the restart. Per-service `logging:` limits in the
-Compose files (phase 6) are the alternative that does not touch the other project.
+Compose files are the alternative that does not touch the other project.

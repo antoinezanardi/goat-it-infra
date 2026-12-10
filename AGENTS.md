@@ -9,17 +9,14 @@
   `docs/security-model.md#accepted-risks`.
 - App source, Dockerfiles and image releases stay in `goat-it-api`, `goat-it-web-admin` and
   `goat-it-web-game`; this repo only decides how those images run.
-- Phase 2 cutover is complete: both stacks run from `/home/debian/goat-it-infra`; the legacy
-  `/home/debian/goat-it/` directory was removed after the encrypted pre-cutover archive was
-  verified. Editing files here still changes nothing on the host until a deploy. Read `README.md`,
-  `docs/architecture.md`, `docs/security-model.md` and `docs/runbook.md` before infrastructure
-  changes.
+- Both stacks run from `/home/debian/goat-it-infra`. Editing files here still changes nothing on the
+  host until a deploy. Read `README.md`, `docs/architecture.md`, `docs/security-model.md` and
+  `docs/runbook.md` before infrastructure changes.
 - The VPS is reachable over SSH as the `debian` user; use your local alias
   (`ssh <vps-alias>`). Treat it as production: read-only checks
   unless the user explicitly asks for a deploy. The host is shared with another project; never
   prune Docker, restart the daemon, or make other host-wide changes without accounting for the
-  other project. The encrypted pre-cutover archive is off-server and holds the retired Compose
-  files; keep it out of the repo, docs and tests.
+  other project.
 
 ## Commands
 
@@ -125,8 +122,8 @@ make secrets # gitleaks working tree + history
   environment also has a 10-minute wait timer that applies to config deploys, service deploys and
   the nightly audit.
 - App releases trigger `deploy-service.yml`; app repositories dispatch it with a short-lived
-  `goat-it-shepherd` installation token (web-admin and web-game still use `INFRA_DEPLOY_TOKEN` until
-  Phase 3) and never receive VPS SSH keys. Only this repository holds the VPS key.
+  `goat-it-shepherd` installation token (web-admin and web-game use `INFRA_DEPLOY_TOKEN`) and never
+  receive VPS SSH keys. Only this repository holds the VPS key.
 - A push to `main` triggers preproduction deployment when it touches
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
@@ -141,7 +138,8 @@ make secrets # gitleaks working tree + history
   formatting; `Makefile` uses tabs.
 - Commit messages follow Conventional Commits (`feat(scripts): ...`, `fix(scripts): ...`,
   `ci: ...`, `docs: ...`), consistent with the existing log.
-- A PR must not touch the VPS itself; VPS-touching steps stay in the phase checklists. Update
+- A PR must not touch the VPS itself; VPS-touching steps stay in the runbook. Update
   `README.md`, `docs/runbook.md` and `scripts/README.md` when behavior changes.
 - `host/` files are references only; no script or workflow applies them. Don't install them
-  speculatively. The fail2ban filter is captured under `host/fail2ban/`; jail tuning remains (#6).
+  speculatively. The fail2ban filter is captured under `host/fail2ban/`; jail tuning remains a
+  hardening item.

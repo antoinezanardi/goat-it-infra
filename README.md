@@ -28,8 +28,6 @@ image releases live in the application repositories; this repository only decide
 run.
 
 > **Status:** production and preproduction run this configuration from `/home/debian/goat-it-infra`.
-> The legacy `/home/debian/goat-it/` directory was removed after the encrypted pre-cutover archive was
-> verified.
 
 ## <a name="toc">📖 Table of Contents</a>
 
@@ -45,7 +43,6 @@ run.
 - [💾 Backups](#backups)
 - [🛡️ Security](#security)
 - [🐙 CI/CD](#cicd)
-- [🗺️ Phase tracking](#phase-tracking)
 - [📚 Documentation](#documentation)
 - [©️ License](#license)
 - [❤️ Maintainer](#maintainer)
@@ -123,7 +120,7 @@ nginx/sites-available/    The six Goat It virtual hosts
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (fail2ban, cron, optional sudoers)
-docs/                     Architecture, security model, runbook, cutover checklist and assets
+docs/                     Architecture, security model, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .githooks/                Local pre-commit / pre-push guards (make hooks)
 ```
@@ -222,7 +219,7 @@ deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_W
 
 An app release triggers `deploy-service.yml` in this repository through an app-repository dispatch
 credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin and web-game
-still use an `INFRA_DEPLOY_TOKEN` secret until Phase 3. The workflow dispatches one service and tag to
+use an `INFRA_DEPLOY_TOKEN` secret. The workflow dispatches one service and tag to
 the matching environment, waits for the deploy run, and then the app workflow runs its public health
 check. The broker runs `deploy-broker.sh`, which holds the deploy lock across the checkout sync and
 the deploy, so concurrent releases queue instead of racing the shared checkout. Only this repository
@@ -318,32 +315,19 @@ open a public issue with exploit details.
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
   repository.
 - Each application repository needs a broker dispatch credential: the API uses the
-  `goat-it-shepherd` GitHub App with a short-lived installation token; web-admin and web-game still
-  use an `INFRA_DEPLOY_TOKEN` secret until Phase 3. Only this repository holds the VPS SSH keys.
+  `goat-it-shepherd` GitHub App with a short-lived installation token; web-admin and web-game use an
+  `INFRA_DEPLOY_TOKEN` secret. Only this repository holds the VPS SSH keys.
   This repository also mints the same App token for the nightly operations audit, scoped to
   `issues: write` only.
 - The public-repository controls and the production gate are documented in
   [docs/security-model.md](docs/security-model.md). The production wait timer is configured on the
   GitHub environment, not in this repository.
 
-## Phase tracking
-
-| Phase | Issue |
-|---|---|
-| 1 — Repository bootstrap | [#1](https://github.com/antoinezanardi/goat-it-infra/issues/1) |
-| 2 — VPS cutover (done 2026-12-08) | [#2](https://github.com/antoinezanardi/goat-it-infra/issues/2) |
-| 3 — Nginx apply automation | [#3](https://github.com/antoinezanardi/goat-it-infra/issues/3) |
-| 4 — Config-only deploy workflows (done 2026-12-08) | [#4](https://github.com/antoinezanardi/goat-it-infra/issues/4) |
-| 5 — Service-scoped app deploys | [#5](https://github.com/antoinezanardi/goat-it-infra/issues/5) |
-| 6 — Hardening (done 2026-12-08; follow-ups [#23](https://github.com/antoinezanardi/goat-it-infra/issues/23), [#25](https://github.com/antoinezanardi/goat-it-infra/issues/25)) | [#6](https://github.com/antoinezanardi/goat-it-infra/issues/6) |
-| 7 — App repository docs and cleanup | [#7](https://github.com/antoinezanardi/goat-it-infra/issues/7) |
-
 ## <a name="documentation">📚 Documentation</a>
 
 - **[Architecture](docs/architecture.md)** — runtime and change-flow diagrams, glossary and what lives where.
 - **[Security model](docs/security-model.md)** — threats, controls, accepted risks and known gaps.
 - **[Runbook](docs/runbook.md)** — deploy, rollback, Nginx, secrets, backups, audit, disaster recovery and troubleshooting.
-- **[Cutover checklist](docs/cutover-checklist.md)** — historical record of the 2026-12-08 VPS cutover.
 - **[Scripts guide](scripts/README.md)** — every script, its guarantees and the common commands.
 - **[Host references](host/README.md)** — fail2ban, cron, sudoers and Docker daemon references.
 - **[Off-site backups](host/backup/README.md)** — B2, age, rclone, alerting and the restore drill.

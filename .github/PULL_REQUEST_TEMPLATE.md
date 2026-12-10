@@ -20,8 +20,8 @@
 - [ ] Nginx changes: `sudo ./scripts/apply-nginx.sh --dry-run` was reviewed.
 - [ ] Documentation updated (`README.md`, `docs/runbook.md`, `scripts/README.md`) when behavior
       changes.
-- [ ] This pull request does **not** touch the VPS by itself; VPS-touching steps stay in the phase
-      checklist.
+- [ ] This pull request does **not** touch the VPS by itself; VPS-touching steps stay in the
+      runbook.
 - [ ] I read the [contributing guide](https://github.com/antoinezanardi/goat-it-infra/blob/main/.github/CONTRIBUTING.md)
       and the [Code of Conduct](https://github.com/antoinezanardi/goat-it-infra/blob/main/CODE_OF_CONDUCT.md).
 

@@ -18,7 +18,7 @@ how to prepare, test and submit changes so they integrate smoothly with the proj
 - The integration and deploy branch is `main`. Open pull requests against `main`; the production
   deploy is a manual dispatch from `main`.
 - A pull request must **not** touch the VPS. VPS changes are applied by the maintainer from the
-  [runbook](../docs/runbook.md) and the phase checklists.
+  [runbook](../docs/runbook.md).
 - `scripts/`, `.github/`, `compose/` and `nginx/` are security-sensitive: explain the impact and test
   on preproduction before production.
 - Never commit secrets, real environment values, host addresses, database dumps, TLS material or
@@ -34,7 +34,7 @@ how to prepare, test and submit changes so they integrate smoothly with the proj
 - [ ] I ran `make check` locally.
 - [ ] I added or updated the documentation when behavior changes.
 - [ ] My change does not include a secret, a real env file, a host address or resolved Compose output.
-- [ ] I did not include VPS changes; those stay in the runbook and the phase checklist.
+- [ ] I did not include VPS changes; those stay in the runbook.
 - [ ] I read the [Code of Conduct](../CODE_OF_CONDUCT.md).
 
 ## 🔍 Local checks

@@ -79,22 +79,17 @@ The host Nginx and Docker daemon are shared with another project. Current docs g
 project name; the warnings to never replace other vhosts, prune Docker or restart the daemon without
 accounting for the other project remain.
 
-### Historical Actions data
-
-The existing runs and the `deploy-summary` artifacts are kept after review. They contain no secrets;
-the VPS `deploy-history.log` remains the source of truth.
-
 ## Not covered yet
 
 - The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent). A
-  forced-command key restricted to the deploy entrypoints would limit a stolen key (#4, #6).
+  forced-command key restricted to the deploy entrypoints would limit a stolen key.
 - MongoDB has no authentication and the API has no variable to authenticate; the databases share one
-  Compose network with the internet-facing applications (#6).
+  Compose network with the internet-facing applications.
 - The vhosts have no security headers, HSTS or request limiting; the fail2ban filter is captured
-  under `host/`, but jail tuning remains (#6).
+  under `host/`, but jail tuning remains.
 - Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
   `9.0.8` on both environments. Logs are bounded and `no-new-privileges` is on. No resource limits,
-  read-only root filesystems or network segmentation yet (#5, #6).
+  read-only root filesystems or network segmentation yet.
 - The deploy user is root-equivalent through Docker. The review of `scripts/`, `.github/`, `compose/`
   and `nginx/` is therefore a security control, not a style preference.
 
