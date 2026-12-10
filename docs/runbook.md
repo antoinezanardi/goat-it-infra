@@ -664,6 +664,9 @@ complete.
 | Docker prune record missing | `systemctl status goat-it-docker-prune.timer`; start the service once |
 | SSH blocked after enabling UFW | Provider console or rescue mode; the timed revert disables UFW after ten minutes; `sudo ufw disable` |
 | Port 5355 is listening | Reinstall `host/resolved/99-llmnr.conf` and restart `systemd-resolved` |
+| `ufw is not active` in the audit | `systemctl status ufw`; re-enable with `sudo ufw --force enable`; see section 13 |
+| `unexpected public sockets` in the audit | `ss -tulnH`; bind the service to loopback or add the intended public rule; see section 13 |
+| `Goat It override is missing` in the audit | Reinstall `host/logrotate/btmp`; keep it when the package reports a modified conffile |
 
 ### Check the Compose network gateway
 

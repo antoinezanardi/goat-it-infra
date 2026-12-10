@@ -23,7 +23,7 @@ applied automatically by this repository.
 | `docker/goat-it-docker-prune.timer` | Weekly prune schedule |
 | `journald/99-goat-it.conf` | Persistent journal cap and retention |
 | `journald/README.md` | Journald install, vacuum and verification |
-| `logrotate/btmp` | Failed-login log rotation |
+| `logrotate/btmp` | Failed-login log rotation override; keep it when the package reports a modified conffile |
 | `logrotate/README.md` | Logrotate validation, nginx rotation and btmp archival |
 | `swap/README.md` | 2 GB swap file procedure |
 | `sysctl/99-goat-it.conf` | `vm.swappiness=10` |

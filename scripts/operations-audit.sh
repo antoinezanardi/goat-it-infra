@@ -124,6 +124,8 @@ print_report() {
   else
     printf 'all checks passed, %d warning(s).\n' "${WARNED}"
   fi
+  # Contract with .github/workflows/operations-audit.yml: the workflow uses this
+  # machine-readable count to decide whether to open the ops warning issue.
   printf '<!-- goat-it-audit-warnings:%d -->\n' "${WARNED}"
 }
 

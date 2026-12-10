@@ -45,8 +45,9 @@ fail at 90%), UFW, public listeners, the six application containers' restart cou
 pending reboot age, journald usage, logrotate, dangling Docker objects, the Docker prune record and
 Docker/containerd package updates. A failed check makes the script exit 1 and the workflow keeps at
 most one `ops audit` failure issue open until a run passes; warnings make the workflow keep at most
-one assigned `ops warning` issue open until a run has no warnings. Thresholds are documented in
-`docs/runbook.md`; change both together.
+one assigned `ops warning` issue open until a run has no warnings. The report ends with
+`<!-- goat-it-audit-warnings:N -->`; the workflow reads that marker, so keep it in sync with the
+workflow. Thresholds are documented in `docs/runbook.md`; change both together.
 
 ## Tests
 
