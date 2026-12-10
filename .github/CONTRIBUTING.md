@@ -23,6 +23,8 @@ how to prepare, test and submit changes so they integrate smoothly with the proj
   on preproduction before production.
 - Never commit secrets, real environment values, host addresses, database dumps, TLS material or
   `.htpasswd` files.
+- Follow [`.editorconfig`](../.editorconfig): 2-space indent, LF, final newline; Nginx vhosts keep
+  4 spaces and the Makefile uses tabs.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles.
 - Search existing issues before opening a new one. For security issues, use [SECURITY.md](../SECURITY.md)
   instead of a public issue.

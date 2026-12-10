@@ -87,10 +87,8 @@ ssh <vps-alias> '
 ## 2. Deploy one application image
 
 From an application release, the app workflow triggers `deploy-service.yml` in this repository
-through an app-repository dispatch credential: the API uses a short-lived `goat-it-shepherd`
-installation token; web-admin and web-game use `INFRA_DEPLOY_TOKEN`. Only this
-repository holds the VPS SSH keys. The broker waits for the service deploy and then the app
-workflow runs its public health check.
+through a short-lived `goat-it-shepherd` installation token. Only this repository holds the VPS SSH
+keys. The broker waits for the service deploy and then the app workflow runs its public health check.
 
 Manual break-glass command:
 

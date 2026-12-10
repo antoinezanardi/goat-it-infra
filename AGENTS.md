@@ -122,8 +122,8 @@ make secrets # gitleaks working tree + history
   environment also has a 10-minute wait timer that applies to config deploys, service deploys and
   the nightly audit.
 - App releases trigger `deploy-service.yml`; app repositories dispatch it with a short-lived
-  `goat-it-shepherd` installation token (web-admin and web-game use `INFRA_DEPLOY_TOKEN`) and never
-  receive VPS SSH keys. Only this repository holds the VPS key.
+  `goat-it-shepherd` installation token and never receive VPS SSH keys. Only this repository holds
+  the VPS key.
 - A push to `main` triggers preproduction deployment when it touches
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths

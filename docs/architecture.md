@@ -45,10 +45,9 @@ flowchart LR
 
 - Application images are built and released in the application repositories. This repository
   only decides how they run.
-- An application release triggers `deploy-service.yml` in this repository through an app-repository
-  dispatch credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin
-  and web-game use `INFRA_DEPLOY_TOKEN`. Only this repository holds the VPS SSH
-  keys. The broker syncs the checkout and runs `deploy-service.sh` for one service.
+- An application release triggers `deploy-service.yml` in this repository through a short-lived
+  `goat-it-shepherd` installation token minted by the application workflow. Only this repository
+  holds the VPS SSH keys. The broker syncs the checkout and runs `deploy-service.sh` for one service.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. A failed backup or migration stops before the
   old API container is replaced.

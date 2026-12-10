@@ -123,6 +123,8 @@ host/                     Host-level references (fail2ban, cron, optional sudoer
 docs/                     Architecture, security model, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .githooks/                Local pre-commit / pre-push guards (make hooks)
+.editorconfig             EditorConfig rules (2-space, LF, final newline; vhosts keep 4 spaces)
+.gitleaks.toml            Secret-scanning rules for local and CI scans
 ```
 
 ## <a name="local-checks">✅ Local checks</a>
@@ -217,13 +219,13 @@ deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_W
 
 ### From an application release
 
-An app release triggers `deploy-service.yml` in this repository through an app-repository dispatch
-credential: the API uses a short-lived `goat-it-shepherd` installation token; web-admin and web-game
-use an `INFRA_DEPLOY_TOKEN` secret. The workflow dispatches one service and tag to
-the matching environment, waits for the deploy run, and then the app workflow runs its public health
-check. The broker runs `deploy-broker.sh`, which holds the deploy lock across the checkout sync and
-the deploy, so concurrent releases queue instead of racing the shared checkout. Only this repository
-holds the VPS SSH keys; the manual command above remains for break-glass.
+An app release triggers `deploy-service.yml` in this repository through a short-lived
+`goat-it-shepherd` installation token minted by the application workflow. The workflow dispatches one
+service and tag to the matching environment, waits for the deploy run, and then the app workflow
+runs its public health check. The broker runs `deploy-broker.sh`, which holds the deploy lock across
+the checkout sync and the deploy, so concurrent releases queue instead of racing the shared
+checkout. Only this repository holds the VPS SSH keys; the manual command above remains for
+break-glass.
 
 The broker also publishes a `deploy-summary` artifact on every run: environment, service, requested
 tag, deployed tag and manifest digest, health, migrations, rollback details and the matching audit
@@ -314,9 +316,8 @@ open a public issue with exploit details.
 - Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
   repository.
-- Each application repository needs a broker dispatch credential: the API uses the
-  `goat-it-shepherd` GitHub App with a short-lived installation token; web-admin and web-game use an
-  `INFRA_DEPLOY_TOKEN` secret. Only this repository holds the VPS SSH keys.
+- Each application repository uses the `goat-it-shepherd` GitHub App to mint a short-lived
+  installation token for the broker dispatch. Only this repository holds the VPS SSH keys.
   This repository also mints the same App token for the nightly operations audit, scoped to
   `issues: write` only.
 - The public-repository controls and the production gate are documented in
