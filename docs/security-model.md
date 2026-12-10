@@ -49,6 +49,15 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
   Free, Pro and Team. This repository no longer depends on the GitHub Pro private-repository
   protections, so a Pro lapse does not silently remove its protections.
 
+## SSH access
+
+SSH accepts public keys only: password and keyboard-interactive authentication and root login are
+disabled by a drop-in that sorts before the cloud-init one (`host/ssh/`), and an `sshd` fail2ban jail
+bans repeated failures. The authorized keys are the maintainer key, a recovery key kept in the
+maintainer's password manager, and one deploy key per environment. If SSH is lost, the provider's web
+console accepts the `debian` password, and the provider's rescue mode is the last resort. cloud-init
+writes its drop-in once per instance, so re-check `sshd -T` after any VPS reinstall.
+
 ## Accepted risks
 
 ### The preproduction admin is intentionally unauthenticated
@@ -79,23 +88,14 @@ The host Nginx and Docker daemon are shared with another project. Current docs g
 project name; the warnings to never replace other vhosts, prune Docker or restart the daemon without
 accounting for the other project remain.
 
-### SSH access
-
-SSH accepts public keys only: password and keyboard-interactive authentication and root login are
-disabled by a drop-in that sorts before the cloud-init one (`host/ssh/`), and an `sshd` fail2ban jail
-bans repeated failures. The authorized keys are the maintainer key, a recovery key kept in the
-maintainer's password manager, and one deploy key per environment. If SSH is lost, the provider's web
-console accepts the `debian` password, and the provider's rescue mode is the last resort. cloud-init
-writes its drop-in once per instance, so re-check `sshd -T` after any VPS reinstall.
-
 ## Not covered yet
 
 - The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent). A
   forced-command key restricted to the deploy entrypoints would limit a stolen key.
 - MongoDB has no authentication and the API has no variable to authenticate; the databases share one
   Compose network with the internet-facing applications.
-- The vhosts have no security headers, HSTS or request limiting; the fail2ban filter is captured
-  under `host/`, but jail tuning remains.
+- The vhosts have no security headers, HSTS or request limiting; the `nginx-admin-goat` fail2ban jail
+  bans after a single failure for about four days (see `host/fail2ban/README.md`).
 - Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
   `9.0.8` on both environments. Logs are bounded and `no-new-privileges` is on. No resource limits,
   read-only root filesystems or network segmentation yet.
@@ -109,7 +109,8 @@ Read-only checks:
 ```bash
 ss -tlnp                                   # only 22, 80, 443 (and Docker's 127.0.0.1 ports) listen
 docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
-sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin)'   # both "no"
+sudo sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'     # both "no"; -C applies Match blocks
+sudo sshd -T -C user=debian,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'   # both "no"
 sudo fail2ban-client status                # nginx-admin-goat and sshd jails
 stat -c '%a %U %n' /home/debian/goat-it-secrets/*.env /home/debian/goat-it-secrets/rclone.conf /home/debian/goat-it-secrets   # 600 debian, 700
 stat -c '%a %n' /home/debian/backups/goat-it /home/debian/backups/goat-it/*         # 700

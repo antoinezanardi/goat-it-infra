@@ -1,12 +1,12 @@
-# Managed by the Goat It audit (issue #65). Debian records sshd as ssh.service, so the stock
-# journalmatch (sshd.service) would see nothing; override it here.
+# The stock journalmatch (_SYSTEMD_UNIT=sshd.service + _COMM=sshd) already matches sshd records
+# through _COMM=sshd. Debian's unit is ssh.service, so the unit is named explicitly here.
 [sshd]
-enabled = true
-port = ssh
-backend = systemd
-journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
-maxretry = 3
-findtime = 10m
-bantime = 1h
+enabled           = true
+port              = ssh
+backend           = systemd
+journalmatch      = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
+maxretry          = 3
+findtime          = 10m
+bantime           = 1h
 bantime.increment = true
-bantime.maxtime = 1w
+bantime.maxtime   = 1w

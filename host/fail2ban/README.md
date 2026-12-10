@@ -3,7 +3,7 @@
 `jail.local` is the Goat It admin jail. It references the custom filter `nginx-admin-auth`,
 captured verbatim from the VPS at `filter.d/nginx-admin-auth.conf`.
 
-Install or compare both files with:
+Install or compare the filter and the jail with:
 
 ```bash
 sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
@@ -21,9 +21,10 @@ Do not guess or edit the filter regex; re-capture the live file exactly if it ch
 `../ssh/README.md`), so guessing cannot succeed; the jail reduces log noise and the `MaxStartups`
 pressure that scanner traffic causes.
 
-Debian records sshd in the journal as `ssh.service`, while the stock filter matches `sshd.service`;
-without the `journalmatch` override the jail sees no failure. The host has no `auth.log`, hence
-`backend = systemd`.
+The host has no `auth.log`, hence `backend = systemd`. Debian names the unit `ssh.service`. The stock
+filter's `journalmatch` (`_SYSTEMD_UNIT=sshd.service + _COMM=sshd`) joins its two matches with `+`,
+which is an OR, so it already matches sshd records through `_COMM=sshd`; the local file names the
+unit explicitly.
 
 ```bash
 sudo install -m 0644 host/fail2ban/sshd-hardening.local /etc/fail2ban/jail.d/
@@ -32,12 +33,19 @@ sudo fail2ban-client reload
 sudo fail2ban-client status sshd
 ```
 
-Validate without scanning the whole journal: an unbounded `fail2ban-regex` run against the journal
-exhausted the 3.7 GiB host and caused an outage. Test the regex with one sample line instead, for
-example `fail2ban-regex 'Dec 10 16:30:00 host sshd[1]: Failed password for invalid user x from
-192.0.2.1 port 22 ssh2' sshd`, then check that the "Currently failed" counter of
-`fail2ban-client status sshd` moves. `fail2ban-client set sshd banip 192.0.2.1` followed by `unbanip`
-proves the firewall action.
+Never run `fail2ban-regex` against the whole journal: it can exhaust a small host's memory. Validate in
+three separate steps instead:
+
+1. The regex. Test it on one sample line and read the matched-line count of the result (for example
+   `1 matched`). This runs in its own process and never reaches the running jail:
+   `fail2ban-regex 'Jan  1 00:00:00 host sshd[1]: Failed password for invalid user x from 192.0.2.1 port 22 ssh2' sshd`.
+2. The journal ingestion. `fail2ban-client status sshd` shows the "Currently failed" and "Total failed"
+   counters moving as failed logins arrive. Scanner traffic produces them within minutes; a single
+   controlled failed login from another machine (below `maxretry`) also does.
+3. The firewall action. After `fail2ban-client set sshd banip 192.0.2.1`, check that the address is in
+   the chain with `sudo iptables -S f2b-sshd | grep 192.0.2.1` and that `sudo journalctl -u fail2ban -n 20`
+   shows no action error, then run `fail2ban-client set sshd unbanip 192.0.2.1`. A successful `banip`
+   alone does not prove the firewall rule exists.
 
 ## Review before installing
 

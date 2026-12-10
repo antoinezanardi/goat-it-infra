@@ -54,7 +54,7 @@ This repository owns:
 - Docker Compose stacks for `production` and `preproduction`.
 - The six Goat It Nginx virtual hosts.
 - Deployment, health-check, Nginx apply, MongoDB backup and restore scripts, with tests.
-- Host configuration references for fail2ban, cron and an optional sudoers rule.
+- Host configuration references for SSH, fail2ban, cron and an optional sudoers rule.
 - Validation and config-only deployment workflows.
 
 This repository does **not** own:
@@ -119,7 +119,7 @@ env/                      Committed example files (placeholders only); real file
 nginx/sites-available/    The six Goat It virtual hosts
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
-host/                     Host-level references (fail2ban, cron, optional sudoers)
+host/                     Host-level references (ssh, fail2ban, cron, optional sudoers)
 docs/                     Architecture, security model, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .opencode/                Agent definitions (docs-fetcher, gatekeeper, final-reviewer, receiving-code-review) and the context7 skill
@@ -336,7 +336,7 @@ open a public issue with exploit details.
 - **[Security model](docs/security-model.md)** — threats, controls, accepted risks and known gaps.
 - **[Runbook](docs/runbook.md)** — deploy, rollback, Nginx, secrets, backups, audit, disaster recovery and troubleshooting.
 - **[Scripts guide](scripts/README.md)** — every script, its guarantees and the common commands.
-- **[Host references](host/README.md)** — fail2ban, cron, sudoers and Docker daemon references.
+- **[Host references](host/README.md)** — SSH, fail2ban, cron, sudoers and Docker daemon references.
 - **[Off-site backups](host/backup/README.md)** — B2, age, rclone, alerting and the restore drill.
 - **[Security policy](SECURITY.md)** — supported versions, private reporting and the response target.
 - **[Contributing](.github/CONTRIBUTING.md)** — branch rules, local checks and the security rules for pull requests.

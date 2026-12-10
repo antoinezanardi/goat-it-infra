@@ -601,7 +601,8 @@ issue's details section.
 For a new VPS:
 
 1. Install Docker Engine and the Compose plugin.
-2. Install Nginx, Certbot and fail2ban.
+2. Install Nginx, Certbot and fail2ban, then apply the SSH hardening and the `sshd` jail from
+   `host/ssh/` and `host/fail2ban/`.
 3. Restore DNS and issue/reuse TLS certificates under `/etc/letsencrypt`.
 4. Clone this repository to `/home/debian/goat-it-infra` with the deploy key.
 5. Recreate `/home/debian/goat-it-secrets/*.env` from the off-server secret backup (mode `600`,
