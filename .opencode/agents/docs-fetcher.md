@@ -4,6 +4,10 @@ mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 60
 permissions:
+  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
+  - action: external_directory
+    resource: "*"
+    effect: ask
   - action: edit
     resource: "*"
     effect: deny
@@ -44,7 +48,8 @@ summary.
 - **Never create, modify or delete any file anywhere**, including the repository, `/tmp` and the
   user's home. Do not write probe scripts, caches or scratch files; if a check needs execution,
   report the claim as unverified instead of running a command. A temporary file is still a write
-  and is forbidden.
+  and is forbidden. The only exception is the MemPalace diary entry defined in `AGENTS.md`
+  § MemPalace: it writes to the memory service, never to the repository or a scratch path.
 - **Reading is allowed.** Use the `read`, `glob` and `grep` tools on repository files to resolve
   pinned versions and to understand the problem description; shell execution, `edit` and subagent
   dispatch remain denied.
@@ -55,9 +60,10 @@ summary.
 
 ## Memory (MemPalace)
 
-Canonical wing: `wing_project_goat-it-infra`. Query it at the start for prior decisions about this
-library/tool, and write a diary entry only when the fetch produced a durable learning. The memory
-protocol never blocks the fetch.
+Follow the session protocol in `AGENTS.md` § MemPalace (canonical wing
+`wing_project_goat-it-infra`): query at start, and write a diary entry only when the fetch produced
+a durable learning. The memory write is the only allowed write and never touches the repository.
+The protocol never blocks the fetch.
 
 ## Input / Output
 

@@ -4,6 +4,10 @@ mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 120
 permissions:
+  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
+  - action: external_directory
+    resource: "*"
+    effect: ask
   - action: edit
     resource: "*"
     effect: allow
@@ -11,7 +15,22 @@ permissions:
     resource: "*"
     effect: deny
   - action: shell
-    resource: "make *"
+    resource: "make guards"
+    effect: allow
+  - action: shell
+    resource: "make lint"
+    effect: allow
+  - action: shell
+    resource: "make nginx"
+    effect: allow
+  - action: shell
+    resource: "make test"
+    effect: allow
+  - action: shell
+    resource: "make secrets"
+    effect: allow
+  - action: shell
+    resource: "make check"
     effect: allow
   - action: shell
     resource: "command -v *"
@@ -26,13 +45,13 @@ permissions:
     resource: "git log*"
     effect: allow
   - action: shell
+    resource: "git show *"
+    effect: allow
+  - action: shell
+    resource: "git grep *"
+    effect: allow
+  - action: shell
     resource: "cat *"
-    effect: allow
-  - action: shell
-    resource: "grep *"
-    effect: allow
-  - action: shell
-    resource: "rg *"
     effect: allow
   - action: shell
     resource: "ls *"
@@ -53,7 +72,31 @@ permissions:
     resource: "find * -print"
     effect: allow
   - action: shell
-    resource: "make hooks"
+    resource: "find *-delete*"
+    effect: deny
+  - action: shell
+    resource: "find *-exec*"
+    effect: deny
+  - action: shell
+    resource: "find *-ok*"
+    effect: deny
+  - action: shell
+    resource: "find *-fprint*"
+    effect: deny
+  - action: shell
+    resource: "find *-fls*"
+    effect: deny
+  - action: shell
+    resource: "*production.env*"
+    effect: deny
+  - action: shell
+    resource: "*preproduction.env*"
+    effect: deny
+  - action: shell
+    resource: "*backup.env*"
+    effect: deny
+  - action: shell
+    resource: "*.env *"
     effect: deny
   - action: shell
     resource: "*.env"
@@ -80,67 +123,13 @@ permissions:
     resource: "*`*"
     effect: deny
   - action: shell
-    resource: "*&&*"
+    resource: "*&*"
     effect: deny
   - action: shell
     resource: "*;*"
     effect: deny
   - action: shell
     resource: "git *--output*"
-    effect: deny
-  - action: shell
-    resource: "rm *"
-    effect: deny
-  - action: shell
-    resource: "rmdir *"
-    effect: deny
-  - action: shell
-    resource: "mv *"
-    effect: deny
-  - action: shell
-    resource: "cp *"
-    effect: deny
-  - action: shell
-    resource: "tee *"
-    effect: deny
-  - action: shell
-    resource: "touch *"
-    effect: deny
-  - action: shell
-    resource: "truncate *"
-    effect: deny
-  - action: shell
-    resource: "chmod *"
-    effect: deny
-  - action: shell
-    resource: "chown *"
-    effect: deny
-  - action: shell
-    resource: "ln *"
-    effect: deny
-  - action: shell
-    resource: "install *"
-    effect: deny
-  - action: shell
-    resource: "patch *"
-    effect: deny
-  - action: shell
-    resource: "dd *"
-    effect: deny
-  - action: shell
-    resource: "rsync *"
-    effect: deny
-  - action: shell
-    resource: "mkdir *"
-    effect: deny
-  - action: shell
-    resource: "sed *-i*"
-    effect: deny
-  - action: shell
-    resource: "sed *--in-place*"
-    effect: deny
-  - action: shell
-    resource: "sort *-o *"
     effect: deny
   - action: read
     resource: "*.env"
@@ -201,6 +190,10 @@ first pass.
 (`.github/workflows/validate.yml`). Report it as "not run locally — CI only"; never guess its
 result.
 
+**If a gate cannot run** (missing Docker daemon, missing `jq`/`openssl`/`python3`, or a fix that
+needs the user), mark it `⏭️ not run` with the reason. A not-run gate is not a pass: report the
+overall status as FAIL unless the user explicitly waives that gate.
+
 ## Auto-fix rules
 
 - **Guards:** fix Compose, Nginx and `scripts/lib/common.sh` drift by changing all affected files
@@ -244,8 +237,9 @@ tools are fine. If the docs were not fetched, report the point as unverified rat
 
 ## Memory (MemPalace)
 
-Canonical wing: `wing_project_goat-it-infra`. Query it at the start and write a diary entry only
-when the gate produced a durable learning. The memory protocol never blocks a gate.
+Follow the session protocol in `AGENTS.md` § MemPalace (canonical wing
+`wing_project_goat-it-infra`): query at start, and write a diary entry only when the gate produced a
+durable learning. The protocol never blocks a gate.
 
 ## Report format
 
@@ -255,11 +249,11 @@ when the gate produced a durable learning. The memory protocol never blocks a ga
 Status: PASS | FAIL
 
 Gates executed:
-1. Guards: ✅ | ❌
-2. Lint (ShellCheck + actionlint): ✅ | ❌
-3. Nginx: ✅ | ❌
-4. Tests: ✅ | ❌
-5. Secrets: ✅ | ❌
+1. Guards: ✅ | ❌ | ⏭️ not run (reason)
+2. Lint (ShellCheck + actionlint): ✅ | ❌ | ⏭️ not run (reason)
+3. Nginx: ✅ | ❌ | ⏭️ not run (reason)
+4. Tests: ✅ | ❌ | ⏭️ not run (reason)
+5. Secrets: ✅ | ❌ | ⏭️ not run (reason)
 
 Not run locally:
 - zizmor: CI only (not guessed)

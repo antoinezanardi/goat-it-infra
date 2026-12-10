@@ -4,6 +4,10 @@ mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 300
 permissions:
+  # OpenCode V2 ordered rules; the V1 `permission` map is deprecated and last matching rule wins.
+  - action: external_directory
+    resource: "*"
+    effect: ask
   - action: edit
     resource: "*"
     effect: deny
@@ -59,10 +63,7 @@ permissions:
     resource: "cat *"
     effect: allow
   - action: shell
-    resource: "grep *"
-    effect: allow
-  - action: shell
-    resource: "rg *"
+    resource: "git grep *"
     effect: allow
   - action: shell
     resource: "ls *"
@@ -82,6 +83,18 @@ permissions:
   - action: shell
     resource: "find * -print"
     effect: allow
+  - action: shell
+    resource: "*production.env*"
+    effect: deny
+  - action: shell
+    resource: "*preproduction.env*"
+    effect: deny
+  - action: shell
+    resource: "*backup.env*"
+    effect: deny
+  - action: shell
+    resource: "*.env *"
+    effect: deny
   - action: shell
     resource: "*.env"
     effect: deny
@@ -107,7 +120,7 @@ permissions:
     resource: "*`*"
     effect: deny
   - action: shell
-    resource: "*&&*"
+    resource: "*&*"
     effect: deny
   - action: shell
     resource: "*;*"
@@ -116,13 +129,13 @@ permissions:
     resource: "git *--output*"
     effect: deny
   - action: shell
-    resource: "git branch *-D*"
+    resource: "git branch -D*"
     effect: deny
   - action: shell
-    resource: "git branch *-d*"
+    resource: "git branch -d*"
     effect: deny
   - action: shell
-    resource: "git branch *-m*"
+    resource: "git branch -m*"
     effect: deny
   - action: shell
     resource: "find *-delete*"
@@ -134,58 +147,10 @@ permissions:
     resource: "find *-ok*"
     effect: deny
   - action: shell
-    resource: "rm *"
+    resource: "find *-fprint*"
     effect: deny
   - action: shell
-    resource: "rmdir *"
-    effect: deny
-  - action: shell
-    resource: "mv *"
-    effect: deny
-  - action: shell
-    resource: "cp *"
-    effect: deny
-  - action: shell
-    resource: "tee *"
-    effect: deny
-  - action: shell
-    resource: "touch *"
-    effect: deny
-  - action: shell
-    resource: "truncate *"
-    effect: deny
-  - action: shell
-    resource: "chmod *"
-    effect: deny
-  - action: shell
-    resource: "chown *"
-    effect: deny
-  - action: shell
-    resource: "ln *"
-    effect: deny
-  - action: shell
-    resource: "install *"
-    effect: deny
-  - action: shell
-    resource: "patch *"
-    effect: deny
-  - action: shell
-    resource: "dd *"
-    effect: deny
-  - action: shell
-    resource: "rsync *"
-    effect: deny
-  - action: shell
-    resource: "mkdir *"
-    effect: deny
-  - action: shell
-    resource: "sed *-i*"
-    effect: deny
-  - action: shell
-    resource: "sed *--in-place*"
-    effect: deny
-  - action: shell
-    resource: "sort *-o *"
+    resource: "find *-fls*"
     effect: deny
   - action: read
     resource: "*.env"
@@ -244,9 +209,10 @@ scripts or touch the VPS.
 
 ## Memory (MemPalace)
 
-Canonical wing: `wing_project_goat-it-infra`. Query it before reviewing for prior decisions in this
-area; write a diary entry at the end only when the review produced a durable learning. Memory never
-blocks the review.
+Follow the session protocol in `AGENTS.md` § MemPalace (canonical wing
+`wing_project_goat-it-infra`): query at start for prior decisions in this area, and write a diary
+entry at the end only when the review produced a durable learning. The protocol never blocks the
+review.
 
 ## Nested subagents (read-only helpers)
 
@@ -283,8 +249,9 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   `172.18.0.1` preproduction), and the two environments keep different subnets.
 - **Forwarded headers:** the API vhosts deliberately overwrite `X-Forwarded-For` with
   `$remote_addr`; do not "fix" it.
-- **Probes:** Compose healthchecks use `GET /` (liveness); `scripts/health-check.sh` uses
-  `GET /health` (readiness, includes MongoDB). Keep them distinct.
+- **Probes:** the API Compose healthcheck uses `GET /` (liveness); `scripts/health-check.sh` uses
+  `GET /health` for the API (readiness, includes MongoDB) — keep them distinct. web-admin uses
+  `GET /` in both, and web-game uses `GET /healthz` in both; do not flag those against the API paths.
 - **Nginx scope:** only the six Goat It files in `nginx/sites-available/` are managed; they have no
   `.conf` suffix. Adding or renaming a vhost updates the hardcoded `FILES` list in
   `scripts/apply-nginx.sh` and `scripts/lib/common.sh`.
@@ -374,6 +341,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   any repository script; the gatekeeper owns execution.
 - **Never run** a deploy, backup, restore, Nginx apply, health-check, sync-checkout or
   operations-audit script; never SSH to the VPS.
+- Use the `grep`/`glob`/`read` tools or `git grep` for search; shell `grep`/`rg` are denied so
+  ignored `.env` files cannot be pulled into context.
 - A claim you cannot verify statically is `⚠️ unverified`, never silently omitted and never
   asserted.
 
@@ -430,7 +399,8 @@ holds:
 - `restore-mongodb.sh` can target the live `goat-it` database, or production data can reach
   preproduction;
 - a documented threshold drifts from `scripts/operations-audit.sh`;
-- a non-Goat-It vhost is created, replaced, deleted or omitted from the managed `FILES` list.
+- a Goat It vhost is added, renamed or deleted without updating the managed `FILES` list and
+  `scripts/lib/common.sh`, or a non-Goat-It vhost is added to the managed `FILES` list.
 
 Only a clean report (or Minor-only findings) may yield `Ready to merge` / `Ready with minor
 follow-ups`.

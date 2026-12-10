@@ -25,6 +25,11 @@ that library/tool serves the use case.
 | Docker Compose | the host CLI; not pinned in the repository |
 | certbot, rclone, jq, openssl, python3 | host-only; not pinned in the repository |
 
+0. **Caller-requested version wins:** when the caller explicitly names a target version (for
+   example "nginx 1.26 upgrade guidance"), fetch that version even if the repository pins another
+   one. Report both values and flag the gap: `(pinned: 1.22.1, requested: 1.26.0, fetched: 1.26.0
+   ⚠️ upgrade target)`. Never report the repository pin as an exact match for a different requested
+   version.
 1. **Pinned in the repository:** strip the image digest (`@sha256:...`) and any `v` prefix to keep
    the semantic version. For actions, the `# vX.Y.Z` comment is the pin; the SHA is the immutable
    reference.
