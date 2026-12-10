@@ -45,6 +45,18 @@ make secrets # gitleaks working tree + history
   allow-list for real-looking values. Use `CHANGE_ME` / `*.invalid` or values generated at runtime,
   as `tests/lib.sh` does. Never add a gitleaks allow-list to silence a finding; fix the fixture.
 
+## OpenCode agents
+
+- `.opencode/agents/docs-fetcher.md` — fetches current, version-aware documentation for one library
+  or tool per dispatch (Context7 first, `webfetch` fallback); it never writes.
+- `.opencode/agents/gatekeeper.md` — runs the local gate (`make guards`, `make lint`, `make nginx`,
+  `make test`, `make secrets`) and auto-fixes inside the invariants below; it never deploys.
+- `.opencode/agents/final-reviewer.md` — read-only holistic review of a branch; it never runs the
+  gate and never touches the VPS.
+- **Never answer a library, tool, CLI, directive or version question from training data.** Dispatch
+  `docs-fetcher` for that one library/tool and cite its summary. If it could not fetch, mark the
+  claim unverified. This rule applies to every agent, not only the three above.
+
 ## Cross-file invariants
 
 - `scripts/lib/common.sh` is the single source of per-environment constants: ports (`9696`/`9494`
