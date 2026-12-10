@@ -146,7 +146,7 @@ make secrets # gitleaks working tree + history
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
   are validated but not deployed.
-- The VPS runs nginx 1.22.1 and `scripts/check-nginx.sh` now parses with `nginx:1.22.1-alpine`.
+- The VPS runs nginx 1.22.1 and `scripts/check-nginx.sh` parses with `nginx:1.22.1-alpine`.
   Keep them in sync if the host is upgraded; the container is only for syntax validation.
 
 ## MemPalace (persistent project memory)
@@ -201,8 +201,12 @@ source of the protocol; agent files reference it instead of restating the tools.
   formatting; `Makefile` uses tabs.
 - Commit messages follow Conventional Commits (`feat(scripts): ...`, `fix(scripts): ...`,
   `ci: ...`, `docs: ...`), consistent with the existing log.
+- Docs and reference files are stateless: they describe how the system works now. Do not put issue
+  or PR numbers, incident narratives, audit findings, dates, or words such as "now", "previously"
+  and "after the change" in them. State facts, constraints and procedures; the reason for a past
+  change belongs in the commit message, the PR or the issue.
 - A PR must not touch the VPS itself; VPS-touching steps stay in the runbook. Update
   `README.md`, `docs/runbook.md` and `scripts/README.md` when behavior changes.
 - `host/` files are references only; no script or workflow applies them. Don't install them
-  speculatively. The fail2ban filter is captured under `host/fail2ban/`; jail tuning remains a
-  hardening item.
+  speculatively. The fail2ban jails and filter are captured under `host/fail2ban/`; tuning the
+  `nginx-admin-goat` jail is a hardening item.

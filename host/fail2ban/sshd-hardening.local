@@ -1,0 +1,12 @@
+# The stock journalmatch (_SYSTEMD_UNIT=sshd.service + _COMM=sshd) already matches sshd records
+# through _COMM=sshd. Debian's unit is ssh.service, so the unit is named explicitly here.
+[sshd]
+enabled           = true
+port              = ssh
+backend           = systemd
+journalmatch      = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
+maxretry          = 3
+findtime          = 10m
+bantime           = 1h
+bantime.increment = true
+bantime.maxtime   = 1w
