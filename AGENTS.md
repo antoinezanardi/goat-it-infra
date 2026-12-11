@@ -129,7 +129,9 @@ make secrets # gitleaks working tree + history
   `REJECTED reason=...` without the rejected value.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
-  deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.
+  deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate. A stack
+  deploy with no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up
+  and migrates it before the rest of the stack; an API service deploy refuses that situation.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`; the broker requires
   `--require-tip` for production and refuses each guard with an audited reason. Don't bypass them.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly

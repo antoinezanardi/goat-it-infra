@@ -21,6 +21,9 @@ The jail bans after 3 failures in 10 minutes for 1 hour. `bantime.increment` dou
 repeated offender up to `bantime.maxtime` (one week), and loopback is never banned. `backend = auto`
 is correct for a file-backed jail; the `systemd` backend ignores `logpath`.
 
+The action bans on `http,https` for the whole host, so an address banned here also cannot reach the
+co-located project; the filter itself only reads the Goat It admin error log.
+
 Install or compare the filter and the jail with:
 
 ```bash

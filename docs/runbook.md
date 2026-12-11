@@ -201,10 +201,12 @@ that predates the bundled migration runner cannot be deployed through these scri
 fix or the verified backup instead.
 
 A first boot has no MongoDB container. `deploy-stack.sh` audits
-`migrate skipped env=<environment> reason=no-mongodb-container` and skips the backup and migrations
-so the stack can be created; an existing but unhealthy container still stops it. An `api` service
-deploy refuses the same situation (`migrate refused ... reason=no-mongodb-container`) because the
-API needs MongoDB: run `deploy-stack.sh` first.
+`migrate skipped env=<environment> reason=no-mongodb-container`, starts only MongoDB, calls the
+migration helper again (which takes the first backup and applies the initial migrations against the
+now-healthy database), and only then starts the rest of the stack. An existing but unhealthy
+container still stops it. An `api` service deploy refuses the same situation
+(`migrate refused ... reason=no-mongodb-container`) because the API needs MongoDB: run
+`deploy-stack.sh` first.
 
 ## 3. Health checks
 
@@ -253,18 +255,20 @@ sudo ./scripts/apply-nginx.sh --only admin.staging.goat-it.fr
 sudo ./scripts/apply-nginx.sh --only admin.goat-it.fr
 ```
 
-An unknown `--only` name exits `2`; the source-file validation, lock, backup, `nginx -t` and rollback
-still run for the selected files.
+An unknown `--only` name exits `2`; the source-file validation still checks all six sources, while
+the lock, backup, `nginx -t` and rollback cover the selected files. A `--only` snapshot under
+`/var/backups/goat-it-nginx/` contains only the selected files.
 
 The script:
 
 - validates that all six source files exist and takes a lock;
-- backs up the current `sites-available` files under `/var/backups/goat-it-nginx/`;
+- backs up the selected current `sites-available` files under `/var/backups/goat-it-nginx/`;
 - installs the repository versions;
 - recreates the `sites-enabled` symlinks;
 - runs `nginx -t`;
 - reloads Nginx only if the test passes;
 - restores the previous files and reloads on failure (a regression test covers this);
+- keeps the ten most recent snapshots;
 - refuses to replace a non-symlink in `sites-enabled`;
 - never touches vhosts outside the Goat It list.
 
@@ -470,8 +474,9 @@ Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpas
 
 Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`, files `600`),
 verified with `gzip -t`, then pruned by age and count after the new backup is verified:
-production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. Override with
-`GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT`. Each archive has a sidecar
+production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. `GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT` are process environment
+variables (for example in the cron wrapper); `backup.env` accepts only the off-site keys listed
+below. Each archive has a sidecar
 (`<archive>.json`) with the environment, database, size, sha256 and creation time; the sidecar is
 pruned with its archive.
 

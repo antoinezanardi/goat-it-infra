@@ -20,6 +20,10 @@ readonly APP_SERVICES=(api web-admin web-game)
 # Set by migrate_api: 0 when no migration was pending, N when N migrations were applied, -1 when
 # the status output could not be parsed (an automatic rollback must then be skipped).
 MIGRATIONS_APPLIED=0
+# Set by migrate_api when the MongoDB container is absent and --allow-first-boot was used. The caller
+# starts MongoDB alone and calls migrate_api again so the first backup and migrations still run before
+# the rest of the stack is created.
+MIGRATIONS_SKIPPED_NO_MONGODB=0
 
 die() {
   echo "Error: $*" >&2
@@ -223,7 +227,7 @@ acquire_lock() {
       if [[ -n "${context}" ]]; then
         audit "lock timeout context=${context} lock=${lock_file} waited=${waited}s"
       fi
-      die "Timed out after ${timeout}s waiting for ${lock_file}; another deploy is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
+      die "Timed out after ${timeout}s waiting for ${lock_file}; another operation is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
     fi
   fi
   waited=$(( $(date +%s) - start ))
@@ -429,11 +433,13 @@ verify_production_image_digests() {
 # Sets MIGRATIONS_APPLIED for the caller: 0 when nothing was pending, N when N migrations were
 # applied, -1 when the status output could not be parsed.
 #
-# With --allow-first-boot, an absent MongoDB container is a fresh host: the backup and migration are
-# skipped and audited, and the caller continues to create the stack. An existing but unhealthy
-# container still stops the deploy, and a service deploy never takes the first-boot path.
+# With --allow-first-boot, an absent MongoDB container returns early and sets
+# MIGRATIONS_SKIPPED_NO_MONGODB=1; the caller starts MongoDB alone and calls migrate_api again so the
+# first backup and migrations still run before the rest of the stack is created. An existing but
+# unhealthy container still stops the deploy, and a service deploy never takes the first-boot path.
 migrate_api() {
   local allow_first_boot=0 api_image mongo_health status_output pending containers
+  MIGRATIONS_SKIPPED_NO_MONGODB=0
   case "${1:-}" in
     "" | --service)
       ;;
@@ -458,6 +464,7 @@ migrate_api() {
     if ! grep -Fxq "${MONGO_CONTAINER}" <<< "${containers}"; then
       if [[ "${allow_first_boot}" -eq 1 ]]; then
         audit "migrate skipped env=${ENVIRONMENT} reason=no-mongodb-container"
+        MIGRATIONS_SKIPPED_NO_MONGODB=1
         return 0
       fi
       audit "migrate refused env=${ENVIRONMENT} reason=no-mongodb-container"

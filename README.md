@@ -205,7 +205,9 @@ secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 pending API migrations, runs `docker compose up -d --remove-orphans`, and checks health. It does
 **not** pull images (unless you pass `--pull`, which pulls only `api`, `web-admin` and `web-game`,
 never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
-failed backup or migration stops the deploy before the API is recreated.
+failed backup or migration stops the deploy before the API is recreated. On a host with no MongoDB
+container, the script audits the first-boot probe, starts MongoDB alone, then takes the first backup
+and applies the initial migrations before starting the rest of the stack.
 
 In production, the script also refuses an app tag that is not `vX.Y.Z` and a recorded image digest
 that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check).

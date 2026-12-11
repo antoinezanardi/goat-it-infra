@@ -1,6 +1,6 @@
 # The zone must be declared in the http context. This file is included from sites-enabled inside
-# http. A cold admin page load measured 43 same-origin requests (32 JS, 4 fonts, 3 API, 1 image);
-# burst 80 keeps it working while a 1r/s sustained rate throttles bots.
+# http. A cold admin page load measured 43 same-origin requests (1 HTML, 32 JS, 2 CSS, 4 fonts,
+# 3 API, 1 image); burst 80 keeps it working while a 1r/s sustained rate throttles bots.
 limit_req_zone $binary_remote_addr zone=admin_prod_limit:10m rate=1r/s;
 
 server {

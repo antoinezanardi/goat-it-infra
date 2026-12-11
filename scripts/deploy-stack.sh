@@ -97,6 +97,12 @@ if [[ "${ENVIRONMENT}" == "production" ]]; then
   verify_production_image_digests
 fi
 migrate_api --allow-first-boot
+if [[ "${MIGRATIONS_SKIPPED_NO_MONGODB}" -eq 1 ]]; then
+  # Fresh host: create MongoDB alone first, then take the first backup and apply the initial
+  # migrations before the API is started against an empty schema.
+  "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 120 mongodb
+  migrate_api
+fi
 "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180
 "${COMPOSE[@]}" ps
 "${SCRIPT_DIR}/health-check.sh" "${ENVIRONMENT}"

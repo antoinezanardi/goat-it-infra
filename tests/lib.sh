@@ -118,18 +118,26 @@ if [[ "$1" == "compose" && "$*" == *" up -d --no-deps "* && "${FAKE_TRACK_IMAGES
   fi
 fi
 
+# A first-boot stack deploy starts MongoDB alone before the full stack. Make the fake container
+# appear after that command so the follow-up migrate_api call exercises the real first-boot path.
+if [[ "$1" == "compose" && "$*" == *" up -d --no-deps "* && "${!#}" == "mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" ]]; then
+  : > "${SANDBOX}/mongo-started"
+fi
+
 # docker ps used to distinguish an absent container from an inspect failure.
 if [[ "$1" == "ps" && "$*" == *"--filter"* ]]; then
   [[ "${FAKE_DOCKER_PS_FAIL:-0}" == "1" ]] && exit 1
-  if [[ "$*" == *"goat-it-mongodb-"* && "${FAKE_NO_MONGO_CONTAINER:-0}" != "1" ]]; then
-    echo "${FAKE_MONGO_NAME:-goat-it-mongodb-production}"
+  if [[ "$*" == *"goat-it-mongodb-"* ]]; then
+    if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" != "1" || -e "${SANDBOX}/mongo-started" ]]; then
+      echo "${FAKE_MONGO_NAME:-goat-it-mongodb-production}"
+    fi
   fi
   exit 0
 fi
 
 # compose ps -q <service>
 if [[ "$1" == "compose" && "$*" == *" ps -q "* ]]; then
-  if [[ "$*" == *" ps -q mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" ]]; then
+  if [[ "$*" == *" ps -q mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
     exit 0
   fi
   echo "cid-${!#}"
@@ -161,7 +169,10 @@ if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
 fi
 
 if [[ "$1" == "inspect" && "$*" == *"State.Health.Status"* ]]; then
-  if [[ "$*" == *"goat-it-mongodb-"* && ( "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" || "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ) ]]; then
+  if [[ "$*" == *"goat-it-mongodb-"* && "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
+  if [[ "$*" == *"goat-it-mongodb-"* && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
     exit 1
   fi
   echo "healthy"
@@ -173,7 +184,8 @@ if [[ "$1" == "inspect" ]]; then
   container="${!#}"
   case "${container}" in
     goat-it-mongodb-* | cid-mongodb)
-      if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" || "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]]; then
+      [[ "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]] && exit 1
+      if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
         exit 1
       fi
       image="${FAKE_MONGO_IMAGE:-mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b}"

@@ -84,8 +84,9 @@ sudo install -m 0644 host/logrotate/goat-it-backups /etc/logrotate.d/goat-it-bac
 ```
 
 The backup wrapper refuses to run while its `ALERT_EMAIL` is still `CHANGE_ME@example.invalid`, so a
-reinstall fails loudly instead of dropping failure mail. Set `ALERT_EMAIL` before installing it. The
-VPS already runs a configured copy at `/home/debian/goat-it-secrets/backup-alert.sh`.
+reinstall fails loudly instead of dropping failure mail. Install it, then set `ALERT_EMAIL` in the
+installed file before the first run. The VPS already runs a configured copy at
+`/home/debian/goat-it-secrets/backup-alert.sh`.
 
 Then edit `backup.env` and `rclone.conf`, and check the result:
 

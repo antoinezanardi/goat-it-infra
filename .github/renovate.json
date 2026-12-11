@@ -62,16 +62,18 @@
       "matchStrings": [
         "(?<depName>nginx|debian|koalaman/shellcheck|rhysd/actionlint|zricethezav/gitleaks):(?<currentValue>[A-Za-z0-9._-]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
       ],
-      "datasourceTemplate": "docker"
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
     },
     {
       "customType": "regex",
-      "description": "gitleaks CLI version used by the gitleaks-action in CI.",
+      "description": "gitleaks CLI version used by the gitleaks-action in CI and by the pre-commit hook.",
       "managerFilePatterns": [
-        "/^\\.github\\/workflows\\/validate\\.yml$/"
+        "/^\\.github\\/workflows\\/validate\\.yml$/",
+        "/^scripts\\/lib\\/images\\.sh$/"
       ],
       "matchStrings": [
-        "GITLEAKS_VERSION:\\s*[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?"
+        "GITLEAKS_VERSION[:=]\\s*[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?"
       ],
       "depNameTemplate": "gitleaks/gitleaks",
       "datasourceTemplate": "github-releases"
