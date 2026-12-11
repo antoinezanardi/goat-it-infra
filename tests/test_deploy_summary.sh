@@ -69,6 +69,7 @@ assert_contains "$(jq -r '.rollback.result' "${OUTPUT}")" "success" "records the
 assert_contains "$(jq -r '.rollback.failed_ref' "${OUTPUT}")" "v1.27.2@sha256:bad" "records the failed reference"
 assert_contains "$(jq -r '.rollback.recovered_tag' "${OUTPUT}")" "v1.27.1" "records the recovered tag"
 assert_contains "$(jq -r '.rollback.recovered_digest' "${OUTPUT}")" "sha256:good" "records the recovered digest"
+assert_contains "$(jq -r '.deployed_tag' "${OUTPUT}")" "null" "does not claim the failed tag as deployed"
 
 echo "- filters to the caller correlation id"
 AUDIT_CONTENT="${AUDIT_CONTENT}"$'\n'"2026-12-09T02:00:00Z user=debian deploy-broker start env=production kind=service target=api commit=cccccccccccccccccccccccccccccccccccccccc correlation=test-other"$'\n'"2026-12-09T02:00:01Z user=debian deploy-broker ok env=production kind=service target=api commit=cccccccccccccccccccccccccccccccccccccccc correlation=test-other"
@@ -82,6 +83,59 @@ else
   ko "excludes another correlation segment (found test-other)"
 fi
 
+echo "- a failed stack segment is bounded"
+AUDIT_CONTENT="$(cat <<'AUDIT'
+2026-12-09T03:00:00Z user=debian deploy-broker start env=production kind=stack target=stack commit=dddddddddddddddddddddddddddddddddddddddd correlation=test-stack
+2026-12-09T03:00:01Z user=debian deploy-stack start env=production commit=dddddddddddd pull=0
+2026-12-09T03:00:02Z user=debian deploy-broker FAILED env=production kind=stack target=stack step=deploy status=1 commit=dddddddddddddddddddddddddddddddddddddddd correlation=test-stack
+2026-12-09T03:00:03Z user=debian deploy-broker start env=production kind=service target=api commit=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee correlation=test-next
+AUDIT
+)"
+export AUDIT_CONTENT
+export ENVIRONMENT=production
+export SERVICE=stack
+export REQUESTED_TAG=n/a
+export CORRELATION_ID=test-stack
+export BROKER_RESULT=failure
+export BROKER_RUN_URL=https://example.invalid/run/stack
+reset_summary
+run_summary
+assert_status 0 "${STATUS}" "builds a failed stack summary"
+assert_contains "$(cat "${OUTPUT}")" "deploy-broker FAILED env=production kind=stack" "keeps the failed stack line in the segment"
+assert_contains "$(jq -r '.result' "${OUTPUT}")" "failure" "records the failed stack result"
+if jq -e '.audit_lines | map(select(contains("test-next"))) | length == 0' "${OUTPUT}" > /dev/null; then
+  ok "does not leak the next segment into a failed stack summary"
+else
+  ko "does not leak the next segment into a failed stack summary (found test-next)"
+fi
+
+echo "- a correlation id is matched exactly, not as a prefix"
+AUDIT_CONTENT="$(cat <<'AUDIT'
+2026-12-09T02:30:00Z user=debian deploy-broker start env=production kind=service target=api commit=ffffffffffffffffffffffffffffffffffffffff correlation=test-prefix-10
+2026-12-09T02:30:01Z user=debian deploy-service ok env=production service=api tag=v1.0.0 digest=sha256:aaaa correlation=test-prefix-10
+2026-12-09T02:30:02Z user=debian deploy-broker ok env=production kind=service target=api commit=ffffffffffffffffffffffffffffffffffffffff correlation=test-prefix-10
+2026-12-09T02:31:00Z user=debian deploy-broker start env=production kind=service target=api commit=gggggggggggggggggggggggggggggggggggggggg correlation=test-prefix-1
+2026-12-09T02:31:01Z user=debian deploy-service ok env=production service=api tag=v1.0.1 digest=sha256:bbbb correlation=test-prefix-1
+2026-12-09T02:31:02Z user=debian deploy-broker ok env=production kind=service target=api commit=gggggggggggggggggggggggggggggggggggggggg correlation=test-prefix-1
+AUDIT
+)"
+export AUDIT_CONTENT
+export SERVICE=api
+export CORRELATION_ID=test-prefix-1
+export REQUESTED_TAG=v1.0.1
+export BROKER_RESULT=success
+export BROKER_RUN_URL=https://example.invalid/run/prefix
+reset_summary
+run_summary
+assert_status 0 "${STATUS}" "builds a prefix-collision summary"
+assert_contains "$(jq -r '.deployed_tag' "${OUTPUT}")" "v1.0.1" "keeps the exact correlation segment"
+assert_contains "$(jq -r '.digest' "${OUTPUT}")" "sha256:bbbb" "extracts the digest from the exact segment"
+if jq -e '.audit_lines | map(select(contains("test-prefix-10"))) | length == 0' "${OUTPUT}" > /dev/null; then
+  ok "does not match a longer correlation id with the same prefix"
+else
+  ko "does not match a longer correlation id with the same prefix (found test-prefix-10)"
+fi
+
 echo "- missing audit segment"
 export AUDIT_CONTENT=""
 export CORRELATION_ID=test-missing
@@ -90,7 +144,9 @@ export BROKER_RUN_URL=https://example.invalid/run/missing
 reset_summary
 run_summary
 assert_status 0 "${STATUS}" "builds a summary without an audit segment"
-assert_contains "$(jq -r '.result' "${OUTPUT}")" "failure" "records the failure result"
+assert_contains "$(jq -r '.result' "${OUTPUT}")" "unknown" "records an unknown result without a segment"
+assert_contains "$(jq -r '.health' "${OUTPUT}")" "unknown" "records an unknown health without a segment"
+assert_contains "$(jq -r '.deployed_tag' "${OUTPUT}")" "null" "does not claim a deployed tag without a segment"
 assert_contains "$(jq -r '.digest' "${OUTPUT}")" "null" "records no digest"
 assert_contains "$(jq -r '.error' "${OUTPUT}")" "broker audit segment not found" "records the missing segment"
 if jq -e '.audit_lines | length == 0' "${OUTPUT}" > /dev/null; then

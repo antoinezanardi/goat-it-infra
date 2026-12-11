@@ -51,6 +51,7 @@ jobs:
           SERVICE: ${{ inputs.service }}
           TAG: ${{ inputs.tag }}
           CORRELATION_ID: ${{ inputs.correlation_id }}
+          INFRA_DEPLOY_ENABLED: ${{ vars.INFRA_DEPLOY_ENABLED }}
         run: |
           case "$ENVIRONMENT" in
             production | preproduction) ;;
@@ -61,18 +62,25 @@ jobs:
             *) echo "::error::Unsupported service: $SERVICE"; exit 1 ;;
           esac
           if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
-            echo "::error::Invalid image tag: $TAG"
+            echo "::error::Invalid image tag."
+            exit 1
+          fi
+          if [[ "$ENVIRONMENT" == "production" && ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Production image tags must use the vX.Y.Z release format."
             exit 1
           fi
           if [[ ! "$CORRELATION_ID" =~ ^[A-Za-z0-9._/-]{1,160}$ ]]; then
             echo "::error::Invalid correlation_id"
             exit 1
           fi
+          if [[ "$INFRA_DEPLOY_ENABLED" != "true" ]]; then
+            echo "::notice::Deployments are paused (INFRA_DEPLOY_ENABLED is not true); the deploy jobs will be skipped."
+          fi
 
   deploy-preproduction:
     name: Deploy to preproduction 🚀
     needs: validate-inputs
-    if: inputs.environment == 'preproduction' && github.ref == 'refs/heads/main'
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && inputs.environment == 'preproduction' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment:
@@ -116,7 +124,7 @@ jobs:
   deploy-production:
     name: Deploy to production 🚀
     needs: validate-inputs
-    if: inputs.environment == 'production' && github.ref == 'refs/heads/main'
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && inputs.environment == 'production' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment:

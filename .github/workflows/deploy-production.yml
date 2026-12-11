@@ -65,4 +65,4 @@ jobs:
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           # Typed-SHA confirmation (validated above); the VPS also requires it to be the tip of main.
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ inputs.sha }} production stack
+            GOAT_IT_DEPLOY_CORRELATION_ID=infra-${{ github.run_id }}-${{ github.run_attempt }} /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ inputs.sha }} production stack

@@ -95,29 +95,41 @@ make secrets # gitleaks working tree + history
   workstation.
 - `scripts/deploy-stack.sh <env>` applies configuration with
   `up -d --remove-orphans --wait --wait-timeout 180`; it never runs `down`. It does not pull images
-  unless `--pull`, and `--pull` never pulls MongoDB.
+  unless `--pull`, and `--pull` never pulls MongoDB. In production it also refuses a non-`vX.Y.Z`
+  app tag and a recorded digest that no longer matches the local image
+  (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides). In both environments it refuses an unplanned MongoDB
+  image change (`GOAT_IT_ALLOW_MONGODB_CHANGE=1` overrides).
 - `scripts/deploy-service.sh <env> <api|web-admin|web-game> [tag]` deploys one application image
-  with `up -d --no-deps --wait --wait-timeout 180` and records the healthy tag in
-  `/home/debian/goat-it-state/<env>.images.env`; later config deploys load that state so a rollback
-  is not silently reverted.
+  with `up -d --no-deps --wait --wait-timeout 180` and records the healthy tag and its registry
+  digest in `/home/debian/goat-it-state/<env>.images.env`; later config deploys load that state so a
+  rollback is not silently reverted. A production config deploy also refuses a recorded digest that
+  no longer matches the local image, so a moved tag cannot change a production image; preproduction
+  keeps development tags and does not check the recorded digest. Production only accepts `vX.Y.Z`.
 - A failed service-deploy gate (`up --wait` or `health-check.sh`) redeploys the previously running
-  image for that service only, pinned to its registry digest, once, then re-checks health. The
-  broker run stays red and `<env>.images.env` is not updated. API deploys that applied a migration
-  skip the automatic rollback and audit `rollback skipped reason=migrations-applied`.
+  image for that service only, pinned to its registry digest, once, then re-checks health. A
+  digest-pinned previous reference is parsed, so a failed deploy after a rollback still rolls back.
+  The broker run stays red and `<env>.images.env` is not updated. API deploys that applied a
+  migration skip the automatic rollback and audit `rollback skipped reason=migrations-applied` (or
+  `reason=migrations-status-unknown` when the status could not be parsed).
 - The broker runs `scripts/deploy-broker.sh`, which holds the deploy lock across
   `sync-checkout.sh` and the deploy so the shared checkout cannot change mid-deploy. A second run
   waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s); the wait/timeout is audited. Production
-  and preproduction serialize; there is no strict priority.
+  and preproduction serialize; there is no strict priority. Only the deploy lock is bypassed for
+  descendants, the per-environment backup lock is always taken, and the broker passes the deploy-lock
+  descriptor to its direct workers, which hold it until they exit, while external hooks close it.
+  Production requires `--require-tip`; the audited break-glass is `GOAT_IT_DEPLOY_ALLOW_NON_TIP=1`.
 - The broker audits the caller correlation ID (`GOAT_IT_DEPLOY_CORRELATION_ID`) and publishes a
-  `deploy-summary` artifact (`deploy-summary.json`) on every run: environment, service, requested
-  tag, deployed digest, health, migrations, rollback and the matching audit lines.
-  `deploy-service.sh` audits the target digest on success. The VPS `deploy-history.log` remains the
-  source of truth; the artifact is a best-effort mirror consumed by the app repositories.
+  `deploy-summary` artifact (`deploy-summary.json`) on every service deploy: environment, service,
+  requested tag, deployed digest, health, migrations, rollback and the matching audit lines.
+  Config deploys do not publish it. `deploy-service.sh` audits the target digest on success and
+  records the state. The VPS `deploy-history.log` remains the source of truth; the artifact is a
+  best-effort mirror consumed by the app repositories. Security refusals are audited as
+  `REJECTED reason=...` without the rejected value.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
   deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.
-- `scripts/sync-checkout.sh` accepts only commits on `origin/main`, and production requires
-  `--require-tip`. Don't bypass these guards.
+- `scripts/sync-checkout.sh` accepts only commits on `origin/main`; the broker requires
+  `--require-tip` for production and refuses each guard with an audited reason. Don't bypass them.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly
   (04:37 UTC; the production wait timer starts the job around 04:47 UTC) and on demand. It is
   read-only, uses the `goat-it-shepherd` token only for `issues: write`, and keeps at most one open
@@ -136,14 +148,20 @@ make secrets # gitleaks working tree + history
 ## CI and workflow rules
 
 - `${{ }}` must stay out of `run:` bodies; `scripts/check-workflow-run-expressions.py` fails
-  otherwise. Pass expressions through `env:` or `with:`.
+  otherwise. Pass expressions through `env:` or `with:`. Every job that invokes `deploy-broker.sh`
+  must gate on `vars.INFRA_DEPLOY_ENABLED == 'true'` in its job-level `if:`;
+  `scripts/check-workflow-deploy-guards.py` enforces it, and the read-only operations audit is
+  exempt because it does not use the broker.
 - Pin GitHub Actions by full commit SHA (repository setting `sha_pinning_required` is on); Renovate
   updates pins. `zizmor` audits workflows at medium severity.
 - Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
-  `true` (it is currently enabled; set it to `false` to pause). Production is a manual dispatch
-  requiring the full 40-character tip SHA; never add an automatic production deploy. The production
-  environment also has a 10-minute wait timer that applies to config deploys, service deploys and
-  the nightly audit.
+  `true` (it is currently enabled; set it to `false` to pause config and service deploys; the
+  nightly audit keeps running). A paused service dispatch is accepted and its deploy jobs are
+  skipped, and GitHub reports a skipped job as successful, so the VPS history is the source of
+  truth. Production config deploys are a manual dispatch requiring the full 40-character tip SHA;
+  production service deploys are release-driven and only accept `vX.Y.Z`. Never add an automatic
+  production config deploy. The production environment also has a 10-minute wait timer that applies
+  to config deploys, service deploys and the nightly audit.
 - App releases trigger `deploy-service.yml`; app repositories dispatch it with a short-lived
   `goat-it-shepherd` installation token and never receive VPS SSH keys. Only this repository holds
   the VPS key.
@@ -151,8 +169,9 @@ make secrets # gitleaks working tree + history
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
   are validated but not deployed.
-- The VPS runs nginx 1.22.1 and `scripts/check-nginx.sh` parses with `nginx:1.22.1-alpine`.
-  Keep them in sync if the host is upgraded; the container is only for syntax validation.
+- The VPS runs nginx 1.22.1; `scripts/check-nginx.sh` parses the vhosts with a pinned nginx image
+  that Renovate updates and that can differ from the host package. The container is only for syntax
+  validation; check `nginx -v` on the VPS when bumping the image.
 
 ## MemPalace (persistent project memory)
 

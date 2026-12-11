@@ -7,10 +7,10 @@ All scripts assume the server layout described in the [repository README](../REA
 | `apply-nginx.sh` | Install the six Goat It vhosts, validate with `nginx -t`, reload and roll back on failure |
 | `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive, prune by age and count, and run the encrypted off-site hook and dead-man's switch configured in the VPS-only `backup.env` |
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
-| `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; `--pull` also pulls the three application images (never MongoDB) |
-| `deploy-service.sh` | Pull and recreate one application service; API deploys also back up and migrate first; a failed post-deploy gate redeploys the previous digest-pinned image once; optional image tag |
-| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; audits the caller correlation ID; used by the broker workflows |
-| `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment |
+| `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; validates `vX.Y.Z` tags and recorded digests in production; refuses an unplanned MongoDB image change in either environment; `--pull` also pulls the three application images (never MongoDB) |
+| `deploy-service.sh` | Pull and recreate one application service; production only accepts `vX.Y.Z`; API deploys also back up and migrate first; a failed post-deploy gate redeploys the previous digest-pinned image once; records the healthy tag and digest |
+| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; requires `--require-tip` for production; audits the caller correlation ID and every rejection; used by the broker workflows |
+| `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment; reports `unknown` when no segment exists |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
 | `operations-audit.sh` | Nightly read-only audit: health, TLS, off-site backups, disk, UFW filtering state, public listeners, swap, memory pressure, reboot age, journald, logrotate, Docker disk/prune/updates and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` and `--simulate-warning` test the issue paths) |
 | `report-operations-audit.sh` | CI helper: maintain the `ops audit` and `ops warning` issues from one audit run (markers, reopen/close, maintainer comment and retry); called by `.github/workflows/operations-audit.yml` |
@@ -21,22 +21,25 @@ All scripts assume the server layout described in the [repository README](../REA
 | `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings) |
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants, and the `migrate_api` helper (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
+| `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
 
 `fetch-pr-review-threads.sh` runs on a workstation, not on the VPS: it needs an authenticated `gh`
 and is used by the `receiving-code-review` agent.
 
 ## Guarantees shared by the deploy scripts
 
-- The secrets file must be mode `600`/`400`, owned by the caller, in a directory others cannot write; otherwise the script stops.
+- The secrets file must be mode `600`/`400`, owned by the caller, in a directory others cannot write; otherwise the script stops. Security refusals append a `REJECTED reason=...` line to the deploy history without the rejected value.
 - Example placeholder values (`CHANGE_ME`, ...) are refused; variable names are reported, never values.
-- A global lock (`$STATE_DIR/deploy.lock`) serialises deploys. A second caller waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) instead of failing at once; `lock waiting`, `lock acquired … waited=Ns` and `lock timeout` are audited. `deploy-broker.sh` holds the lock across `sync-checkout.sh` and the deploy, so the shared checkout cannot change mid-deploy; the inner scripts skip it through `GOAT_IT_DEPLOY_LOCK_HELD=1`.
-- Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image IDs before/after).
-- `deploy-service.sh` records a healthy deployed tag in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep it instead of reverting to the tag in the secrets file.
+- A global lock (`$STATE_DIR/deploy.lock`) serialises deploys. A second caller waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) instead of failing at once; `lock waiting`, `lock acquired … waited=Ns` and `lock timeout` are audited. `deploy-broker.sh` holds the lock across `sync-checkout.sh` and the deploy, so the shared checkout cannot change mid-deploy; the inner scripts skip it through `GOAT_IT_DEPLOY_LOCK_HELD=1`. Only the deploy lock is bypassed: the per-environment backup lock is always taken, and the broker passes the descriptor to its direct workers so the lock survives a broker exit.
+- Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image references before/after, refusals and correlation).
+- `deploy-service.sh` records a healthy deployed tag and its registry digest in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep them instead of reverting to the tag in the secrets file. A production config deploy refuses a recorded digest that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides it), and a production service deploy refuses to run when the target digest cannot be resolved.
+- Production only accepts `vX.Y.Z` app tags. The workflow, the broker and both deploy scripts enforce it; preproduction keeps development tags.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB health, run `backup-mongodb.sh`, then apply `migrate-mongo status/up` in a one-off API container before recreating the API. A failed backup or migration stops the deploy and leaves the previous API running. `web-admin` and `web-game` deploys never run migrations.
+- `deploy-stack.sh` refuses a Compose MongoDB image change unless `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set; the planned procedure is in the runbook.
 - Both deploy scripts run `docker compose up` with `--wait --wait-timeout 180`; a container that never becomes healthy fails the deploy.
 - `backup-mongodb.sh` prunes by age (14 days production, 7 preproduction) and count (50/14) only after the new archive is verified; a lock prevents overlapping backups for the same environment.
 - `backup-mongodb.sh` also loads `/home/debian/goat-it-secrets/backup.env` (mode `600`/`400`, outside the repository) when it exists, so cron, deploy-triggered and manual backups share the same off-site hook and dead-man's switch. Only an allow-list of keys is accepted; unknown keys, placeholders and unsafe permissions stop the backup. Without the file, backups stay local.
-- `deploy-service.sh` captures the running image before pulling. If `up --wait` or `health-check.sh` fails, it redeploys that image for the affected service only, pinned to its registry digest, re-checks health and exits non-zero; the state file is not updated. API deploys that applied a migration skip the rollback (`rollback skipped reason=migrations-applied`). `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default 180) bounds both waits.
+- `deploy-service.sh` captures the running image before pulling. If `up --wait` or `health-check.sh` fails, it redeploys that image for the affected service only, pinned to its registry digest, re-checks health and exits non-zero; the state file is not updated. A digest-pinned previous reference is parsed and remains a valid rollback target. API deploys that applied a migration skip the rollback (`rollback skipped reason=migrations-applied`; `reason=migrations-status-unknown` when the status could not be parsed). `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default 180) bounds both waits.
 
 `GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
 
@@ -63,7 +66,7 @@ together.
 
 ```bash
 ./scripts/deploy-stack.sh preproduction
-./scripts/deploy-service.sh production api 1.2.3
+./scripts/deploy-service.sh production api v1.2.3
 ./scripts/health-check.sh production
 sudo ./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh

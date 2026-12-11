@@ -195,4 +195,14 @@ printf 'not gzip' > "${SANDBOX}/bad.archive.gz"
 run "${RESTORE}" production "${SANDBOX}/bad.archive.gz"
 assert_nonzero "${STATUS}" "refuses a corrupt archive"
 
+echo "- the deploy lock flag does not bypass the backup lock"
+( exec 9> "${DIR}/.backup.lock"; flock 9; sleep 5 ) &
+HOLDER=$!
+sleep 0.5
+GOAT_IT_DEPLOY_LOCK_HELD=1 GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run "${BACKUP}" production
+assert_nonzero "${STATUS}" "waits for a concurrent backup under the broker flag"
+assert_contains "${OUT}" "Timed out after 1s" "explains the backup lock timeout"
+kill "${HOLDER}" 2>/dev/null || true
+wait "${HOLDER}" 2>/dev/null || true
+
 finish_tests

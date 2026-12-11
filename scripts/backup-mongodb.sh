@@ -72,12 +72,13 @@ echo "Backup written: ${DEST_FILE}"
 du -h "${DEST_FILE}"
 
 # Optional off-site copy: the hook receives the file path and should encrypt before upload.
+# Close the backup-lock descriptor so a slow hook cannot keep the lock after this script exits.
 if [[ -n "${GOAT_IT_BACKUP_POST_HOOK:-}" ]]; then
   [[ -x "${GOAT_IT_BACKUP_POST_HOOK}" ]] || die "GOAT_IT_BACKUP_POST_HOOK is not executable"
-  "${GOAT_IT_BACKUP_POST_HOOK}" "${DEST_FILE}"
+  "${GOAT_IT_BACKUP_POST_HOOK}" "${DEST_FILE}" 9>&-
 fi
 
 # Optional dead-man's switch (for example a healthchecks.io URL): only pinged after a verified backup.
 if [[ -n "${GOAT_IT_BACKUP_PING_URL:-}" ]]; then
-  curl --fail --silent --show-error --max-time 10 --retry 3 --output /dev/null "${GOAT_IT_BACKUP_PING_URL}"
+  curl --fail --silent --show-error --max-time 10 --retry 3 --output /dev/null "${GOAT_IT_BACKUP_PING_URL}" 9>&-
 fi

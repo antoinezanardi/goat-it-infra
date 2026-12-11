@@ -18,9 +18,9 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
 | The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; the nightly audit reports memory-pressure stalls. Container memory limits are not configured |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts in CI; `apply-nginx.sh` tests before reload and restores the previous files on failure (covered by a regression test) |
-| An unreviewed or stale commit is deployed | Deploys name an explicit commit that must be on `origin/main`; production additionally requires the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS) |
-| A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production is a manual dispatch with a typed SHA and a 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
-| Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited |
+| An unreviewed or stale commit is deployed | Every deploy names an explicit commit that must be on `origin/main`; config deploys to production additionally require the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS); service deploys require `--require-tip` in the broker |
+| A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production config deploys are a manual dispatch with a typed SHA, production service deploys are release-driven and only accept `vX.Y.Z`, and both use the 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
+| Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited. The broker passes the deploy-lock descriptor to its direct workers so the lock survives a broker exit; only the deploy lock is bypassed, so the per-environment backup lock still serialises backups |
 | A fork pull request runs unreviewed code | Outside-collaborator workflow approval; read-only `GITHUB_TOKEN`; the validation workflow holds no secrets; deploy workflows only run from `main` or a manual dispatch |
 | A compromised workflow token | Workflows run with `contents: read`; credentials are not persisted by checkout; the App token is short-lived and scoped per job |
 | A supply-chain change | Actions pinned by SHA (repository setting `sha_pinning_required` is on), nginx image pinned by digest, Renovate keeps pins current, zizmor audits workflows, CodeQL analyses the workflows and the Python helper |
@@ -42,8 +42,8 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
   Workflows use read-only tokens, and the validation workflow holds no secrets. Deploys only run from
   `main` or a manual dispatch by someone with write access.
 - **Actions logs and artifacts are public.** They contain no secret values: the only uploaded
-  artifact is the non-secret `deploy-summary` (environment, service, tags, digest, health,
-  migrations, rollback and audit lines).
+  artifact is the non-secret `deploy-summary` for service deploys (environment, service, tags,
+  digest, health, migrations, rollback and audit lines). Config deploys do not publish it.
 - **Renovate** owns dependency and pin updates and OSV vulnerability alerts. Dependabot alerts are a
   passive second signal; Dependabot security updates are disabled to avoid duplicate pull requests.
 - **Ruleset**: `main` requires the validation checks, blocks force pushes and deletion, and has no
@@ -99,9 +99,11 @@ remain.
   Compose network with the internet-facing applications.
 - The vhosts have no security headers, HSTS or request limiting; the `nginx-admin-goat` fail2ban jail
   bans after a single failure for about four days (see `host/fail2ban/README.md`).
-- Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
-  `9.0.8` on both environments. Logs are bounded and `no-new-privileges` is on. No resource limits,
-  read-only root filesystems or network segmentation yet.
+- Images: preproduction uses development tags; production only accepts `vX.Y.Z` release tags,
+  enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
+  tag with its registry digest. MongoDB is pinned by digest in the Compose files. Logs are bounded
+  and `no-new-privileges` is on. No resource limits, read-only root filesystems or network
+  segmentation yet.
 - Docker Engine, containerd, Compose and Buildx are host packages updated manually in the monthly
   maintenance window; `unattended-upgrades` does not cover the Docker apt origin because a package
   upgrade restarts the daemon.

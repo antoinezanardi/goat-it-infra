@@ -9,29 +9,62 @@ SERVICE="${REPO}/scripts/deploy-service.sh"
 echo "- secret file guards"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a missing secrets file"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=insecure-secrets file=production.env detail=missing-or-unreadable" "audits a missing secrets file"
 write_secrets production 644
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a world-readable secrets file"
 assert_contains "${OUT}" "expected 600" "explains how to fix the mode"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=insecure-secrets file=production.env detail=mode" "audits an insecure mode"
 write_secrets production 600
 sed -i 's/^ADMIN_API_KEY=.*/ADMIN_API_KEY=replace-with-admin-api-key/' "${GOAT_IT_SECRETS_DIR}/production.env"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses placeholder values"
 assert_contains "${OUT}" "ADMIN_API_KEY" "names the offending variable"
 assert_not_contains "${OUT}" "replace-with-admin-api-key" "never prints the secret value"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=placeholder keys=ADMIN_API_KEY" "audits a placeholder without its value"
+write_secrets production 600
+sed -i 's/^API_TAG=.*/API_TAG=v0.0.0/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses the v0.0.0 placeholder tag"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=placeholder keys=API_TAG" "audits the placeholder tag"
+write_secrets production 600
+sed -i 's/^API_TAG=.*/API_TAG=v0.0.01/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_status 0 "${STATUS}" "does not treat v0.0.01 as the v0.0.0 placeholder"
 write_secrets production 600
 chmod 777 "${GOAT_IT_SECRETS_DIR}"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a group/other-writable secrets directory"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=insecure-secrets file=production.env detail=directory-mode" "audits an unsafe secrets directory"
 chmod 700 "${GOAT_IT_SECRETS_DIR}"
 
 echo "- argument validation"
+run "${STACK}"
+assert_status 2 "${STATUS}" "deploy-stack requires an environment"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=unknown reason=invalid-arguments" "audits missing arguments"
 run "${STACK}" staging
 assert_status 2 "${STATUS}" "deploy-stack rejects an unknown environment"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=unknown reason=invalid-environment" "audits an unknown environment"
 run "${SERVICE}" production mongodb
 assert_status 2 "${STATUS}" "deploy-service rejects an unsupported service"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=invalid-service" "audits an unsupported service"
 run "${SERVICE}" production api 'bad tag;rm'
 assert_status 2 "${STATUS}" "deploy-service rejects an unsafe tag"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=invalid-tag service=api" "audits an unsafe tag without its value"
+
+echo "- production tag policy"
+rm -f "${GOAT_IT_STATE_DIR}/production.images.env"
+run "${SERVICE}" production api develop
+assert_status 2 "${STATUS}" "rejects develop for production"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=production-tag-policy" "audits a non-semver production tag"
+run "${SERVICE}" production api latest
+assert_status 2 "${STATUS}" "rejects latest for production"
+sed -i 's/^API_TAG=.*/API_TAG=latest/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "rejects latest in the production secrets file"
+assert_contains "${OUT}" "vX.Y.Z" "explains the production tag policy"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=production-tag-policy service=api" "audits the effective production tag refusal"
+write_secrets production 600
 
 echo "- deploy-stack"
 : > "${FAKE_DOCKER_LOG}"
@@ -51,21 +84,50 @@ assert_before "run --rm --no-deps api" "up -d --remove-orphans" "migrates before
 run "${STACK}" --pull production
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull api web-admin web-game" "--pull pulls only the three app images (never mongodb)"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "deploy-stack ok env=production" "writes an audit trail"
+if grep -qE 'service=mongodb image=mongo:[^ ]+@sha256:[0-9a-f]+@sha256:' "${GOAT_IT_STATE_DIR}/deploy-history.log"; then
+  ko "does not append a second digest to a pinned MongoDB image"
+else
+  ok "does not append a second digest to a pinned MongoDB image"
+fi
 
 echo "- tag state: a service deploy survives a later config deploy"
 : > "${FAKE_DOCKER_LOG}"
-run "${SERVICE}" production api 1.2.3
+run "${SERVICE}" production api v1.2.3
 assert_status 0 "${STATUS}" "deploys one service with an explicit tag"
-assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=1.2.3" "records the deployed tag"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=v1.2.3" "records the deployed tag"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_DIGEST=sha256:$(printf 'a%.0s' {1..64})" "records the deployed digest"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "runs migrations for an API service deploy"
 assert_before "run --rm --no-deps api" "up -d --no-deps" "migrates before recreating the API"
 : > "${FAKE_DOCKER_LOG}"
 run "${STACK}" production
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
 assert_contains "${LOG}" "--env-file ${GOAT_IT_STATE_DIR}/production.images.env" "config deploy loads the recorded tags"
-run "${SERVICE}" production api 1.2.4
-assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=1.2.4" "a newer tag replaces the old one"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "1.2.3" "no stale tag is left behind"
+run "${SERVICE}" production api v1.2.4
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=v1.2.4" "a newer tag replaces the old one"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v1.2.3" "no stale tag is left behind"
+run "${SERVICE}" production api
+assert_status 0 "${STATUS}" "deploys without an explicit tag"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=v1.2.4" "records the effective tag without an argument"
+
+echo "- recorded digests block a moved production image"
+sed -i 's/^API_DIGEST=.*/API_DIGEST=sha256:deadbeef/' "${GOAT_IT_STATE_DIR}/production.images.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a digest mismatch in production"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "image-digest refused env=production service=api" "audits the refused digest"
+GOAT_IT_ALLOW_IMAGE_DRIFT=1 run "${STACK}" production
+assert_status 0 "${STATUS}" "allows a deliberate image move with the override"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "image-digest allowed env=production service=api" "audits the override"
+run "${SERVICE}" production api
+assert_status 0 "${STATUS}" "restores the recorded digest with a service deploy"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_DIGEST=sha256:$(printf 'a%.0s' {1..64})" "a healthy service deploy records the current digest"
+
+echo "- an unresolved production digest stops the deploy before recreating"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_DOCKER_IMAGE_INSPECT_FAIL=1 run "${SERVICE}" production api v1.2.5
+assert_nonzero "${STATUS}" "refuses a production deploy without a resolved digest"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate without a digest"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=digest-unresolved service=api" "audits the unresolved digest"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v1.2.5" "does not record an unresolved tag"
 
 echo "- migrations are API-only"
 : > "${FAKE_DOCKER_LOG}"
@@ -80,18 +142,18 @@ assert_nonzero "${STATUS}" "fails when the stack migration fails"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --remove-orphans" "does not recreate the stack after a failed migration"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED" "audits a failed migration"
 : > "${FAKE_DOCKER_LOG}"
-FAKE_DOCKER_FAIL_ON="run --rm --no-deps api" run "${SERVICE}" production api 7.7.7
+FAKE_DOCKER_FAIL_ON="run --rm --no-deps api" run "${SERVICE}" production api v7.7.7
 assert_nonzero "${STATUS}" "fails when an API service migration fails"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "7.7.7" "does not record a tag after a failed migration"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v7.7.7" "does not record a tag after a failed migration"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API after a failed migration"
 
 echo "- failed deployments do not change recorded state"
-FAKE_DOCKER_FAIL_ON="up -d --no-deps" run "${SERVICE}" production api 9.9.9
+FAKE_DOCKER_FAIL_ON="up -d --no-deps" run "${SERVICE}" production api v9.9.9
 assert_nonzero "${STATUS}" "propagates a compose failure"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "9.9.9" "does not record a tag that failed to deploy"
-FAKE_CURL_FAIL=1 run "${SERVICE}" production api 8.8.8
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v9.9.9" "does not record a tag that failed to deploy"
+FAKE_CURL_FAIL=1 run "${SERVICE}" production api v8.8.8
 assert_nonzero "${STATUS}" "fails when the health check fails"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "8.8.8" "does not record a tag that is unhealthy"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v8.8.8" "does not record a tag that is unhealthy"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "deploy-service FAILED" "audits the failure"
 
 echo "- automatic rollback after a failed gate"
@@ -99,30 +161,30 @@ echo "- automatic rollback after a failed gate"
 : > "${FAKE_DOCKER_LOG}"
 rm -f "${SANDBOX}/curl.count" "${SANDBOX}/docker-fail-once"
 FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=10 FAKE_MIGRATION_PENDING=0 \
-  run "${SERVICE}" production api 10.0.0
+  run "${SERVICE}" production api v10.0.0
 assert_nonzero "${STATUS}" "fails the deploy after the gate"
 assert_status 2 "$(grep -c 'up -d --no-deps' "${FAKE_DOCKER_LOG}")" "recreates the failed service and then rolls back"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback start env=production service=api" "audits the rollback start"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback ok env=production service=api" "audits the successful rollback"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "@sha256:" "records digest-pinned references"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "10.0.0" "does not record the failed tag"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "v10.0.0" "does not record the failed tag"
 
 echo "- a failed rollback is loud and leaves the state alone"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 : > "${FAKE_DOCKER_LOG}"
 rm -f "${SANDBOX}/curl.count"
 FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=1 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=0 \
-  run "${SERVICE}" production api 11.0.0
+  run "${SERVICE}" production api v11.0.0
 assert_nonzero "${STATUS}" "fails when the rollback also fails"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback FAILED env=production service=api" "audits the failed rollback"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "reason=health" "records the rollback failure reason"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "11.0.0" "does not record the failed tag after a failed rollback"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "v11.0.0" "does not record the failed tag after a failed rollback"
 
 echo "- failures before recreate never roll back"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 : > "${FAKE_DOCKER_LOG}"
 FAKE_DOCKER_FAIL_ON="pull api" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=0 \
-  run "${SERVICE}" production api 12.0.0
+  run "${SERVICE}" production api v12.0.0
 assert_nonzero "${STATUS}" "fails when the image pull fails"
 assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback" "does not roll back when nothing was recreated"
 assert_status 0 "$(grep -c 'up -d --no-deps' "${FAKE_DOCKER_LOG}")" "does not recreate the service"
@@ -132,23 +194,87 @@ echo "- API rollback is skipped after a migration"
 : > "${FAKE_DOCKER_LOG}"
 rm -f "${SANDBOX}/curl.count"
 FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=1 FAKE_CURL_FAIL_FIRST_N=0 FAKE_MIGRATION_PENDING=1 \
-  run "${SERVICE}" production api 13.0.0
+  run "${SERVICE}" production api v13.0.0
 assert_nonzero "${STATUS}" "fails the deploy after a migration"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback skipped env=production service=api reason=migrations-applied applied=1" "skips the API rollback after a migration"
 assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback start" "does not start a rollback after a migration"
 assert_status 1 "$(grep -c 'up -d --no-deps' "${FAKE_DOCKER_LOG}")" "does not recreate the API after a migration"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "13.0.0" "does not record the failed tag after a migration"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env" 2>/dev/null)" "v13.0.0" "does not record the failed tag after a migration"
 
 echo "- rollback covers web-admin"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 : > "${FAKE_DOCKER_LOG}"
 rm -f "${SANDBOX}/curl.count"
 FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=10 FAKE_MIGRATION_PENDING=0 \
-  run "${SERVICE}" production web-admin 2.0.0
+  run "${SERVICE}" production web-admin v2.0.0
 assert_nonzero "${STATUS}" "fails a web-admin deploy after the gate"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback ok env=production service=web-admin" "rolls back web-admin"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "previous=antoinezanardi/goat-it-web-admin:v1.0.0@sha256:" "pins the web-admin digest"
-assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "2.0.0" "does not record the failed web-admin tag"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v2.0.0" "does not record the failed web-admin tag"
+
+echo "- MongoDB image change guard"
+rm -f "${GOAT_IT_STATE_DIR}/production.images.env"
+write_secrets production 600
+run "${STACK}" production
+assert_status 0 "${STATUS}" "accepts an unchanged MongoDB image"
+CHANGED_MONGO="mongo:9.0.9@sha256:$(printf 'f%.0s' {1..64})"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_COMPOSE_MONGO_IMAGE="${CHANGED_MONGO}" run "${STACK}" --pull production
+assert_nonzero "${STATUS}" "refuses an unplanned MongoDB image change"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change refused env=production" "audits the refused MongoDB change"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull api web-admin web-game" "does not pull before the MongoDB check"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before the MongoDB check"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "does not migrate before the MongoDB check"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --remove-orphans" "does not recreate the stack after a refused MongoDB change"
+FAKE_COMPOSE_MONGO_IMAGE="${CHANGED_MONGO}" GOAT_IT_ALLOW_MONGODB_CHANGE=1 run "${STACK}" production
+assert_status 0 "${STATUS}" "allows a planned MongoDB image change with the override"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change allowed env=production" "audits the MongoDB override"
+
+echo "- MongoDB absent skips the image guard and stops at the health check"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_NO_MONGO_CONTAINER=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "stops before migrating when MongoDB is absent"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change skipped env=production reason=no-mongodb-container" "audits the absent MongoDB container"
+assert_contains "${OUT}" "not healthy" "the existing MongoDB health check stops the first-boot path"
+
+echo "- MongoDB inspect failures fail closed"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_INSPECT_FAIL=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a deploy it cannot verify"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change refused env=production reason=inspect-failed" "audits the failed MongoDB inspection"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_INSPECT_FAIL=1 FAKE_DOCKER_PS_FAIL=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when Docker cannot be queried"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change refused env=production reason=docker-unavailable" "audits an unavailable Docker daemon"
+
+echo "- the MongoDB guard is environment-independent"
+write_secrets preproduction 600
+FAKE_COMPOSE_MONGO_IMAGE="${CHANGED_MONGO}" run "${STACK}" preproduction
+assert_nonzero "${STATUS}" "refuses an unplanned MongoDB change in preproduction"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change refused env=preproduction" "audits the preproduction MongoDB refusal"
+
+echo "- a rollback is itself rollback-able"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+rm -f "${SANDBOX}/curl.count" "${SANDBOX}/running-api"
+FAKE_TRACK_IMAGES=1 FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=10 FAKE_MIGRATION_PENDING=0 \
+  run "${SERVICE}" production api v14.0.0
+assert_nonzero "${STATUS}" "fails the first deploy after the gate"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback ok env=production service=api" "performs the first rollback"
+: > "${FAKE_DOCKER_LOG}"
+rm -f "${SANDBOX}/curl.count"
+FAKE_TRACK_IMAGES=1 FAKE_DOCKER_FAIL_ON="__never__" FAKE_CURL_FAIL=0 FAKE_CURL_FAIL_FIRST_N=10 FAKE_MIGRATION_PENDING=0 \
+  run "${SERVICE}" production api v14.0.1
+assert_nonzero "${STATUS}" "fails the second deploy after the gate"
+assert_status 2 "$(grep -c 'rollback ok env=production service=api' "${GOAT_IT_STATE_DIR}/deploy-history.log")" "performs a second rollback from a digest-pinned previous image"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "previous=antoinezanardi/goat-it-api:v1.0.0@sha256:" "parses the digest-pinned rollback reference"
+
+echo "- an unparseable migration status is named"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MIGRATION_STATUS_MALFORMED=1 FAKE_CURL_FAIL=1 FAKE_CURL_FAIL_FIRST_N=0 \
+  run "${SERVICE}" production api v15.0.0
+assert_nonzero "${STATUS}" "fails the deploy after an unparseable migration status"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "rollback skipped env=production service=api reason=migrations-status-unknown applied=-1" "names the unknown migration status"
 
 echo "- deploy wait timeout"
 GOAT_IT_DEPLOY_WAIT_TIMEOUT=0 run "${SERVICE}" production api

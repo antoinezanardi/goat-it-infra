@@ -55,4 +55,4 @@ jobs:
           known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           # The exact validated commit is deployed; the VPS refuses it unless it is on origin/main.
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction stack
+            GOAT_IT_DEPLOY_CORRELATION_ID=infra-${{ github.run_id }}-${{ github.run_attempt }} /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction stack

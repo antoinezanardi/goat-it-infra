@@ -37,35 +37,47 @@ flowchart LR
   ci --> main[main]
   main -->|push| pre[deploy-preproduction.yml]
   main -.->|manual dispatch + typed SHA| prod[deploy-production.yml]
+  main -.->|app release + vX.Y.Z tag| svc[deploy-service.yml]
   pre -->|SSH| vps[(VPS)]
   prod -->|SSH| vps
+  svc -->|SSH through the broker| vps
   vps --> sync[sync-checkout.sh<br/>commit must be on main]
   sync --> stack[deploy-stack.sh<br/>checks, lock, audit log]
 ```
 
 - Application images are built and released in the application repositories. This repository
-  only decides how they run.
+  only decides how they run. Production app images only accept `vX.Y.Z` release tags; preproduction
+  keeps development tags.
 - An application release triggers `deploy-service.yml` in this repository through a short-lived
   `goat-it-shepherd` installation token minted by the application workflow. Only this repository
-  holds the VPS SSH keys. The broker syncs the checkout and runs `deploy-service.sh` for one service.
+  holds the VPS SSH keys. The kill switch and the production tag allow-list are checked by the
+  workflow; the broker repeats the tag check and requires `--require-tip` for production. The broker
+  syncs the checkout and runs `deploy-service.sh` for one service.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. A failed backup or migration stops before the
-  old API container is replaced.
+  old API container is replaced. A production config deploy also refuses a recorded app digest that
+  no longer matches the local image; a config deploy in either environment refuses an unplanned
+  MongoDB image change.
 - A service deploy captures the running image before pulling. If `up --wait` or `health-check.sh`
   fails, it redeploys that image for the affected service only, pinned to
   `<tag>@sha256:<registry-manifest>`, re-asserts health and exits non-zero. The broker stays red.
-  API deploys that applied a migration skip the automatic rollback and escalate instead.
+  A previous rollback is digest-pinned and remains a valid rollback target. API deploys that applied
+  a migration skip the automatic rollback and escalate instead.
 - The broker runs `deploy-broker.sh`, which holds the global deploy lock across `sync-checkout.sh`
   and the deploy. A second run waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) and is
   audited; the shared checkout cannot change under a running deploy. Production and preproduction
-  serialize.
+  serialize. The broker passes the deploy-lock descriptor to its direct workers so the lock outlives
+  a broker exit; the per-environment backup lock stays effective.
 - The broker audits the caller correlation ID and publishes a `deploy-summary` artifact
-  (`deploy-summary.json`) on every run: environment, service, requested tag, deployed digest,
-  health, migrations, rollback and the matching audit lines. `deploy-service.sh` audits the target
-  digest on success. The app repositories consume the artifact for informational GitHub Deployments;
-  the VPS `deploy-history.log` remains the source of truth.
-- The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; production is
-  always manual.
+  (`deploy-summary.json`) on every service deploy: environment, service, requested tag, deployed
+  digest, health, migrations, rollback and the matching audit lines. Config deploys do not publish
+  it. `deploy-service.sh` records the healthy tag and digest, and audits the target digest on
+  success. The app repositories consume the artifact for informational GitHub Deployments; the VPS
+  `deploy-history.log` remains the source of truth. Security refusals are audited with
+  `REJECTED reason=...` and never include the rejected value.
+- The deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; the read-only nightly
+  audit is exempt. Production config deploys are always manual with a typed 40-character SHA;
+  production service deploys are release-driven with a `vX.Y.Z` tag and `--require-tip`.
 - The `production` GitHub environment has a 10-minute wait timer: the job waits before it starts,
   then deploys. The nightly operations audit shares the environment and starts around 04:47 UTC.
 

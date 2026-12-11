@@ -30,7 +30,7 @@ check_url() {
   local attempt
 
   for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
-    if curl --fail --silent --show-error --location --max-time 5 --output /dev/null "${url}"; then
+    if curl --fail --silent --show-error --location --max-time 5 --output /dev/null "${url}" 9>&-; then
       echo "${name} is healthy (${url})"
       return 0
     fi
