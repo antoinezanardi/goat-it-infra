@@ -35,6 +35,7 @@ readonly SWAPS_FILE="${GOAT_IT_SWAPS_FILE:-/proc/swaps}"
 readonly LOGROTATE_BIN="${GOAT_IT_LOGROTATE_BIN:-/usr/sbin/logrotate}"
 readonly LOGROTATE_CONFIG="${GOAT_IT_LOGROTATE_CONFIG:-/etc/logrotate.conf}"
 readonly BTMP_RULE="${GOAT_IT_BTMP_RULE:-/etc/logrotate.d/btmp}"
+readonly UFW_CONF="${GOAT_IT_UFW_CONF:-/etc/ufw/ufw.conf}"
 readonly DOCKER_PRUNE_STAMP="${GOAT_IT_DOCKER_PRUNE_STAMP:-${STATE_DIR}/docker-prune.last}"
 
 usage() {
@@ -124,8 +125,9 @@ print_report() {
   else
     printf 'all checks passed, %d warning(s).\n' "${WARNED}"
   fi
-  # Contract with .github/workflows/operations-audit.yml: the workflow uses this
-  # machine-readable count to decide whether to open the ops warning issue.
+  # Contract with scripts/report-operations-audit.sh (run by
+  # .github/workflows/operations-audit.yml): the reporting script reads this marker to decide whether
+  # to open, update or close the ops warning issue.
   printf '<!-- goat-it-audit-warnings:%d -->\n' "${WARNED}"
 }
 
@@ -233,10 +235,21 @@ check_disk() {
 }
 
 check_firewall() {
-  if systemctl is-active --quiet ufw 2>/dev/null; then
-    pass "**firewall** — ufw is active"
+  local enabled
+  if ! systemctl is-active --quiet ufw 2>/dev/null; then
+    fail "**firewall** — ufw.service is not active"
+    return 0
+  fi
+  # ufw disable keeps the oneshot unit active (RemainAfterExit=yes) and only flips ENABLED=no.
+  if [[ ! -r "${UFW_CONF}" ]]; then
+    fail "**firewall** — cannot read ${UFW_CONF}; the filtering state is unknown"
+    return 0
+  fi
+  enabled="$(sed -n 's/^[[:space:]]*ENABLED=//p' "${UFW_CONF}" | tail -n 1)"
+  if [[ "${enabled}" != "yes" ]]; then
+    fail "**firewall** — ufw filtering is disabled (ENABLED=${enabled:-unset} in ${UFW_CONF})"
   else
-    fail "**firewall** — ufw is not active"
+    pass "**firewall** — ufw filtering is enabled"
   fi
 }
 
@@ -386,7 +399,7 @@ check_logrotate() {
     return 0
   fi
   pass "**logrotate** — timer active and ${LOGROTATE_CONFIG} parses"
-  if grep -q 'maxsize 100M' "${BTMP_RULE}" 2>/dev/null; then
+  if grep -q -E '^[[:space:]]*maxsize[[:space:]]+100M([[:space:]]|$)' "${BTMP_RULE}" 2>/dev/null; then
     pass "**logrotate btmp** — Goat It override present"
   else
     warn "**logrotate btmp** — Goat It override is missing; the package btmp rule is active"

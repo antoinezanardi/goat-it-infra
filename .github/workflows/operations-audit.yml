@@ -48,13 +48,13 @@ jobs:
         with:
           app-id: ${{ secrets.GOAT_IT_SHEPHERD_APP_ID }}
           private-key: ${{ secrets.GOAT_IT_SHEPHERD_PRIVATE_KEY }}
-          # The audit opens, updates and closes the audit failure and warning issues.
+          # The reporting script opens, updates and closes the audit failure and warning issues.
           repositories: goat-it-infra
           issues: write
 
       - name: Run the operations audit on the VPS 🩺
         id: audit
-        # A failed audit must still reach the issue step below, so the job fails at the end instead.
+        # A failed audit must still reach the reporting step below, so the job fails at the end instead.
         continue-on-error: true
         uses: ./.github/actions/deploy
         with:
@@ -67,7 +67,7 @@ jobs:
             /home/debian/goat-it-infra/scripts/operations-audit.sh ${{ inputs.simulate_failure && '--simulate-failure' || '' }} ${{ inputs.simulate_warning && '--simulate-warning' || '' }}
 
       - name: Report the audit result 🧾
-        if: always() && steps.shepherd.outcome == 'success'
+        if: ${{ !cancelled() && steps.shepherd.outcome == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ steps.shepherd.outputs.token }}
@@ -76,227 +76,10 @@ jobs:
           SIMULATED_FAILURE: ${{ inputs.simulate_failure }}
           SIMULATED_WARNING: ${{ inputs.simulate_warning }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-
-          readonly FAILURE_MARKER='<!-- goat-it-ops-audit -->'
-          readonly FAILURE_RECOVERY_MARKER='<!-- goat-it-ops-audit:recovery -->'
-          readonly FAILURE_LABEL='ops audit'
-          readonly FAILURE_TITLE='Nightly operations audit failed'
-          readonly WARNING_MARKER='<!-- goat-it-ops-audit:warning -->'
-          readonly WARNING_RECOVERY_MARKER='<!-- goat-it-ops-audit:warning:recovery -->'
-          readonly WARNING_LABEL='ops warning'
-          readonly WARNING_TITLE='Nightly operations audit warnings'
-          readonly MAINTAINER='antoinezanardi'
-
-          repo="${GITHUB_REPOSITORY}"
-          timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          report="${AUDIT_REPORT:-}"
-          if [[ -z "${report//[[:space:]]/}" ]]; then
-            report='_The audit produced no report; check the workflow run log._'
-          fi
-
-          has_warnings=0
-          if [[ "${AUDIT_OUTCOME}" == "success" && "${report}" =~ goat-it-audit-warnings:[1-9][0-9]* ]]; then
-            has_warnings=1
-          fi
-
-          if [[ "${AUDIT_OUTCOME}" != "success" && "${AUDIT_OUTCOME}" != "failure" ]]; then
-            echo "The audit outcome is ${AUDIT_OUTCOME}; leaving the audit issues unchanged."
-            exit 0
-          fi
-
-          # At most one failure marker issue and one warning marker issue exist.
-          if ! issues="$(gh api --paginate --slurp "repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=100")"; then
-            echo "::error::Could not list the repository issues."
-            exit 1
-          fi
-
-          issue_match() { # marker
-            printf '%s' "${issues}" | jq -r --arg marker "$1" \
-              '(add // []) | map(select((has("pull_request") | not) and ((.body // "") | contains($marker)))) | first // empty | "\(.number)\t\(.state)"'
-          }
-
-          failure_match="$(issue_match "${FAILURE_MARKER}")"
-          failure_number=""
-          failure_state=""
-          if [[ -n "${failure_match}" ]]; then
-            failure_number="${failure_match%%$'\t'*}"
-            failure_state="${failure_match#*$'\t'}"
-          fi
-
-          warning_match="$(issue_match "${WARNING_MARKER}")"
-          warning_number=""
-          warning_state=""
-          if [[ -n "${warning_match}" ]]; then
-            warning_number="${warning_match%%$'\t'*}"
-            warning_state="${warning_match#*$'\t'}"
-          fi
-
-          ensure_label() { # label color description
-            local label="$1"
-            if gh api "repos/${repo}/labels/${label// /%20}" > /dev/null 2>&1 \
-              || gh label create "${label}" --repo "${repo}" --color "$2" --description "$3" > /dev/null 2>&1; then
-              return 0
-            fi
-            echo "::warning::Could not create the '${label}' label; the issue is left unlabeled."
-            return 1
-          }
-
-          failure_label_ready=0
-          warning_label_ready=0
-          if ensure_label "${FAILURE_LABEL}" "bfd4f2" "Nightly operations audit failures"; then
-            failure_label_ready=1
-          fi
-          if ensure_label "${WARNING_LABEL}" "fbca04" "Nightly operations audit warnings"; then
-            warning_label_ready=1
-          fi
-
-          close_issue() { # number state marker text
-            local number="$1" state="$2" marker="$3" text="$4"
-            [[ -n "${number}" && "${state}" == "open" ]] || return 0
-            if ! gh issue comment "${number}" --repo "${repo}" --body "${marker}
-          ${text}" > /dev/null; then
-              echo "::error::Could not comment on issue #${number}."
-              exit 1
-            fi
-            if ! gh issue close "${number}" --repo "${repo}" --reason completed > /dev/null; then
-              echo "::error::Could not close issue #${number}."
-              exit 1
-            fi
-            echo "Closed issue #${number}."
-          }
-
-          if [[ "${AUDIT_OUTCOME}" == "failure" ]]; then
-            body="${FAILURE_MARKER}
-          ## 🩺 Nightly operations audit failed
-
-          - **Timestamp:** ${timestamp}
-          - **Workflow run:** ${RUN_URL}
-          - **Simulated failure:** ${SIMULATED_FAILURE:-false}
-
-          ${report}"
-
-            if [[ -n "${failure_number}" ]]; then
-              if [[ "${failure_state}" != "open" ]]; then
-                if ! gh issue reopen "${failure_number}" --repo "${repo}"; then
-                  echo "::error::Could not reopen the operations audit issue #${failure_number}."
-                  exit 1
-                fi
-                echo "Reopened operations audit issue #${failure_number}."
-              fi
-              payload="$(jq -n --arg body "${body}" '{body: $body}')"
-              if ! printf '%s' "${payload}" | gh api --method PATCH "repos/${repo}/issues/${failure_number}" --input - > /dev/null; then
-                echo "::error::Could not update the operations audit issue #${failure_number}."
-                exit 1
-              fi
-              if (( failure_label_ready )); then
-                if ! printf '{"labels":["%s"]}' "${FAILURE_LABEL}" | gh api --method POST "repos/${repo}/issues/${failure_number}/labels" --input - > /dev/null; then
-                  echo "::warning::Could not apply the '${FAILURE_LABEL}' label to issue #${failure_number}."
-                fi
-              fi
-              echo "Updated operations audit issue #${failure_number}."
-            else
-              labels='[]'
-              if (( failure_label_ready )); then
-                labels="[\"${FAILURE_LABEL}\"]"
-              fi
-              payload="$(jq -n --arg title "${FAILURE_TITLE}" --arg body "${body}" --argjson labels "${labels}" '{title: $title, body: $body, labels: $labels}')"
-              created="$(printf '%s' "${payload}" | gh api --method POST "repos/${repo}/issues" --input -)" || {
-                echo "::error::Could not create the operations audit issue."
-                exit 1
-              }
-              failure_number="$(printf '%s' "${created}" | jq -r '.number')"
-              echo "Created operations audit issue #${failure_number}."
-            fi
-
-            close_issue "${warning_number}" "${warning_state}" "" \
-              "The nightly operations audit failed; this warning issue is superseded by the failure issue #${failure_number}."
-            exit 0
-          fi
-
-          if (( has_warnings )); then
-            close_issue "${failure_number}" "${failure_state}" "${FAILURE_RECOVERY_MARKER}" \
-              "The nightly operations audit has no failures on ${timestamp}; closing this incident.
-
-          - **Workflow run:** ${RUN_URL}"
-
-            body="${WARNING_MARKER}
-          ## 🩺 Nightly operations audit warnings
-
-          - **Timestamp:** ${timestamp}
-          - **Workflow run:** ${RUN_URL}
-          - **Simulated warning:** ${SIMULATED_WARNING:-false}
-          - **Maintainer:** @${MAINTAINER}
-
-          ${report}"
-
-            warning_comment="@${MAINTAINER} The nightly operations audit reported warnings on ${timestamp}. Review the report above; this issue closes automatically when a run has no warnings.
-
-          - **Workflow run:** ${RUN_URL}"
-
-            reopened=0
-            if [[ -n "${warning_number}" ]]; then
-              if [[ "${warning_state}" != "open" ]]; then
-                if ! gh issue reopen "${warning_number}" --repo "${repo}"; then
-                  echo "::error::Could not reopen the operations audit warning issue #${warning_number}."
-                  exit 1
-                fi
-                reopened=1
-                echo "Reopened operations audit warning issue #${warning_number}."
-              fi
-              payload="$(jq -n --arg body "${body}" '{body: $body}')"
-              if ! printf '%s' "${payload}" | gh api --method PATCH "repos/${repo}/issues/${warning_number}" --input - > /dev/null; then
-                echo "::error::Could not update the operations audit warning issue #${warning_number}."
-                exit 1
-              fi
-              if ! gh issue edit "${warning_number}" --repo "${repo}" --add-assignee "${MAINTAINER}" > /dev/null; then
-                echo "::error::Could not assign operations audit warning issue #${warning_number}."
-                exit 1
-              fi
-              if (( warning_label_ready )); then
-                if ! printf '{"labels":["%s"]}' "${WARNING_LABEL}" | gh api --method POST "repos/${repo}/issues/${warning_number}/labels" --input - > /dev/null; then
-                  echo "::warning::Could not apply the '${WARNING_LABEL}' label to issue #${warning_number}."
-                fi
-              fi
-              echo "Updated operations audit warning issue #${warning_number}."
-            else
-              labels='[]'
-              if (( warning_label_ready )); then
-                labels="$(jq -n --arg label "${WARNING_LABEL}" '[$label]')"
-              fi
-              payload="$(jq -n --arg title "${WARNING_TITLE}" --arg body "${body}" --argjson labels "${labels}" --arg assignee "${MAINTAINER}" \
-                '{title: $title, body: $body, labels: $labels, assignees: [$assignee]}')"
-              created="$(printf '%s' "${payload}" | gh api --method POST "repos/${repo}/issues" --input -)" || {
-                echo "::error::Could not create the operations audit warning issue."
-                exit 1
-              }
-              warning_number="$(printf '%s' "${created}" | jq -r '.number')"
-              reopened=1
-              echo "Created operations audit warning issue #${warning_number}."
-            fi
-
-            if (( reopened )); then
-              if ! gh issue comment "${warning_number}" --repo "${repo}" --body "${warning_comment}" > /dev/null; then
-                echo "::error::Could not comment on the operations audit warning issue #${warning_number}."
-                exit 1
-              fi
-            fi
-            exit 0
-          fi
-
-          close_issue "${failure_number}" "${failure_state}" "${FAILURE_RECOVERY_MARKER}" \
-            "The nightly operations audit passed on ${timestamp}; closing this incident.
-
-          - **Workflow run:** ${RUN_URL}"
-          close_issue "${warning_number}" "${warning_state}" "${WARNING_RECOVERY_MARKER}" \
-            "The nightly operations audit ran without warnings on ${timestamp}; closing this issue.
-
-          - **Workflow run:** ${RUN_URL}"
-          echo "The audit passed without warnings and no audit issue requires action."
+        run: scripts/report-operations-audit.sh
 
       - name: Enforce the audit result ❗
-        if: always() && steps.audit.outcome == 'failure'
+        if: ${{ !cancelled() && steps.audit.outcome == 'failure' }}
         shell: bash
         run: |
           echo "::error::The nightly operations audit failed; see the 'ops audit' issue and the run log."

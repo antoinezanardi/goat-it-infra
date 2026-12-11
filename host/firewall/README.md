@@ -9,6 +9,7 @@ port stays on loopback, and each public site is served by host Nginx.
 ss --tcp --listening --numeric --processes
 docker ps --format '{{.Names}}\t{{.Ports}}'
 sudo ufw status verbose
+sudo ufw show added
 sudo iptables -S DOCKER-USER
 ```
 
@@ -77,8 +78,25 @@ sudo ufw --force enable
 Verify from a fresh SSH session and from every public URL. Cancel the revert only after both work:
 
 ```bash
-sudo systemctl stop ufw-revert.timer 2>/dev/null || true
+sudo systemctl stop ufw-revert.timer
+sudo ufw status verbose
 ```
+
+If the stop reports that the unit does not exist, the timer already fired: `sudo ufw status` must
+show `active`; re-enable UFW before continuing. Never suppress the stop with `|| true`, because the
+armed timer runs `ufw disable` after ten minutes.
+
+Review the effective rules and remove the ones that must not be public. Never remove the SSH rule,
+and keep any rule the co-located stack needs:
+
+```bash
+sudo ufw status numbered
+sudo ufw delete allow <port>
+```
+
+Delete by expression rather than by number: numbers are positional and shift after each deletion, and
+deleting a number removes only one of the IPv4/IPv6 rules. Re-run `sudo ufw status numbered` after
+each change.
 
 If SSH is lost, the timer disables UFW after ten minutes. The provider console and rescue mode remain
 the last resort.

@@ -314,7 +314,7 @@ open a public issue with exploit details.
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 | `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; validates the tag and records history |
-| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
+| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk/prune record and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
 
 - Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled
   (set it to `false` to pause CI deployments). They only run from `main`, and the VPS re-checks

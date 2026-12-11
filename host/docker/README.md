@@ -42,6 +42,10 @@ sudo systemctl enable --now goat-it-docker-prune.timer
 sudo systemctl start goat-it-docker-prune.service
 ```
 
+The service runs as root. Create `/home/debian/goat-it-state` as the deploy user first (the deploy
+scripts do); otherwise the first prune run creates it root-owned and later deploys cannot write their
+state files.
+
 Preview the command without changing Docker:
 
 ```bash
@@ -52,7 +56,7 @@ Verify the last run:
 
 ```bash
 journalctl -u goat-it-docker-prune.service --no-pager
-cat /home/debian/goat-it-state/docker-prune.last
+sudo cat /home/debian/goat-it-state/docker-prune.last
 docker system df
 ```
 

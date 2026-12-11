@@ -49,11 +49,13 @@ Rotate the nginx logs once and confirm nginx reopened them:
 
 ```bash
 sudo logrotate -f /etc/logrotate.d/nginx
-sudo lsof +L1 /var/log/nginx/access.log
+sudo lsof -a -c nginx -- /var/log/nginx/access.log
+sudo lsof -a -c nginx -- /var/log/nginx/access.log.1
 ```
 
-`lsof +L1` must not show nginx holding a deleted log file. If `invoke-rc.d nginx rotate` fails, reload
-nginx with `sudo systemctl reload nginx`.
+The first command must list the nginx worker processes writing to the new file; the second must print
+nothing. `lsof +L1` only finds unlinked files, so it cannot prove that nginx reopened a renamed log.
+If `invoke-rc.d nginx rotate` fails, reload nginx with `sudo systemctl reload nginx`.
 
 ## Retention
 

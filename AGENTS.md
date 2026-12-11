@@ -56,8 +56,11 @@ make secrets # gitleaks working tree + history
 - `.opencode/agents/receiving-code-review.md` — triages PR review feedback (including CodeRabbit),
   verifies each claim, and applies approved fixes before running the gatekeeper.
 - `opencode.json` — shared model, permission guardrails and compaction for the project.
-- Only the `build` agent commits. `opencode.json` denies `git add`/`git commit`/`git push` for
-  every agent and re-allows them for `build`; every other agent also denies shell writes.
+- Only the `build` agent and the `receiving-code-review` agent (at the end of its review cycle)
+  commit. `opencode.json` denies `git add`/`git commit`/`git push` for every agent and re-allows
+  them for `build`; `receiving-code-review` re-allows them in its own definition to close its
+  cycle. Shell writes stay denied elsewhere; `receiving-code-review` may only add `chmod +x` to set
+  the mode bit before committing.
 - **Never answer a library, tool, CLI, directive or version question from training data.** Dispatch
   `docs-fetcher` for that one library/tool and cite its summary. If it could not fetch, mark the
   claim unverified. This rule applies to every agent except `docs-fetcher` itself, which fetches

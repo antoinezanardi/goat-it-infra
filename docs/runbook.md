@@ -566,8 +566,9 @@ database, then follow the live restore procedure.
 
 `.github/workflows/operations-audit.yml` triggers `scripts/operations-audit.sh` on the VPS every day
 at 04:37 UTC, and on demand. The production environment wait timer starts the job around 04:47 UTC.
-It is read-only: it never changes the stack, and it uses the
-`goat-it-shepherd` App token only to manage the `ops audit` failure issue and the `ops warning` issue.
+It is read-only: it never changes the stack. The workflow hands the report to
+`scripts/report-operations-audit.sh`, which owns the `ops audit` failure issue and the `ops warning`
+issue with the `goat-it-shepherd` App token (issues only).
 
 | Check | Passes when | Warns when | Fails when |
 | --- | --- | --- | --- |
@@ -575,7 +576,7 @@ It is read-only: it never changes the stack, and it uses the
 | TLS | `goat-it.fr` expires in 21 days or more | — | the certificate expires sooner, is unreadable, or the handshake fails |
 | Off-site backup | the newest B2 object per environment is at most 26 hours old | — | the directory is empty, listing fails, or the newest object is older |
 | Disk | `/` is under 80% used | 80-89% used | 90% or more used |
-| Firewall | `ufw` is active | — | `ufw` is inactive |
+| Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
 | Public listeners | only 22/80/443 and loopback/DHCP sockets listen | — | any other public socket listens |
 | Swap | at least one swap device is active | — | no active swap device |
 | Memory pressure | `some avg10` under 10% and `full avg10` under 1% | `some avg10` at least 10% or `full avg10` at least 1% | `some avg10` at least 50% or `full avg10` at least 10% |
@@ -596,9 +597,11 @@ warning issue as superseded. The next green run comments on the failure issue an
 
 A successful run with warnings creates, updates or reopens one issue labeled `ops warning` (marker
 `<!-- goat-it-ops-audit:warning -->`), assigned to the maintainer, with the report and the run URL.
-The workflow comments on creation or reopening and tags the maintainer. A run without warnings
-comments on the warning issue and closes it. The report shows the VPS checkout commit, so a stale
-script is visible.
+`report-operations-audit.sh` comments on creation or reopening, and retries a failed notification on
+the next warning run, so the maintainer is tagged once per incident. A run whose report has a valid
+`<!-- goat-it-audit-warnings:N -->` marker with zero warnings comments on the warning issue and closes
+it; a report without the marker (an older audit script) leaves the warning issue unchanged and the
+run logs a warning. The report shows the VPS checkout commit, so a stale script is visible.
 
 Thresholds live at the top of `scripts/operations-audit.sh` and in the table above; change both
 together. To exercise the alert paths without touching a threshold:
@@ -664,7 +667,7 @@ complete.
 | Docker prune record missing | `systemctl status goat-it-docker-prune.timer`; start the service once |
 | SSH blocked after enabling UFW | Provider console or rescue mode; the timed revert disables UFW after ten minutes; `sudo ufw disable` |
 | Port 5355 is listening | Reinstall `host/resolved/99-llmnr.conf` and restart `systemd-resolved` |
-| `ufw is not active` in the audit | `systemctl status ufw`; re-enable with `sudo ufw --force enable`; see section 13 |
+| `ufw.service is not active` / `ufw filtering is disabled` / `cannot read /etc/ufw/ufw.conf` in the audit | `sudo systemctl status ufw`; `sudo ufw status verbose`; `ls -l /etc/ufw/ufw.conf`; re-enable with `sudo ufw --force enable`; see section 13 |
 | `unexpected public sockets` in the audit | `ss -tulnH`; bind the service to loopback or add the intended public rule; see section 13 |
 | `Goat It override is missing` in the audit | Reinstall `host/logrotate/btmp`; keep it when the package reports a modified conffile |
 
@@ -714,12 +717,15 @@ sudo lastb -f /var/log/btmp.1 | head
 ```
 
 Rotate `btmp` before deleting history, archive `btmp.1` off the host, then remove it. Confirm nginx
-reopened its logs with `sudo lsof +L1 /var/log/nginx/access.log`; if the old file is still open,
-reload nginx.
+reopened its logs with `sudo lsof -a -c nginx -- /var/log/nginx/access.log` (it must list the nginx
+workers) and `sudo lsof -a -c nginx -- /var/log/nginx/access.log.1` (it must print nothing).
+`lsof +L1` only finds unlinked files, so it cannot detect a renamed log that nginx still holds; if
+the old file is still open, reload nginx.
 
 The persistent journal is capped at 500M with a one-month retention and weekly journal files:
 
 ```bash
+sudo install -d -m 0755 /etc/systemd/journald.conf.d
 sudo install -m 0644 host/journald/99-goat-it.conf /etc/systemd/journald.conf.d/
 sudo systemctl restart systemd-journald
 sudo journalctl --rotate
@@ -734,7 +740,7 @@ Volumes are reviewed manually; Docker has no age filter for volumes.
 
 ```bash
 systemctl is-active goat-it-docker-prune.timer
-cat /home/debian/goat-it-state/docker-prune.last
+sudo cat /home/debian/goat-it-state/docker-prune.last
 docker system df
 docker image ls --filter dangling=true
 docker volume ls --filter dangling=true
@@ -840,6 +846,7 @@ Inventory before changing anything:
 ss --tcp --listening --numeric --processes
 docker ps --format '{{.Names}}\t{{.Ports}}'
 sudo ufw status verbose
+sudo ufw show added
 sudo iptables -S DOCKER-USER
 ```
 
@@ -872,9 +879,26 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw logging low
 sudo ufw --force enable
-# verify, then:
-sudo systemctl stop ufw-revert.timer 2>/dev/null || true
+# verify from a fresh SSH session and every public URL, then:
+sudo systemctl stop ufw-revert.timer
+sudo ufw status verbose
 ```
+
+If the stop reports that the unit does not exist, the timer already fired: `sudo ufw status` must show
+`active`; re-enable UFW before continuing. Never suppress the stop with `|| true`, because the armed
+timer runs `ufw disable` after ten minutes.
+
+Review the effective rules and remove the ones that must not be public. Never remove the SSH rule,
+and keep any rule the co-located stack needs:
+
+```bash
+sudo ufw status numbered
+sudo ufw delete allow <port>
+```
+
+Delete by expression rather than by number: numbers are positional and shift after each deletion, and
+deleting a number removes only one of the IPv4/IPv6 rules. Re-run `sudo ufw status numbered` after each
+change.
 
 Do not use `ufw limit 22/tcp`: its six-connections-per-thirty-seconds threshold collides with
 legitimate editor and automation bursts. The SSH fail2ban jail provides the ban: three failures in
@@ -883,6 +907,7 @@ ten minutes, a one-hour first ban, increasing to one week.
 Disable LLMNR without disabling DNS:
 
 ```bash
+sudo install -d -m 0755 /etc/systemd/resolved.conf.d
 sudo install -m 0644 host/resolved/99-llmnr.conf /etc/systemd/resolved.conf.d/
 sudo systemctl restart systemd-resolved
 resolvectl status | grep -m1 'Protocols:'

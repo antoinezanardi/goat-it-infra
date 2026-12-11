@@ -12,13 +12,18 @@ All scripts assume the server layout described in the [repository README](../REA
 | `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; audits the caller correlation ID; used by the broker workflows |
 | `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
-| `operations-audit.sh` | Nightly read-only audit: health, TLS, off-site backups, disk, firewall, public listeners, swap, memory pressure, reboot age, journald, logrotate, Docker disk/prune/updates and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` and `--simulate-warning` test the issue paths) |
+| `operations-audit.sh` | Nightly read-only audit: health, TLS, off-site backups, disk, UFW filtering state, public listeners, swap, memory pressure, reboot age, journald, logrotate, Docker disk/prune/updates and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` and `--simulate-warning` test the issue paths) |
+| `report-operations-audit.sh` | CI helper: maintain the `ops audit` and `ops warning` issues from one audit run (markers, reopen/close, maintainer comment and retry); called by `.github/workflows/operations-audit.yml` |
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
+| `fetch-pr-review-threads.sh` | Developer helper: read one pull request's review threads (resolved and unresolved) through a fixed read-only GraphQL query, with pagination for a thread's comments |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
 | `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings) |
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants, and the `migrate_api` helper (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
+
+`fetch-pr-review-threads.sh` runs on a workstation, not on the VPS: it needs an authenticated `gh`
+and is used by the `receiving-code-review` agent.
 
 ## Guarantees shared by the deploy scripts
 
@@ -41,13 +46,14 @@ All scripts assume the server layout described in the [repository README](../REA
 `.github/workflows/operations-audit.yml`. It shares `backup.env` loading with `backup-mongodb.sh`
 (allow-list in `lib/common.sh`) and checks, per environment: health, the `goat-it.fr` certificate
 (21-day minimum), the newest Backblaze B2 object (26-hour maximum), root disk usage (warn at 80%,
-fail at 90%), UFW, public listeners, the six application containers' restart counts (fail above 5), swap, memory pressure,
-pending reboot age, journald usage, logrotate, dangling Docker objects, the Docker prune record and
-Docker/containerd package updates. A failed check makes the script exit 1 and the workflow keeps at
-most one `ops audit` failure issue open until a run passes; warnings make the workflow keep at most
-one assigned `ops warning` issue open until a run has no warnings. The report ends with
-`<!-- goat-it-audit-warnings:N -->`; the workflow reads that marker, so keep it in sync with the
-workflow. Thresholds are documented in `docs/runbook.md`; change both together.
+fail at 90%), UFW filtering state, public listeners, the six application containers' restart counts
+(fail above 5), swap, memory pressure, pending reboot age, journald usage, logrotate, dangling Docker
+objects, the Docker prune record and Docker/containerd package updates. A failed check makes the
+script exit 1 and `report-operations-audit.sh` keeps at most one `ops audit` failure issue open until
+a run passes; warnings make it keep at most one assigned `ops warning` issue open until a run whose
+report has no warnings. The report ends with `<!-- goat-it-audit-warnings:N -->`; the reporting script
+reads that marker, so keep it in sync. Thresholds are documented in `docs/runbook.md`; change both
+together.
 
 ## Tests
 

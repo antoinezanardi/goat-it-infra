@@ -34,6 +34,10 @@ applied automatically by this repository.
 Do not install any of these without reviewing the matching procedure and its impact on the shared
 host.
 
+Scripts copied out of this directory (for example `docker/prune.sh` to `/usr/local/sbin`) run
+standalone as their service user: they never source `scripts/lib/common.sh` from the checkout, which
+the deploy user can write, and keep their own defaults.
+
 `docker/daemon.json.example` applies to containers created after the Docker daemon restarts, on a
 shared host: merge it into the existing `/etc/docker/daemon.json` rather than replacing the file,
 and schedule the restart. Per-service `logging:` limits are the alternative that does not touch the
