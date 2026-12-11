@@ -262,6 +262,17 @@ assert_before "run --rm --no-deps api" "up -d --remove-orphans" "migrates before
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate ok env=production" "applies the initial migrations"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "runs migrate-mongo up"
 
+echo "- a failed first backup stops the first boot"
+rm -f "${SANDBOX}/mongo-started"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_NO_MONGO_CONTAINER=1 FAKE_MONGODUMP_MODE=corrupt run "${STACK}" production
+assert_nonzero "${STATUS}" "stops when the first backup is corrupt"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the failed first backup"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=backup" "names the backup step"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --remove-orphans" "does not start the full stack"
+rm -f "${SANDBOX}/mongo-started"
+
 echo "- an API service deploy refuses a first boot"
 rm -f "${SANDBOX}/mongo-started"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"

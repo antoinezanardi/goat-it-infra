@@ -72,8 +72,9 @@ you roll back (see section 5). `deploy-stack.sh`:
 - refuses a Compose change to the MongoDB image in either environment unless
   `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set; a planned change follows section 7;
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
-  pending API migrations before any container is recreated — a failed backup or migration stops
-  the deploy and leaves the previous API running;
+  pending API migrations before the API is created — on a first boot MongoDB is started first and
+  the same backup/migration runs before the rest of the stack (see Database migrations); a failed
+  backup or migration stops the deploy and leaves the previous API running;
 - runs `docker compose up -d --remove-orphans --wait --wait-timeout 180`;
 - prints the container status and runs the health checks;
 - records who/when/which commit and the image references before and after in
@@ -255,9 +256,9 @@ sudo ./scripts/apply-nginx.sh --only admin.staging.goat-it.fr
 sudo ./scripts/apply-nginx.sh --only admin.goat-it.fr
 ```
 
-An unknown `--only` name exits `2`; the source-file validation still checks all six sources, while
-the lock, backup, `nginx -t` and rollback cover the selected files. A `--only` snapshot under
-`/var/backups/goat-it-nginx/` contains only the selected files.
+An unknown `--only` name exits `2`; the source-file validation still checks all six sources, the
+lock stays global, and the backup, `nginx -t` and rollback cover the selected files. A `--only`
+snapshot under `/var/backups/goat-it-nginx/` contains only the selected files.
 
 The script:
 
