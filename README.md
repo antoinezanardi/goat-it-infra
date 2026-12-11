@@ -133,14 +133,14 @@ opencode.json             Shared model, permission guardrails and compaction for
 
 ```bash
 make hooks     # once per clone: installs the pre-commit secret scan and pre-push guards
-make check     # local gate: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
+make check     # local gate: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
 ```
 
 `make check` needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and
-`git`. ShellCheck, actionlint and gitleaks run from the versions pinned in `scripts/lib/images.sh`;
-the Nginx parser is pinned in `scripts/check-nginx.sh`, so you do not need local installs. CI calls
-the same ShellCheck, actionlint, Nginx and gitleaks versions. The CI-only checks are zizmor and
-CodeQL. See `make help` for single targets.
+`git`. ShellCheck, actionlint, gitleaks and the fail2ban check run from the versions pinned in
+`scripts/lib/images.sh`; the Nginx parser is pinned in `scripts/check-nginx.sh`, so you do not need
+local installs. CI calls the same ShellCheck, actionlint, Nginx, fail2ban and gitleaks versions. The
+CI-only checks are zizmor and CodeQL. See `make help` for single targets.
 
 The Bash tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
 container; never run `tests/test_*.sh` directly on the host. The [scripts guide](scripts/README.md)
@@ -269,11 +269,14 @@ sudo ./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh
 ```
 
-The script backs up the current files, installs the repository versions, runs `nginx -t`, reloads
-Nginx only if the test passes, and restores the previous files on failure (covered by a test). It
-only manages the six Goat It vhosts; vhosts owned by other projects on the shared host are untouched.
-Do not run `certbot --nginx` against these files: Certbot uses `certonly --webroot`, as documented in
-the [runbook](docs/runbook.md#certbot).
+`--only <vhost>` applies a subset of the six managed files for a staged rollout, for example
+`admin.staging.goat-it.fr` before the production admin. The script backs up the current files,
+installs the repository versions, runs `nginx -t`, reloads Nginx only if the test passes, and
+restores the previous files on failure (covered by a test). It only manages the six Goat It vhosts;
+vhosts owned by other projects on the shared host are untouched. Both admin vhosts apply a per-IP
+`limit_req` (1 request/second, burst 80, `429`) and the production admin feeds the `nginx-admin-goat`
+fail2ban jail. Do not run `certbot --nginx` against these files: Certbot uses `certonly --webroot`,
+as documented in the [runbook](docs/runbook.md#certbot).
 
 ## <a name="backups">💾 Backups</a>
 
@@ -310,10 +313,11 @@ security model:
 The full threat model, the controls and the accepted risks are in
 [docs/security-model.md](docs/security-model.md). In particular:
 
-- `admin.goat-it.fr` is protected by Basic Auth.
+- `admin.goat-it.fr` is protected by Basic Auth and a per-IP rate limit.
 - `admin.staging.goat-it.fr` is **intentionally unauthenticated** so contributors can explore the
   preproduction admin. It holds no production data; never restore production data into
-  preproduction. See [accepted risks](docs/security-model.md#accepted-risks).
+  preproduction. It is rate-limited at the Nginx edge. See
+  [accepted risks](docs/security-model.md#accepted-risks).
 - MongoDB has no authentication and is reachable only from its Compose network; this remains a
   tracked hardening item, not an internet-facing service.
 

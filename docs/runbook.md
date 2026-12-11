@@ -238,6 +238,18 @@ sudo ./scripts/apply-nginx.sh
 A dry-run exits `1` when it finds differences, matching `diff` behavior; use the diff output to
 review the change before applying it.
 
+For a staged rollout, `--only` applies a subset of the managed files:
+
+```bash
+sudo ./scripts/apply-nginx.sh --dry-run --only admin.staging.goat-it.fr
+sudo ./scripts/apply-nginx.sh --only admin.staging.goat-it.fr
+# validate the staging admin (see "Admin rate limiting and the fail2ban jail" below)
+sudo ./scripts/apply-nginx.sh --only admin.goat-it.fr
+```
+
+An unknown `--only` name exits `2`; the source-file validation, lock, backup, `nginx -t` and rollback
+still run for the selected files.
+
 The script:
 
 - validates that all six source files exist and takes a lock;
@@ -255,6 +267,41 @@ can differ from the CI image: check `nginx -v` on the VPS when bumping the CI im
 
 `admin.goat-it.fr` needs `/etc/nginx/.htpasswd_admin`, which is **not** in Git. Without it the
 vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-data`, mode `640`.
+
+### Admin rate limiting and the fail2ban jail
+
+Both admin vhosts apply a per-IP request limit and the production admin logs Basic Auth failures for
+the `nginx-admin-goat` jail. The filter and jail live in `host/fail2ban/`; `make fail2ban` validates
+the filter against captured-style lines in the pinned Debian 12 image.
+
+A cold admin page load makes 43 same-origin requests (53 with retries); `burst=80` leaves headroom,
+and the sustained `1r/s` is the bot limit. Verify the staging vhost first with a normal browser load
+(all assets 200) and then a burst:
+
+```bash
+seq 1 120 | xargs -P 20 -I {} curl -sS -o /dev/null -w '%{http_code}\n' \
+  https://admin.staging.goat-it.fr/ | sort | uniq -c
+```
+
+The production admin needs credentials; after applying its vhost, load it once in a browser and,
+from a throwaway address, run the same burst. The staging admin has no Basic Auth by design, so it
+validates the rate limit, not the auth filter.
+
+For the filter, test one sample line without touching the jail, then install and reload:
+
+```bash
+sudo fail2ban-regex '2026/12/11 12:00:00 [error] 1#1: *1 user "admin": password mismatch, client: 192.0.2.1, server: admin.goat-it.fr' /etc/fail2ban/filter.d/nginx-admin-auth.conf
+sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
+sudo install -m 0644 host/fail2ban/jail.local /etc/fail2ban/jail.d/
+sudo fail2ban-client -t
+sudo systemctl reload fail2ban
+sudo fail2ban-client status nginx-admin-goat
+```
+
+A wrong password for a real username from a throwaway address increments "Currently failed"; three
+failures in 10 minutes ban it for an hour (`bantime.increment` doubles repeats up to a week). Keep the
+probe below three failures to avoid banning the address, or unban it with
+`sudo fail2ban-client set nginx-admin-goat unbanip <address>`.
 
 ### Certbot
 

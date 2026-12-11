@@ -1,7 +1,25 @@
 # Fail2ban
 
-`jail.local` is the Goat It admin jail. It references the custom filter `nginx-admin-auth`,
-captured verbatim from the VPS at `filter.d/nginx-admin-auth.conf`.
+The host runs two jails: `nginx-admin-goat` for failed Basic Auth on the production admin, and the
+stock `sshd` jail. The admin jail is a reference copy in this directory; the SSH jail is
+`sshd-hardening.local`.
+
+## The admin jail
+
+`jail.local` references `filter.d/nginx-admin-auth.conf` and reads
+`/var/log/nginx/admin_goat_error.log`. The filter matches the two error-level Basic Auth messages
+nginx emits:
+
+- `user "x" was not found in "<htpasswd file>"`;
+- `user "x": password mismatch`.
+
+The info-level `no user/password was provided for basic authentication` message is deliberately not
+matched: the admin vhost logs at the default `error` level, and an unauthenticated first request from
+a normal browser must not count toward a ban.
+
+The jail bans after 3 failures in 10 minutes for 1 hour. `bantime.increment` doubles the ban for a
+repeated offender up to `bantime.maxtime` (one week), and loopback is never banned. `backend = auto`
+is correct for a file-backed jail; the `systemd` backend ignores `logpath`.
 
 Install or compare the filter and the jail with:
 
@@ -13,7 +31,21 @@ sudo systemctl reload fail2ban
 sudo fail2ban-client status nginx-admin-goat
 ```
 
-Do not guess or edit the filter regex; re-capture the live file exactly if it changes.
+Change the filter and the fixture together. CI and `make fail2ban` run
+`scripts/check-fail2ban.sh` in a pinned Debian 12 container (fail2ban 1.0.2, the host version) against
+`tests/fixtures/fail2ban/nginx-admin-auth.txt`; the script asserts two matched lines and one missed
+line, so a regex regression fails the gate. `fail2ban-regex` exits 0 even when nothing matches, so
+the script asserts the summary line explicitly.
+
+To compare a single captured line without touching the running jail:
+
+```bash
+sudo fail2ban-regex \
+  '2026/12/11 12:00:00 [error] 1#1: *1 user "admin": password mismatch, client: 192.0.2.1, server: admin.goat-it.fr' \
+  /etc/fail2ban/filter.d/nginx-admin-auth.conf
+```
+
+Never run `fail2ban-regex` against the whole journal: it can exhaust a small host's memory.
 
 ## SSH jail
 
@@ -37,25 +69,31 @@ sudo fail2ban-client reload
 sudo fail2ban-client status sshd
 ```
 
-Never run `fail2ban-regex` against the whole journal: it can exhaust a small host's memory. Validate in
-three separate steps instead:
+Validate in three separate steps instead of scanning the whole journal:
 
-1. The regex. Test it on one sample line and read the matched-line count of the result (for example
-   `1 matched`). This runs in its own process and never reaches the running jail:
+1. The regex, on one sample line:
    `fail2ban-regex 'Jan  1 00:00:00 host sshd[1]: Failed password for invalid user x from 192.0.2.1 port 22 ssh2' sshd`.
-2. The journal ingestion. `fail2ban-client status sshd` shows the "Currently failed" and "Total failed"
-   counters moving as failed logins arrive. Scanner traffic produces them within minutes; a single
-   controlled failed login from another machine (below `maxretry`) also does.
-3. The firewall action. After `fail2ban-client set sshd banip 192.0.2.1`, check that the address is in
+2. The journal ingestion: `fail2ban-client status sshd` shows the "Currently failed" and "Total
+   failed" counters moving as failed logins arrive.
+3. The firewall action: after `fail2ban-client set sshd banip 192.0.2.1`, check that the address is in
    the chain with `sudo iptables -S f2b-sshd | grep 192.0.2.1` and that `sudo journalctl -u fail2ban -n 20`
    shows no action error, then run `fail2ban-client set sshd unbanip 192.0.2.1`. A successful `banip`
    alone does not prove the firewall rule exists.
 
-## Review before installing
+## Admin rate limiting
 
-`jail.local` uses `maxretry = 1` with a ban of `360000` seconds (about 4 days) on `http,https`.
-A single mistyped Basic Auth password therefore bans the administrator from the game site and
-the API too. Consider `maxretry = 3`, a shorter first ban with `bantime.increment = true`, and
-`ignoreip` for your own address. Nginx logs a failed password at `error` level, which is what
-`/var/log/nginx/admin_goat_error.log` captures; an unauthenticated first request is not logged
-there at the default level.
+Both admin vhosts use `limit_req_zone $binary_remote_addr ... rate=1r/s` and
+`limit_req ... burst=80 nodelay` with `limit_req_status 429`. A cold admin page load makes 43
+same-origin requests (53 with retries), so the burst keeps a normal browser working; after it, each
+IP is limited to one request per second. The production admin is also behind Basic Auth and this
+jail; the staging admin is intentionally unauthenticated and relies on the rate limit.
+
+A controlled check from one address returns some 200s and then 429s:
+
+```bash
+seq 1 120 | xargs -P 20 -I {} curl -sS -o /dev/null -w '%{http_code}\n' \
+  https://admin.staging.goat-it.fr/ | sort | uniq -c
+```
+
+The 429 is produced before the proxy, so it never reaches the web-admin container. A rate-limited
+request does not feed this jail (the filter only matches the Basic Auth lines).

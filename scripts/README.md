@@ -4,7 +4,7 @@ All scripts assume the server layout described in the [repository README](../REA
 
 | Script | Purpose |
 |---|---|
-| `apply-nginx.sh` | Install the six Goat It vhosts, validate with `nginx -t`, reload and roll back on failure |
+| `apply-nginx.sh` | Install the six Goat It vhosts (or only the `--only` ones), validate with `nginx -t`, reload and roll back on failure |
 | `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive, prune by age and count, and run the encrypted off-site hook and dead-man's switch configured in the VPS-only `backup.env` |
 | `restore-mongodb.sh` | Restore an archive into a scratch database; refuses to target the live `goat-it` database |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; validates `vX.Y.Z` tags and recorded digests in production; refuses an unplanned MongoDB image change in either environment; `--pull` also pulls the three application images (never MongoDB) |
@@ -24,6 +24,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
 | `check-shellcheck.sh` | Local and CI ShellCheck run with the pinned image and one shared file list |
 | `check-actionlint.sh` | Local and CI actionlint run with the pinned image |
+| `check-fail2ban.sh` | Validate the nginx admin filter with the host fail2ban 1.0.2 in a pinned Debian 12 container |
 | `check-secrets.sh` | Local and CI gitleaks run with the pinned image against the working tree and history |
 | `lib/images.sh` | Pinned tool images and the gitleaks version shared by the gate, CI and hooks (sourced, not executed) |
 

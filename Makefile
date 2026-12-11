@@ -1,11 +1,11 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: help check guards lint nginx test secrets hooks
+.PHONY: help check guards lint nginx test fail2ban secrets hooks
 
 help: ## List the available targets
 	@set -euo pipefail; grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## / - /'
 
-check: guards lint nginx test secrets ## Run the local gate (guards, lint, nginx, tests, secrets)
+check: guards lint nginx test fail2ban secrets ## Run the local gate (guards, lint, nginx, tests, fail2ban, secrets)
 
 guards: ## Repository guards and Compose validation
 	set -euo pipefail; scripts/check-tracked-env-files.sh
@@ -25,6 +25,9 @@ nginx: ## Parse the six Nginx vhosts with nginx -t
 
 test: ## Script test suite (disposable container)
 	set -euo pipefail; tests/run.sh
+
+fail2ban: ## Validate the nginx admin filter with the host fail2ban version
+	set -euo pipefail; scripts/check-fail2ban.sh
 
 secrets: ## Scan the working tree and history for secrets
 	set -euo pipefail; scripts/check-secrets.sh
