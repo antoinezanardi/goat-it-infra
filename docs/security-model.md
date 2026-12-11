@@ -13,7 +13,10 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values; public Actions logs and artifacts contain no secret values by design |
 | Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline (VPS) |
 | A service is exposed by mistake | CI fails unless every published port is bound to `127.0.0.1`, MongoDB publishes nothing, and no service is privileged, uses host namespaces, or mounts `/` or the Docker socket |
+| A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
+| The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
+| The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; the nightly audit reports memory-pressure stalls. Container memory limits are not configured |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts in CI; `apply-nginx.sh` tests before reload and restores the previous files on failure (covered by a regression test) |
 | An unreviewed or stale commit is deployed | Deploys name an explicit commit that must be on `origin/main`; production additionally requires the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS) |
 | A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production is a manual dispatch with a typed SHA and a 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
@@ -82,11 +85,11 @@ fail2ban tuning and the known gaps. That is accepted: the boundary is Nginx, the
 reviewed `main` branch, not repository obscurity. No real IP address, SSH key, secret value or
 database dump is in the repository or its history.
 
-### The host is shared with another project
+### The host is shared
 
-The host Nginx and Docker daemon are shared with another project. Current docs generalize the
-project name; the warnings to never replace other vhosts, prune Docker or restart the daemon without
-accounting for the other project remain.
+The host Nginx and Docker daemon are shared with a co-located stack. The warnings to never replace
+other vhosts, prune Docker or restart the daemon without accounting for the co-located stack
+remain.
 
 ## Not covered yet
 
@@ -99,6 +102,9 @@ accounting for the other project remain.
 - Images: preproduction uses `develop`; production uses pinned release tags; MongoDB is pinned to
   `9.0.8` on both environments. Logs are bounded and `no-new-privileges` is on. No resource limits,
   read-only root filesystems or network segmentation yet.
+- Docker Engine, containerd, Compose and Buildx are host packages updated manually in the monthly
+  maintenance window; `unattended-upgrades` does not cover the Docker apt origin because a package
+  upgrade restarts the daemon.
 - The deploy user is root-equivalent through Docker. The review of `scripts/`, `.github/`, `compose/`
   and `nginx/` is therefore a security control, not a style preference.
 
@@ -108,12 +114,22 @@ Read-only checks:
 
 ```bash
 ss -tlnp                                   # only 22, 80, 443 (and Docker's 127.0.0.1 ports) listen
+ss -lunp | grep -E ':5355\b'               # no LLMNR listener
 docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
+sudo ufw status verbose                    # default deny incoming; 22, 80, 443 allowed
 sudo sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'     # both "no"; -C applies Match blocks
 sudo sshd -T -C user=debian,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'   # both "no"
 sudo fail2ban-client status                # nginx-admin-goat and sshd jails
 stat -c '%a %U %n' /home/debian/goat-it-secrets/*.env /home/debian/goat-it-secrets/rclone.conf /home/debian/goat-it-secrets   # 600 debian, 700
 stat -c '%a %n' /home/debian/backups/goat-it /home/debian/backups/goat-it/*         # 700
+sudo swapon --show                         # the swap file is active
+cat /proc/pressure/memory                  # no sustained memory pressure
+journalctl --disk-usage                    # at or near the 500M cap, not 2G+
+systemctl is-active logrotate.timer goat-it-docker-prune.timer
+sudo logrotate -d /etc/logrotate.conf      # parses without errors
+docker system df                           # no runaway image or volume debt
+apt list --upgradable | grep -E '^(docker-ce|docker-ce-cli|containerd\.io|docker-compose-plugin|docker-buildx-plugin)/'
+test -e /var/run/reboot-required && echo pending-reboot || echo no-pending-reboot
 tail -n 20 /home/debian/goat-it-state/deploy-history.log
 curl -sS -o /dev/null -w '%{http_code}\n' https://admin.goat-it.fr/          # 401 without credentials
 curl -sS -o /dev/null -w '%{http_code}\n' https://admin.staging.goat-it.fr/  # 200/302; accepted risk

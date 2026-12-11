@@ -566,43 +566,66 @@ database, then follow the live restore procedure.
 
 `.github/workflows/operations-audit.yml` triggers `scripts/operations-audit.sh` on the VPS every day
 at 04:37 UTC, and on demand. The production environment wait timer starts the job around 04:47 UTC.
-It is read-only: it never changes the stack, and it uses the
-`goat-it-shepherd` App token only to open and close one `ops audit` issue.
+It is read-only: it never changes the stack. The workflow hands the report to
+`scripts/report-operations-audit.sh`, which owns the `ops audit` failure issue and the `ops warning`
+issue with the `goat-it-shepherd` App token (issues only).
 
-| Check | Passes when | Fails when |
-| --- | --- | --- |
-| Health | `health-check.sh <environment> all` exits 0 for both environments | any endpoint does not answer |
-| TLS | `goat-it.fr` expires in 21 days or more | the certificate expires sooner, is unreadable, or the handshake fails |
-| Off-site backup | the newest B2 object per environment is at most 26 hours old | the directory is empty, listing fails, or the newest object is older |
-| Disk | `/` is under 80% used | 90% or more used (80-89% is a warning) |
-| Restarts | the six app containers restarted 5 times or fewer | more than 5 (usually a crash loop) |
+| Check | Passes when | Warns when | Fails when |
+| --- | --- | --- | --- |
+| Health | `health-check.sh <environment> all` exits 0 for both environments | — | any endpoint does not answer |
+| TLS | `goat-it.fr` expires in 21 days or more | — | the certificate expires sooner, is unreadable, or the handshake fails |
+| Off-site backup | the newest B2 object per environment is at most 26 hours old | — | the directory is empty, listing fails, or the newest object is older |
+| Disk | `/` is under 80% used | 80-89% used | 90% or more used |
+| Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
+| Public listeners | only 22/80/443 and loopback/DHCP sockets listen | — | any other public socket listens |
+| Swap | at least one swap device is active | — | no active swap device |
+| Memory pressure | `some avg10` under 10% and `full avg10` under 1% | `some avg10` at least 10% or `full avg10` at least 1% | `some avg10` at least 50% or `full avg10` at least 10% |
+| Pending reboot | no `/var/run/reboot-required` or younger than 7 days | pending for 7-13 days | pending for 14 days or more |
+| Journald | `journalctl --disk-usage` under 600M | 600M or more | 1G or more |
+| Logrotate | `logrotate.timer` active, `logrotate -d` exits 0 and the btmp override is present | the btmp override is missing | the timer is inactive or the configuration fails |
+| Docker disk | under 50 dangling images and 200 dangling volumes | 50/200 or more | 150/500 or more |
+| Docker prune | the last completed run is at most 192 hours old | no record or older than 192 hours | — |
+| Docker updates | no Docker, containerd, compose or buildx package is upgradable | any is upgradable | — |
+| Restarts | the six app containers restarted 5 times or fewer | — | more than 5 (usually a crash loop) |
 
 The 26-hour off-site window covers the daily 03:15/03:20 UTC backup plus the two-hour healthchecks.io
 grace: a single missed backup fails the next audit instead of waiting for the dead-man's switch.
 
-A failed run creates, updates or reopens exactly one issue labeled `ops audit` (marker
-`<!-- goat-it-ops-audit -->`) with the report and the run URL; the next green run comments on it and
-closes it. The report also shows the VPS checkout commit, so a stale script is visible.
+A failed run creates, updates or reopens one issue labeled `ops audit` (marker
+`<!-- goat-it-ops-audit -->`) with the report and the run URL. A failed run also closes an open
+warning issue as superseded. The next green run comments on the failure issue and closes it.
+
+A successful run with warnings creates, updates or reopens one issue labeled `ops warning` (marker
+`<!-- goat-it-ops-audit:warning -->`), assigned to the maintainer, with the report and the run URL.
+`report-operations-audit.sh` comments on creation or reopening, and retries a failed notification on
+the next warning run, so the maintainer is tagged once per incident. A run whose report has a valid
+`<!-- goat-it-audit-warnings:N -->` marker with zero warnings comments on the warning issue and closes
+it; a report without the marker (an older audit script) leaves the warning issue unchanged and the
+run logs a warning. The report shows the VPS checkout commit, so a stale script is visible.
 
 Thresholds live at the top of `scripts/operations-audit.sh` and in the table above; change both
-together. To exercise the alert path without touching a threshold:
+together. To exercise the alert paths without touching a threshold:
 
 ```bash
-# From GitHub: Actions > Nightly Operations Audit > Run workflow, simulate_failure = true
+# From GitHub: Actions > Nightly Operations Audit > Run workflow
+#   simulate_failure = true  -> failure issue
+#   simulate_warning = true  -> warning issue
 /home/debian/goat-it-infra/scripts/operations-audit.sh --simulate-failure
+/home/debian/goat-it-infra/scripts/operations-audit.sh --simulate-warning
 ```
 
-`--simulate-failure` adds one deterministic failed check (exit 1) and leaves every real threshold
-unchanged. When `backup.env` is missing or unsafe the audit fails closed and reports why in the
-issue's details section.
+`--simulate-failure` adds one deterministic failed check (exit 1); `--simulate-warning` adds one
+deterministic warning (exit 0). Both leave every real threshold unchanged and cannot be combined.
+When `backup.env` is missing or unsafe the audit fails closed and reports why in the issue's details
+section.
 
 ## 9. Disaster recovery
 
 For a new VPS:
 
 1. Install Docker Engine and the Compose plugin.
-2. Install Nginx, Certbot and fail2ban, then apply the SSH hardening and the `sshd` jail from
-   `host/ssh/` and `host/fail2ban/`.
+2. Install Nginx, Certbot, fail2ban, logrotate and UFW, then apply the SSH hardening and the
+   `sshd` jail from `host/ssh/` and `host/fail2ban/`.
 3. Restore DNS and issue/reuse TLS certificates under `/etc/letsencrypt`.
 4. Clone this repository to `/home/debian/goat-it-infra` with the deploy key.
 5. Recreate `/home/debian/goat-it-secrets/*.env` from the off-server secret backup (mode `600`,
@@ -613,7 +636,9 @@ For a new VPS:
    an empty database) and start the stack: `./scripts/deploy-stack.sh --pull production`.
 8. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
 9. Restore the latest off-site MongoDB backup.
-10. Run the health checks and verify all six domains.
+10. Apply the host maintenance references for log rotation, journald, swap and Docker pruning.
+11. Enable the firewall and verify that only 22, 80 and 443 are reachable.
+12. Run the health checks and verify all six domains.
 
 Never recreate MongoDB data from memory; use the backup and verify it before declaring recovery
 complete.
@@ -635,6 +660,16 @@ complete.
 | Rate limits merge clients | Recheck `TRUST_PROXY` against the Compose network gateway |
 | Web containers show unhealthy | Check `docker inspect --format '{{json .State.Health}}' <container>`; the Compose override probes `127.0.0.1` |
 | Config deploy reverted an image | Should not happen: check `/home/debian/goat-it-state/<env>.images.env` |
+| `logrotate.timer` is not active | `systemctl status logrotate.timer`; install `logrotate` and enable the timer |
+| `journald` usage above the cap | `journalctl --disk-usage`; `journalctl --rotate` then `journalctl --vacuum-size=500M` |
+| No active swap | `sudo swapon --show`; check the `/swapfile` fstab entry and `mkswap` |
+| Pending reboot in the audit | Schedule the monthly patching window; see section 12 |
+| Docker prune record missing | `systemctl status goat-it-docker-prune.timer`; start the service once |
+| SSH blocked after enabling UFW | Provider console or rescue mode; the timed revert disables UFW after ten minutes; `sudo ufw disable` |
+| Port 5355 is listening | Reinstall `host/resolved/99-llmnr.conf` and restart `systemd-resolved` |
+| `ufw.service is not active` / `ufw filtering is disabled` / `cannot read /etc/ufw/ufw.conf` in the audit | `sudo systemctl status ufw`; `sudo ufw status verbose`; `ls -l /etc/ufw/ufw.conf`; re-enable with `sudo ufw --force enable`; see section 13 |
+| `unexpected public sockets` in the audit | `ss -tulnH`; bind the service to loopback or add the intended public rule; see section 13 |
+| `Goat It override is missing` in the audit | Reinstall `host/logrotate/btmp`; keep it when the package reports a modified conffile |
 
 ### Check the Compose network gateway
 
@@ -661,3 +696,234 @@ If the checkout itself is unavailable, re-clone the repository.
 
 If a GitHub ruleset blocks an urgent fix on `main`, follow the temporary-bypass procedure used in
 `goat-it-api/docs/ci-cd.md`: add the bypass, merge, and remove it within 24 hours.
+
+If UFW blocks SSH, the timed revert disables it after ten minutes. The provider console and rescue
+mode remain available; `sudo ufw disable` is the manual recovery.
+
+## 12. Host maintenance
+
+### Disk and logs
+
+The Debian nginx package owns `/etc/logrotate.d/nginx`. The `logrotate` package also ships a
+`/etc/logrotate.d/btmp`; `host/logrotate/btmp` overrides it with `maxsize 100M` and `notifempty`.
+Keep the override when the package reports a modified conffile. The daily `logrotate.timer` runs
+both.
+
+```bash
+systemctl is-active logrotate.timer
+sudo logrotate -d /etc/logrotate.conf
+sudo logrotate -f /etc/logrotate.d/nginx
+sudo lastb -f /var/log/btmp.1 | head
+```
+
+Rotate `btmp` before deleting history, archive `btmp.1` off the host, then remove it. Confirm nginx
+reopened its logs with `sudo lsof -a -c nginx -- /var/log/nginx/access.log` (it must list the nginx
+workers) and `sudo lsof -a -c nginx -- /var/log/nginx/access.log.1` (it must print nothing).
+`lsof +L1` only finds unlinked files, so it cannot detect a renamed log that nginx still holds; if
+the old file is still open, reload nginx.
+
+The persistent journal is capped at 500M with a one-month retention and weekly journal files:
+
+```bash
+sudo install -d -m 0755 /etc/systemd/journald.conf.d
+sudo install -m 0644 host/journald/99-goat-it.conf /etc/systemd/journald.conf.d/
+sudo systemctl restart systemd-journald
+sudo journalctl --rotate
+sudo journalctl --vacuum-size=500M
+journalctl --disk-usage
+```
+
+Docker container logs are bounded per service and by `/etc/docker/daemon.json` for containers
+created after the daemon restart. The weekly `goat-it-docker-prune.timer` removes dangling images
+older than 30 days and records its last run in `/home/debian/goat-it-state/docker-prune.last`.
+Volumes are reviewed manually; Docker has no age filter for volumes.
+
+```bash
+systemctl is-active goat-it-docker-prune.timer
+sudo cat /home/debian/goat-it-state/docker-prune.last
+docker system df
+docker image ls --filter dangling=true
+docker volume ls --filter dangling=true
+```
+
+Never run `docker system prune -a --volumes` on the shared host. Prune only objects proven unused
+and record `docker system df` before and after.
+
+### Swap and memory pressure
+
+A 2 GB swap file and `vm.swappiness=10` give the host an overflow buffer. The swap file is mode
+`600` and persistent through `/etc/fstab`; the sysctl file is installed under `/etc/sysctl.d/`.
+
+```bash
+sudo swapon --show
+free -h
+cat /proc/pressure/memory
+```
+
+A non-zero `full avg10` means all tasks stalled on memory reclaim. The nightly audit warns at
+`some avg10` 10% or `full avg10` 1%, and fails at 50% or 10%. Swap does not replace container
+memory limits.
+
+### Docker, containerd and Compose updates
+
+`apt-daily.timer` and `unattended-upgrades` cover Debian security updates. Docker's apt origin is
+excluded because a package upgrade restarts the daemon; with `live-restore` disabled, every
+container stops and returns through its restart policy.
+
+Monthly window:
+
+1. Fresh backups and `./scripts/health-check.sh <environment> all`.
+2. `sudo apt-get update && apt list --upgradable`.
+3. Read the Docker Engine and containerd release notes.
+4. Record the installed versions and the current package versions for rollback.
+5. Upgrade `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-compose-plugin` and
+   `docker-buildx-plugin` with pinned versions.
+6. Restart Docker, verify `docker version`, `containerd --version`, `docker compose version`,
+   `docker buildx version`, `docker ps`, both health checks, nginx, certbot and fail2ban.
+7. Record the result in the maintenance log.
+
+The nightly audit warns when any of those five packages is upgradable. A failed upgrade is rolled
+back by reinstalling the recorded package versions and restarting Docker; recreate Docker networks
+if a cross-minor rollback leaves them inconsistent.
+
+### Patching and reboot
+
+Run the monthly window in low traffic. Before changing packages:
+
+```bash
+sudo apt-get update
+sudo apt-get --simulate upgrade
+test -e /var/run/reboot-required && echo reboot-required || echo no-reboot-required
+systemctl --failed
+sudo swapon --show
+docker ps --format '{{.Names}}\t{{.Status}}'
+```
+
+Apply the updates, then reboot when `/var/run/reboot-required` exists or a kernel update requires
+it. A reboot stops and restarts the containers through their restart policies; MongoDB performs a
+normal shutdown and recovery.
+
+After the host answers again:
+
+```bash
+uptime
+docker ps --format '{{.Names}}\t{{.Status}}'
+./scripts/health-check.sh production all
+./scripts/health-check.sh preproduction all
+systemctl is-active nginx certbot.timer fail2ban docker
+sudo fail2ban-client status
+tail -n 20 /home/debian/goat-it-state/deploy-history.log
+```
+
+Check the MongoDB startup lines for a clean shutdown and `mongod startup complete`. Run the nightly
+audit manually after the reboot. The nightly audit fails when `/var/run/reboot-required` is 14 days
+old or more and warns from 7 days.
+
+### Recovery after an unresponsive host
+
+If SSH and the public URLs stop answering:
+
+1. Keep the host powered; use the provider's web console or rescue mode rather than repeated power
+   cycles.
+2. Reboot from the provider panel. The console login uses the `debian` password stored in the
+   password manager.
+3. After the host returns, run the post-reboot checks above.
+4. Verify both MongoDB instances report a clean startup and no corruption.
+5. Take fresh backups of both environments and confirm the off-site copies.
+6. Run `scripts/operations-audit.sh`.
+
+Bounded diagnostic commands only: a command that grows with journal or log size can consume the
+host's memory.
+
+## 13. Host firewall
+
+The firewall goal is narrow: SSH, HTTP and HTTPS are public; every Docker port stays on loopback.
+Host Nginx serves the public sites.
+
+Inventory before changing anything:
+
+```bash
+ss --tcp --listening --numeric --processes
+docker ps --format '{{.Names}}\t{{.Ports}}'
+sudo ufw status verbose
+sudo ufw show added
+sudo iptables -S DOCKER-USER
+```
+
+Bind any published Docker port to `127.0.0.1` in its Compose file. The co-located stack's Nginx
+vhosts already proxy its web and API names to `localhost`; its MongoDB ports also bind to loopback
+and are reached through an SSH tunnel. Validate with `docker compose config -q` before recreating.
+
+Add the SSH rule before enabling UFW. UFW flushes its chains on enable and can drop existing
+connections.
+
+```bash
+sudo ufw --dry-run default deny incoming
+sudo ufw --dry-run default allow outgoing
+sudo ufw --dry-run allow 22/tcp
+sudo ufw --dry-run allow 80/tcp
+sudo ufw --dry-run allow 443/tcp
+sudo ufw --dry-run logging low
+```
+
+Arm a timed revert, apply the rules, verify from a fresh SSH session and from every public URL, then
+cancel the timer:
+
+```bash
+sudo systemd-run --on-active=600 --unit=ufw-revert --collect \
+  --timer-property=AccuracySec=1s /usr/sbin/ufw disable
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow 22/tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw logging low
+sudo ufw --force enable
+# verify from a fresh SSH session and every public URL, then:
+sudo systemctl stop ufw-revert.timer
+sudo ufw status verbose
+```
+
+If the stop reports that the unit does not exist, the timer already fired: `sudo ufw status` must show
+`active`; re-enable UFW before continuing. Never suppress the stop with `|| true`, because the armed
+timer runs `ufw disable` after ten minutes.
+
+Review the effective rules and remove the ones that must not be public. Never remove the SSH rule,
+and keep any rule the co-located stack needs:
+
+```bash
+sudo ufw status numbered
+sudo ufw delete allow <port>
+```
+
+Delete by expression rather than by number: numbers are positional and shift after each deletion, and
+deleting a number removes only one of the IPv4/IPv6 rules. Re-run `sudo ufw status numbered` after each
+change.
+
+Do not use `ufw limit 22/tcp`: its six-connections-per-thirty-seconds threshold collides with
+legitimate editor and automation bursts. The SSH fail2ban jail provides the ban: three failures in
+ten minutes, a one-hour first ban, increasing to one week.
+
+Disable LLMNR without disabling DNS:
+
+```bash
+sudo install -d -m 0755 /etc/systemd/resolved.conf.d
+sudo install -m 0644 host/resolved/99-llmnr.conf /etc/systemd/resolved.conf.d/
+sudo systemctl restart systemd-resolved
+resolvectl status | grep -m1 'Protocols:'
+ss --listening --numeric --processes | grep -E ':5355\b'
+```
+
+Verify the effective rules:
+
+```bash
+sudo ufw status verbose
+sudo ufw show listening
+ss --tcp --listening --numeric
+ss --udp --listening --numeric
+sudo iptables -S DOCKER-USER
+```
+
+Only 22, 80 and 443 accept external connections. Every Docker port shows `127.0.0.1`; no LLMNR
+port 5355 listens. Run an external scan from outside the host. `sudo ufw disable` is the rollback;
+restore Compose files from backup if a port binding fails.

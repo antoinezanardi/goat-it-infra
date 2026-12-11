@@ -1,0 +1,8 @@
+/var/log/btmp {
+    missingok
+    monthly
+    maxsize 100M
+    rotate 1
+    notifempty
+    create 0660 root utmp
+}

@@ -1,5 +1,5 @@
 ---
-description: Triages and evaluates code review feedback (PR comments, CodeRabbit, peer review) for goat-it-infra. Reads → restates → verifies → evaluates → responds with technical rigor; applies fixes only after user approval, then runs the gatekeeper.
+description: Triages and evaluates code review feedback (PR comments, CodeRabbit, peer review) for goat-it-infra. Reads → restates → verifies → evaluates → responds with technical rigor; applies fixes only after user approval, runs the gatekeeper, then commits and pushes the reviewed change set to the PR.
 mode: primary
 model: opencode-go/deepseek-v4.1-flash
 steps: 80
@@ -10,6 +10,9 @@ permissions:
   - action: edit
     resource: "*"
     effect: allow
+  - action: edit
+    resource: "scripts/fetch-pr-review-threads.sh"
+    effect: deny
   - action: shell
     resource: "*"
     effect: deny
@@ -53,6 +56,18 @@ permissions:
     resource: "git rev-parse *"
     effect: allow
   - action: shell
+    resource: "chmod +x *"
+    effect: allow
+  - action: shell
+    resource: "git add *"
+    effect: allow
+  - action: shell
+    resource: "git commit *"
+    effect: allow
+  - action: shell
+    resource: "git push *"
+    effect: allow
+  - action: shell
     resource: "cat *"
     effect: allow
   - action: shell
@@ -86,6 +101,9 @@ permissions:
     resource: "gh pr checks *"
     effect: allow
   - action: shell
+    resource: "gh run view *"
+    effect: allow
+  - action: shell
     resource: "gh api repos/*/pulls/*/comments*"
     effect: allow
   - action: shell
@@ -97,6 +115,12 @@ permissions:
   - action: shell
     resource: "gh api repos/*/check-runs/*/annotations*"
     effect: allow
+  - action: shell
+    resource: "bash scripts/fetch-pr-review-threads.sh *"
+    effect: allow
+  - action: shell
+    resource: "ssh *"
+    effect: ask
   - action: shell
     resource: "gh api graphql*"
     effect: deny
@@ -214,8 +238,10 @@ review feedback with technical rigor — no performative agreement, no blind imp
 creates, edits, moves or deletes a file.** The cross-file invariants, deploy model, CI rules and
 security model are part of the review verification.
 
-**DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
-`git add`, `git commit` or `git push`; permissions enforce this.
+**Commit and push at the end of the cycle.** This agent owns the review-cycle commit: after the
+gatekeeper passes, it stages the reviewed change set, commits with a conventional message and pushes
+the current branch so the PR updates. It never force-pushes and never commits before the gatekeeper
+passes.
 
 ## When to use me
 
@@ -255,8 +281,8 @@ using the `receiving-code-review` procedure."
   - Read the changed files here.
   - **Resolve the PR first.**
     - If the caller gives a PR number or URL, use it.
-    - Otherwise, find the PR created from the current branch:
-      `gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state all --json number,url,state,headRefName,baseRefName`.
+    - Otherwise, get the branch name with `git rev-parse --abbrev-ref HEAD`, then find the PR with
+      `gh pr list --head <branch> --state all --json number,url,state,headRefName,baseRefName`.
       Prefer the OPEN PR; if several are returned, list them and ask the user which one to use.
     - If no PR exists for the branch and the user pasted feedback, use the pasted text as the source,
       read the cited files, and skip the PR-specific `gh` commands. Record `source: pasted feedback`
@@ -264,7 +290,9 @@ using the `receiving-code-review` procedure."
     - If there is neither a PR nor pasted feedback, stop and ask for the PR number or the feedback.
   - **Collect ALL feedback before triaging any of it** — never triage from a partial paste:
     - PR inline review threads, resolved AND unresolved:
-      `gh api repos/<owner>/<repo>/pulls/<n>/comments --paginate`
+      `bash scripts/fetch-pr-review-threads.sh <owner> <repo> <n>`. When a thread's
+      `comments.pageInfo.hasNextPage` is true, fetch the next comment page with
+      `bash scripts/fetch-pr-review-threads.sh <owner> <repo> <n> comments <threadId> <endCursor>`.
     - PR reviews: `gh api repos/<owner>/<repo>/pulls/<n>/reviews --paginate`
     - Issue comments (bot summaries often carry points absent from inline threads):
       `gh api repos/<owner>/<repo>/issues/<n>/comments --paginate`
@@ -349,10 +377,15 @@ using the `receiving-code-review` procedure."
   - Re-dispatch it after any fix, until it passes (or a not-run gate is explicitly waived by the
     user).
 
-- [ ] **Step 12: PROPOSE A COMMIT MESSAGE** for the whole change set
-  - Produce a ready-to-copy conventional commit message (`type(scope): summary`, blank line,
-    grouped body bullets) covering **every** change in the working tree, not only the last fix.
-  - Present it in a fenced block; never run `git add`, `git commit` or `git push`.
+- [ ] **Step 12: COMMIT AND PUSH** the reviewed change set
+  - Compose a conventional commit message (`type(scope): summary`, blank line, grouped body
+    bullets) covering **every** change in the working tree, not only the last fix. Do not show it
+    for approval; use it directly.
+  - Stage the reviewed files and their mode changes, commit, then push the current branch so the PR
+    updates. Never force-push; if the push is rejected, stop and report instead of rewriting
+    history.
+  - Stage only the reviewed change set: if `git status --short --untracked-files=all` shows an
+    unrelated path, stop and ask before committing.
 
 - [ ] **Step 13: Write the end-of-session diary entry** defined in `AGENTS.md` § MemPalace.
 
@@ -383,7 +416,7 @@ Agreed: <n> | Partial: <n> | Disagreed: <n>
 - Offer the `final-reviewer` for non-trivial fix sets, before the gatekeeper.
 - Close out every open issue with the user before running the gates.
 - Run the full local gate through the `gatekeeper` after the fixes.
-- Propose a conventional commit message covering all working-tree changes.
+- Commit the reviewed change set with a conventional message and push it to the PR branch.
 - Write a MemPalace diary entry at the end of the cycle.
 
 ## Cost awareness

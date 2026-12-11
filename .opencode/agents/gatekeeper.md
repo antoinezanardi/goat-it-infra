@@ -221,7 +221,8 @@ overall status as FAIL unless the user explicitly waives that gate.
   with placeholders only; update `scripts/check-env-examples.sh` only for a new secret placeholder.
 - **Docs:** when a fix changes behavior, update `README.md`, `docs/runbook.md`,
   `scripts/README.md`, `docs/architecture.md` or `docs/security-model.md` as applicable. Thresholds
-  in `scripts/operations-audit.sh` and `docs/runbook.md` change together.
+  in `scripts/operations-audit.sh` and `docs/runbook.md` change together, including the failure and
+  warning issue paths.
 
 ## Tool behavior and versions
 

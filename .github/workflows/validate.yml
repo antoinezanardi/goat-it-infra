@@ -97,7 +97,7 @@ jobs:
         shell: bash
         run: |
           shellcheck --version
-          shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh .githooks/*
+          shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh .githooks/* host/backup/*.sh host/docker/*.sh
 
   validate-compose:
     name: Validate Compose Files 🐳

@@ -7,7 +7,7 @@ AUDIT="${REPO}/scripts/operations-audit.sh"
 BACKUP_ENV="${SANDBOX}/backup.env"
 RCLONE_CONFIG="${SANDBOX}/rclone.conf"
 
-# The audit only inspects restart counts with Docker; replace the shared fake with a focused one.
+# The audit inspects restart counts, Docker disk usage and the dangling counts.
 cat > "${SANDBOX}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "${FAKE_DOCKER_LOG}"
@@ -22,8 +22,92 @@ if [[ "${1:-}" == "inspect" && "$*" == *RestartCount* ]]; then
   echo "${!variable:-${FAKE_RESTART_COUNT:-0}}"
   exit 0
 fi
+if [[ "${1:-}" == "image" && "${2:-}" == "ls" ]]; then
+  for ((index = 0; index < ${FAKE_DANGLING_IMAGES:-0}; index++)); do
+    echo "dangling-image-${index}"
+  done
+  exit 0
+fi
+if [[ "${1:-}" == "volume" && "${2:-}" == "ls" ]]; then
+  for ((index = 0; index < ${FAKE_DANGLING_VOLUMES:-0}; index++)); do
+    echo "dangling-volume-${index}"
+  done
+  exit 0
+fi
+if [[ "${1:-}" == "system" && "${2:-}" == "df" ]]; then
+  echo "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE"
+  echo "Images          0         0         0B        0B (0%)"
+  echo "Containers      0         0         0B        0B (0%)"
+  echo "Local Volumes   0         0         0B        0B (0%)"
+  echo "Build Cache     0         0         0B        0B"
+  exit 0
+fi
 echo "fake docker: unsupported command" >&2
 exit 1
+FAKE
+
+cat > "${SANDBOX}/bin/apt" <<'FAKE'
+#!/usr/bin/env bash
+echo "apt $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "$*" == *"list --upgradable"* ]]; then
+  echo "Listing..."
+  if [[ "${FAKE_APT_DOCKER_UPDATES:-0}" == "1" ]]; then
+    echo "docker-ce/bookworm 5:29.10.1-1~debian.12~bookworm amd64 [upgradable from: 5:29.6.2-1~debian.12~bookworm]"
+  fi
+  exit 0
+fi
+exit 1
+FAKE
+
+cat > "${SANDBOX}/bin/journalctl" <<'FAKE'
+#!/usr/bin/env bash
+echo "journalctl $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "$*" == *"--disk-usage"* ]]; then
+  echo "Archived and active journals take up ${FAKE_JOURNALD_SIZE:-500M} in the file system."
+  exit 0
+fi
+exit 1
+FAKE
+
+cat > "${SANDBOX}/bin/systemctl" <<'FAKE'
+#!/usr/bin/env bash
+echo "systemctl $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "${1:-}" == "is-active" ]]; then
+  unit="${!#}"
+  if [[ "${unit}" == "ufw" && "${FAKE_UFW_INACTIVE:-0}" == "1" ]]; then
+    exit 3
+  fi
+  if [[ "${unit}" == "logrotate.timer" && "${FAKE_LOGROTATE_INACTIVE:-0}" == "1" ]]; then
+    exit 3
+  fi
+  exit 0
+fi
+exit 1
+FAKE
+
+cat > "${SANDBOX}/bin/ss" <<'FAKE'
+#!/usr/bin/env bash
+echo "ss $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "${FAKE_PUBLIC_LISTENER:-0}" == "1" ]]; then
+  echo "tcp LISTEN 0 4096 0.0.0.0:3000 0.0.0.0:*"
+else
+  echo "tcp LISTEN 0 511 0.0.0.0:22 0.0.0.0:*"
+  echo "tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:*"
+  echo "tcp LISTEN 0 511 0.0.0.0:443 0.0.0.0:*"
+  echo "tcp LISTEN 0 4096 127.0.0.1:9696 0.0.0.0:*"
+  echo "udp UNCONN 0 0 127.0.0.53:53 0.0.0.0:*"
+  echo "udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*"
+fi
+FAKE
+
+cat > "${SANDBOX}/bin/logrotate" <<'FAKE'
+#!/usr/bin/env bash
+echo "logrotate $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "${FAKE_LOGROTATE_FAIL:-0}" == "1" ]]; then
+  echo "error: forced logrotate failure" >&2
+  exit 1
+fi
+exit 0
 FAKE
 
 cat > "${SANDBOX}/bin/openssl" <<'FAKE'
@@ -89,7 +173,9 @@ echo "Filesystem     1024-blocks      Used Available Capacity Mounted on"
 echo "/dev/fake        100000000  40000000  60000000       ${FAKE_DISK_PERCENT:-40}% /"
 FAKE
 
-chmod +x "${SANDBOX}/bin/docker" "${SANDBOX}/bin/openssl" "${SANDBOX}/bin/rclone" "${SANDBOX}/bin/df"
+chmod +x "${SANDBOX}/bin/docker" "${SANDBOX}/bin/apt" "${SANDBOX}/bin/journalctl" \
+  "${SANDBOX}/bin/systemctl" "${SANDBOX}/bin/ss" "${SANDBOX}/bin/logrotate" \
+  "${SANDBOX}/bin/openssl" "${SANDBOX}/bin/rclone" "${SANDBOX}/bin/df"
 : > "${RCLONE_CONFIG}"
 
 cat > "${BACKUP_ENV}" <<ENV
@@ -99,6 +185,25 @@ OFFSITE_PATH=b2:test.invalid
 ENV
 chmod 600 "${BACKUP_ENV}"
 export GOAT_IT_BACKUP_ENV_FILE="${BACKUP_ENV}"
+
+# Host-audit fixtures. Defaults are green; individual tests override one input at a time.
+export GOAT_IT_REBOOT_REQUIRED_FILE="${SANDBOX}/reboot-required"
+export GOAT_IT_MEMORY_PRESSURE_FILE="${SANDBOX}/memory.pressure"
+export GOAT_IT_SWAPS_FILE="${SANDBOX}/swaps"
+export GOAT_IT_LOGROTATE_BIN="${SANDBOX}/bin/logrotate"
+export GOAT_IT_LOGROTATE_CONFIG="${SANDBOX}/logrotate.conf"
+export GOAT_IT_BTMP_RULE="${SANDBOX}/btmp"
+export GOAT_IT_UFW_CONF="${SANDBOX}/ufw.conf"
+rm -f "${GOAT_IT_REBOOT_REQUIRED_FILE}"
+: > "${GOAT_IT_LOGROTATE_CONFIG}"
+printf '/var/log/btmp {\n    maxsize 100M\n}\n' > "${GOAT_IT_BTMP_RULE}"
+printf 'ENABLED=yes\n' > "${GOAT_IT_UFW_CONF}"
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swapfile\t\t\t\tfile\t\t2G\t\t0B\t\t-2\n' \
+  > "${GOAT_IT_SWAPS_FILE}"
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "${SANDBOX}/swaps-empty"
+printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+  > "${GOAT_IT_MEMORY_PRESSURE_FILE}"
+date -u +%Y-%m-%dT%H:%M:%SZ > "${GOAT_IT_STATE_DIR}/docker-prune.last"
 
 expiry_in_days() {
   date -u -d "+$1 days" '+%b %e %H:%M:%S %Y GMT'
@@ -116,10 +221,23 @@ assert_contains "${OUT}" "TLS goat-it.fr" "reports the certificate expiry"
 assert_contains "${OUT}" "off-site backup production" "reports the production off-site backup"
 assert_contains "${OUT}" "off-site backup preproduction" "reports the preproduction off-site backup"
 assert_contains "${OUT}" "disk /" "reports disk usage"
+assert_contains "${OUT}" "**firewall** — ufw filtering is enabled" "reports the firewall"
+assert_contains "${OUT}" "**public listeners** — only 22/80/443, loopback and DHCP" "reports public listeners"
 assert_contains "${OUT}" "goat-it-api-production" "reports the production API restarts"
 assert_contains "${OUT}" "goat-it-web-game-preproduction" "reports the preproduction web-game restarts"
+assert_contains "${OUT}" "**swap** — active" "reports the active swap"
+assert_contains "${OUT}" "**memory pressure** — some avg10=0.00" "reports memory pressure"
+assert_contains "${OUT}" "**reboot required** — no pending reboot" "reports the pending reboot state"
+assert_contains "${OUT}" "**journald** — 500M used" "reports journald usage"
+assert_contains "${OUT}" "**logrotate** — timer active" "reports logrotate"
+assert_contains "${OUT}" "**logrotate btmp** — Goat It override present" "reports the btmp override"
+assert_contains "${OUT}" "**docker disk** — 0 dangling image(s), 0 dangling volume(s)" "reports Docker disk debt"
+assert_contains "${OUT}" "**docker prune** — last completed run" "reports the Docker prune record"
+assert_contains "${OUT}" "**docker updates** — Docker/containerd packages are current" "reports Docker updates"
 assert_contains "${OUT}" "all checks passed" "summarises a green audit"
+assert_contains "${OUT}" "goat-it-audit-warnings:0" "emits the machine-readable warning count"
 assert_not_contains "${OUT}" "❌" "prints no failure marker"
+assert_not_contains "${OUT}" "⚠️" "prints no warning marker"
 assert_not_contains "${OUT}" "${RCLONE_CONFIG}" "does not print the rclone configuration path"
 
 echo "- failing audit"
@@ -144,6 +262,109 @@ FAKE_DISK_PERCENT=85 run "${AUDIT}"
 assert_status 0 "${STATUS}" "warns between 80% and 90% disk usage"
 assert_contains "${OUT}" "85% used (warn at 80%)" "reports the disk warning"
 assert_contains "${OUT}" "⚠️" "prints a warning marker"
+
+echo "- firewall filtering state"
+FAKE_UFW_INACTIVE=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the ufw unit is inactive"
+assert_contains "${OUT}" "ufw.service is not active" "reports the inactive unit"
+printf 'ENABLED=no\n' > "${GOAT_IT_UFW_CONF}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when filtering is disabled but the unit is active"
+assert_contains "${OUT}" "ufw filtering is disabled" "reports the disabled filtering"
+printf 'ENABLED=yes\n' > "${GOAT_IT_UFW_CONF}"
+GOAT_IT_UFW_CONF="${SANDBOX}/missing-ufw.conf" run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the UFW state file is unreadable"
+assert_contains "${OUT}" "the filtering state is unknown" "reports the unknown filtering state"
+FAKE_PUBLIC_LISTENER=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails on an unexpected public listener"
+assert_contains "${OUT}" "unexpected public sockets: tcp:3000" "reports the sanitized public socket"
+GOAT_IT_SWAPS_FILE="${SANDBOX}/swaps-empty" run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when no swap is active"
+assert_contains "${OUT}" "no active swap device" "reports the missing swap"
+FAKE_JOURNALD_SIZE=700M run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns above 600M of journald usage"
+assert_contains "${OUT}" "**journald** — 700M used (warn at 600M, fail at 1G)" "reports the journald warning"
+FAKE_JOURNALD_SIZE=2G run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails at 1G of journald usage"
+assert_contains "${OUT}" "**journald** — 2G used (fail at 1G)" "reports the journald failure"
+FAKE_JOURNALD_SIZE=0B run "${AUDIT}"
+assert_status 0 "${STATUS}" "handles a zero-byte journald usage"
+assert_contains "${OUT}" "**journald** — 0B used" "reports zero journald usage"
+
+echo "- memory pressure"
+printf 'some avg10=20.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+  > "${GOAT_IT_MEMORY_PRESSURE_FILE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns on memory pressure"
+assert_contains "${OUT}" "warn at some 10% or full 1%" "reports the memory-pressure warning"
+printf 'some avg10=60.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+  > "${GOAT_IT_MEMORY_PRESSURE_FILE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails on sustained memory pressure"
+assert_contains "${OUT}" "fail at some 50% or full 10%" "reports the memory-pressure failure"
+printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+  > "${GOAT_IT_MEMORY_PRESSURE_FILE}"
+
+echo "- pending reboot age"
+touch "${GOAT_IT_REBOOT_REQUIRED_FILE}"
+touch -d '10 days ago' "${GOAT_IT_REBOOT_REQUIRED_FILE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns after seven days with a pending reboot"
+assert_contains "${OUT}" "pending for 10 day(s)" "reports the pending reboot age"
+touch -d '20 days ago' "${GOAT_IT_REBOOT_REQUIRED_FILE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails after fourteen days with a pending reboot"
+assert_contains "${OUT}" "fail at 14" "names the reboot failure threshold"
+rm -f "${GOAT_IT_REBOOT_REQUIRED_FILE}"
+
+echo "- logrotate and Docker debt"
+FAKE_LOGROTATE_INACTIVE=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when logrotate.timer is inactive"
+assert_contains "${OUT}" "logrotate.timer is not active" "reports the inactive timer"
+FAKE_LOGROTATE_FAIL=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when logrotate -d reports an error"
+assert_contains "${OUT}" "reported an error" "reports the logrotate error"
+mv "${GOAT_IT_BTMP_RULE}" "${SANDBOX}/btmp.saved"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when the btmp override is missing"
+assert_contains "${OUT}" "Goat It override is missing" "reports the missing btmp override"
+mv "${SANDBOX}/btmp.saved" "${GOAT_IT_BTMP_RULE}"
+printf '/var/log/btmp {\n    # maxsize 100M\n    monthly\n}\n' > "${GOAT_IT_BTMP_RULE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "ignores a commented maxsize directive"
+assert_contains "${OUT}" "Goat It override is missing" "does not count a commented directive"
+printf '/var/log/btmp {\n    maxsize 100M\n}\n' > "${GOAT_IT_BTMP_RULE}"
+FAKE_DANGLING_IMAGES=60 run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns above fifty dangling images"
+assert_contains "${OUT}" "warn at 50/200" "reports the dangling-image warning"
+FAKE_DANGLING_IMAGES=160 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails above one hundred fifty dangling images"
+assert_contains "${OUT}" "fail at 150/500" "reports the dangling-image failure"
+FAKE_APT_DOCKER_UPDATES=1 run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when Docker packages have updates"
+assert_contains "${OUT}" "Docker/containerd packages have updates available" "reports Docker updates"
+
+echo "- Docker prune record"
+mv "${GOAT_IT_STATE_DIR}/docker-prune.last" "${SANDBOX}/docker-prune.last.saved"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when no prune run is recorded"
+assert_contains "${OUT}" "no completed run recorded" "reports the missing prune record"
+mv "${SANDBOX}/docker-prune.last.saved" "${GOAT_IT_STATE_DIR}/docker-prune.last"
+touch -d '9 days ago' "${GOAT_IT_STATE_DIR}/docker-prune.last"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when the last prune is older than eight days"
+assert_contains "${OUT}" "maximum 192h" "names the prune age threshold"
+date -u +%Y-%m-%dT%H:%M:%SZ > "${GOAT_IT_STATE_DIR}/docker-prune.last"
+
+echo "- simulated warning"
+run "${AUDIT}" --simulate-warning
+assert_status 0 "${STATUS}" "warns with --simulate-warning on an otherwise green audit"
+assert_contains "${OUT}" "simulated warning" "marks the simulated warning"
+assert_contains "${OUT}" "all checks passed, 1 warning(s)" "counts the simulated warning"
+assert_contains "${OUT}" "goat-it-audit-warnings:1" "emits the warning count marker"
+run "${AUDIT}" --simulate-warning --simulate-failure
+assert_status 2 "${STATUS}" "rejects combining the simulation flags"
+assert_contains "${OUT}" "cannot be combined" "explains the conflicting flags"
 
 echo "- stale and missing off-site backups"
 FAKE_RCLONE_MODE_PRODUCTION=old run "${AUDIT}"

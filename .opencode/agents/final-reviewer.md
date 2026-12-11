@@ -267,7 +267,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   Compose files and `scripts/check-env-examples.sh` for a new secret placeholder.
 - **Host references:** `host/` files are references only; no script or workflow applies them.
 - **Audit thresholds:** thresholds at the top of `scripts/operations-audit.sh` and in
-  `docs/runbook.md` change together; `--simulate-failure` keeps working.
+  `docs/runbook.md` change together; `--simulate-failure` and `--simulate-warning` keep working,
+  and the workflow keeps one failure issue and one assigned warning issue.
 
 ### 3. Deploy model
 

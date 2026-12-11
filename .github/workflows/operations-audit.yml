@@ -8,7 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       simulate_failure:
-        description: Force the audit to fail without changing any threshold (tests the issue path)
+        description: Force the audit to fail without changing any threshold (tests the failure-issue path)
+        required: false
+        type: boolean
+        default: false
+      simulate_warning:
+        description: Add a warning without changing any threshold (tests the warning-issue path)
         required: false
         type: boolean
         default: false
@@ -43,13 +48,13 @@ jobs:
         with:
           app-id: ${{ secrets.GOAT_IT_SHEPHERD_APP_ID }}
           private-key: ${{ secrets.GOAT_IT_SHEPHERD_PRIVATE_KEY }}
-          # The audit only opens and closes the ops audit issue in this repository.
+          # The reporting script opens, updates and closes the audit failure and warning issues.
           repositories: goat-it-infra
           issues: write
 
       - name: Run the operations audit on the VPS 🩺
         id: audit
-        # A failed audit must still reach the issue step below, so the job fails at the end instead.
+        # A failed audit must still reach the reporting step below, so the job fails at the end instead.
         continue-on-error: true
         uses: ./.github/actions/deploy
         with:
@@ -59,118 +64,22 @@ jobs:
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           capture-output: true
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/operations-audit.sh ${{ inputs.simulate_failure && '--simulate-failure' || '' }}
+            /home/debian/goat-it-infra/scripts/operations-audit.sh ${{ inputs.simulate_failure && '--simulate-failure' || '' }} ${{ inputs.simulate_warning && '--simulate-warning' || '' }}
 
       - name: Report the audit result 🧾
-        if: always() && steps.shepherd.outcome == 'success'
+        if: ${{ !cancelled() && steps.shepherd.outcome == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ steps.shepherd.outputs.token }}
           AUDIT_OUTCOME: ${{ steps.audit.outcome }}
           AUDIT_REPORT: ${{ steps.audit.outputs.remote_output }}
           SIMULATED_FAILURE: ${{ inputs.simulate_failure }}
+          SIMULATED_WARNING: ${{ inputs.simulate_warning }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-
-          readonly MARKER='<!-- goat-it-ops-audit -->'
-          readonly RECOVERY_MARKER='<!-- goat-it-ops-audit:recovery -->'
-          readonly LABEL='ops audit'
-          readonly TITLE='Nightly operations audit failed'
-
-          repo="${GITHUB_REPOSITORY}"
-          timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          report="${AUDIT_REPORT:-}"
-          if [[ -z "${report//[[:space:]]/}" ]]; then
-            report='_The audit produced no report; check the workflow run log._'
-          fi
-
-          # At most one marker issue exists: the open one, or the last closed one to reopen.
-          if ! issues="$(gh api --paginate --slurp "repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=100")"; then
-            echo "::error::Could not list the repository issues."
-            exit 1
-          fi
-          match="$(printf '%s' "${issues}" | jq -r --arg marker "${MARKER}" \
-            '(add // []) | map(select((has("pull_request") | not) and ((.body // "") | contains($marker)))) | first // empty | "\(.number)\t\(.state)"')"
-          issue_number=""
-          issue_state=""
-          if [[ -n "${match}" ]]; then
-            issue_number="${match%%$'\t'*}"
-            issue_state="${match#*$'\t'}"
-          fi
-
-          if [[ "${AUDIT_OUTCOME}" == "success" ]]; then
-            if [[ -n "${issue_number}" && "${issue_state}" == "open" ]]; then
-              comment="${RECOVERY_MARKER}
-          The nightly operations audit passed on ${timestamp}; closing this incident.
-
-          - **Workflow run:** ${RUN_URL}"
-              if ! gh issue comment "${issue_number}" --repo "${repo}" --body "${comment}"; then
-                echo "::error::Could not comment on the operations audit issue #${issue_number}."
-                exit 1
-              fi
-              if ! gh issue close "${issue_number}" --repo "${repo}" --reason completed; then
-                echo "::error::Could not close the operations audit issue #${issue_number}."
-                exit 1
-              fi
-              echo "Closed operations audit issue #${issue_number}."
-            else
-              echo "The audit passed and no operations audit issue is open."
-            fi
-            exit 0
-          fi
-
-          body="${MARKER}
-          ## 🩺 Nightly operations audit failed
-
-          - **Timestamp:** ${timestamp}
-          - **Workflow run:** ${RUN_URL}
-          - **Simulated failure:** ${SIMULATED_FAILURE:-false}
-
-          ${report}"
-
-          label_ready=0
-          if gh api "repos/${repo}/labels/${LABEL// /%20}" > /dev/null 2>&1 \
-            || gh label create "${LABEL}" --repo "${repo}" --color "bfd4f2" --description "Nightly operations audit findings" > /dev/null 2>&1; then
-            label_ready=1
-          else
-            echo "::warning::Could not create the '${LABEL}' label; the issue is left unlabeled."
-          fi
-
-          if [[ -n "${issue_number}" ]]; then
-            if [[ "${issue_state}" != "open" ]]; then
-              if ! gh issue reopen "${issue_number}" --repo "${repo}"; then
-                echo "::error::Could not reopen the operations audit issue #${issue_number}."
-                exit 1
-              fi
-              echo "Reopened operations audit issue #${issue_number}."
-            fi
-            payload="$(jq -n --arg body "${body}" '{body: $body}')"
-            if ! printf '%s' "${payload}" | gh api --method PATCH "repos/${repo}/issues/${issue_number}" --input - > /dev/null; then
-              echo "::error::Could not update the operations audit issue #${issue_number}."
-              exit 1
-            fi
-            if (( label_ready )); then
-              if ! printf '{"labels":["%s"]}' "${LABEL}" | gh api --method POST "repos/${repo}/issues/${issue_number}/labels" --input - > /dev/null; then
-                echo "::warning::Could not apply the '${LABEL}' label to issue #${issue_number}."
-              fi
-            fi
-            echo "Updated operations audit issue #${issue_number}."
-          else
-            labels='[]'
-            if (( label_ready )); then
-              labels="[\"${LABEL}\"]"
-            fi
-            payload="$(jq -n --arg title "${TITLE}" --arg body "${body}" --argjson labels "${labels}" '{title: $title, body: $body, labels: $labels}')"
-            if ! printf '%s' "${payload}" | gh api --method POST "repos/${repo}/issues" --input - > /dev/null; then
-              echo "::error::Could not create the operations audit issue."
-              exit 1
-            fi
-            echo "Created the operations audit issue."
-          fi
+        run: scripts/report-operations-audit.sh
 
       - name: Enforce the audit result ❗
-        if: always() && steps.audit.outcome != 'success'
+        if: ${{ !cancelled() && steps.audit.outcome == 'failure' }}
         shell: bash
         run: |
           echo "::error::The nightly operations audit failed; see the 'ops audit' issue and the run log."

@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly prune of dangling Docker images
+
+[Timer]
+OnCalendar=Sun 05:30
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
