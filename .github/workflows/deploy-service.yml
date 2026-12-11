@@ -39,7 +39,7 @@ permissions:
 jobs:
   validate-inputs:
     name: Validate inputs ✅
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -81,7 +81,7 @@ jobs:
     name: Deploy to preproduction 🚀
     needs: validate-inputs
     if: vars.INFRA_DEPLOY_ENABLED == 'true' && inputs.environment == 'preproduction' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     environment:
       name: preproduction
@@ -125,7 +125,7 @@ jobs:
     name: Deploy to production 🚀
     needs: validate-inputs
     if: vars.INFRA_DEPLOY_ENABLED == 'true' && inputs.environment == 'production' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     environment:
       name: production

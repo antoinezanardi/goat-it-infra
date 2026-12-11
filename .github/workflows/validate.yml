@@ -29,7 +29,7 @@ permissions:
 jobs:
   lint-workflows:
     name: Lint GitHub Workflows 🐙
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -67,7 +67,7 @@ jobs:
 
   validate-tracked-env-files:
     name: Check tracked env files 🔐
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -87,7 +87,7 @@ jobs:
 
   shellcheck:
     name: ShellCheck Scripts 🐚
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -105,7 +105,7 @@ jobs:
 
   validate-compose:
     name: Validate Compose Files 🐳
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -129,7 +129,7 @@ jobs:
 
   script-tests:
     name: Script Tests 🧪
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -145,7 +145,7 @@ jobs:
 
   validate-nginx:
     name: Validate Nginx Configuration 🌐
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -161,7 +161,7 @@ jobs:
 
   secret-scan:
     name: Secret Scan 🕵️
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read

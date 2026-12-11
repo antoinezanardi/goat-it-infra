@@ -30,7 +30,7 @@ jobs:
 
   deploy-to-preproduction:
     name: Deploy to preproduction server 🚀
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: validate
     # Only main may deploy: a workflow_dispatch from another branch must never reach the VPS.
     if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
