@@ -34,6 +34,18 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": ["nginx"],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Keep the fail2ban validation on Debian 12: check-fail2ban.sh asserts the host's fail2ban 1.0.2.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["debian"],
+      "allowedVersions": "/^12(\\.[0-9]+)?$/"
+    },
+    {
+      "description": "Ship the gitleaks CLI version and the gitleaks image in one PR so the pre-commit fallback matches CI.",
+      "matchPackageNames": ["zricethezav/gitleaks", "gitleaks/gitleaks"],
+      "groupName": "gitleaks",
+      "groupSlug": "gitleaks"
     }
   ],
   "minimumReleaseAge": "3 days",

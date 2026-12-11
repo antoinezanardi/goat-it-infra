@@ -298,10 +298,12 @@ The production admin needs credentials; after applying its vhost, load it once i
 from a throwaway address, run the same burst. The staging admin has no Basic Auth by design, so it
 validates the rate limit, not the auth filter.
 
-For the filter, test one sample line without touching the jail, then install and reload:
+For the filter, test it against the repository fixture without touching the jail, then install and
+reload:
 
 ```bash
-sudo fail2ban-regex '2026/12/11 12:00:00 [error] 1#1: *1 user "admin": password mismatch, client: 192.0.2.1, server: admin.goat-it.fr' /etc/fail2ban/filter.d/nginx-admin-auth.conf
+sudo fail2ban-regex tests/fixtures/fail2ban/nginx-admin-auth.txt \
+  host/fail2ban/filter.d/nginx-admin-auth.conf
 sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
 sudo install -m 0644 host/fail2ban/jail.local /etc/fail2ban/jail.d/
 sudo fail2ban-client -t
@@ -794,7 +796,9 @@ API image.
      <vps-alias>:/home/debian/backups/goat-it/restore/
    ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<archive>.archive.gz*'
    ```
-   Remove the plaintext archive and sidecar from the trusted machine after the restore.
+   Remove the plaintext archive and sidecar from the trusted machine after the restore. An archive
+   without a sidecar has no `<archive>.json`: download, decrypt and transfer the `.age` object alone
+   and skip the sidecar comparisons.
 10. Live-restore the archive into the empty database. This is the documented DR exception to
     `restore-mongodb.sh`, which refuses the live `goat-it` database; get explicit approval first:
     ```bash
@@ -835,8 +839,10 @@ API image.
     ```
 17. Verify all six domains and the production admin Basic Auth.
 
-Never recreate MongoDB data from memory; use the verified backup. A failed backup or migration in
-step 12 stops the deploy and leaves the restored database and the old state untouched.
+Never recreate MongoDB data from memory; use the verified backup. A failed backup in step 12 stops
+the deploy before any migration runs. A failed migration stops the deploy before the API container
+is created or recreated, but migrations that already finished stay applied; restore the verified
+backup to undo them.
 
 
 ## 10. Troubleshooting
@@ -911,7 +917,8 @@ The Debian nginx package owns `/etc/logrotate.d/nginx`. The `logrotate` package 
 `/etc/logrotate.d/btmp`; `host/logrotate/btmp` overrides it with `maxsize 100M` and `notifempty`.
 Keep the override when the package reports a modified conffile. The daily `logrotate.timer` runs all
 rules. `host/logrotate/goat-it-backups` rotates the backup wrapper logs weekly and keeps eight
-compressed generations.
+generations, compressing each one at the next rotation (`delaycompress` leaves the most recent
+rotated log uncompressed).
 
 ```bash
 systemctl is-active logrotate.timer

@@ -12,7 +12,9 @@ reports a modified conffile during an upgrade; the package rule still rotates mo
 size cap and the empty-file guard.
 
 The backup cron wrapper appends to `/home/debian/backups/goat-it/<environment>.log`. `goat-it-backups`
-rotates those logs weekly, keeps eight compressed generations and creates them `0600 debian:debian`.
+rotates those logs weekly, keeps eight generations, compresses each one at the next rotation
+(`delaycompress` leaves the most recent rotated log uncompressed) and creates them
+`0600 debian:debian`.
 
 ## Install
 
@@ -65,6 +67,7 @@ If `invoke-rc.d nginx rotate` fails, reload nginx with `sudo systemctl reload ng
 
 - nginx: package default, daily, 14 rotations, compressed after the first rotation.
 - btmp: monthly, one rotation, `maxsize 100M` to bound failed-login floods between monthly runs.
-- backup logs: weekly, eight rotations, compressed; `create 0600 debian debian` keeps them private.
+- backup logs: weekly, eight rotations, compressed after the first rotation (`delaycompress`);
+  `create 0600 debian debian` keeps them private.
 - `create 0660 root utmp` keeps the file readable by `lastb` and the `utmp` group.
 - `notifempty` avoids a rotate/create cycle on an empty file.

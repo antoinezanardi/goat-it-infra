@@ -44,8 +44,11 @@ only), which is what tests and new hosts use.
 ## Prerequisites
 
 ```bash
-sudo apt-get install -y age rclone jq   # Debian 12: age 1.1.1, rclone 1.60.1
+sudo apt-get install -y age rclone jq   # on the VPS; Debian 12: age 1.1.1, rclone 1.60.1
 ```
+
+The trusted machine that downloads and decrypts a copy needs `age`, `rclone` with its own B2 remote
+(the VPS `rclone.conf` is not transferred), `jq`, and `sha256sum` (macOS: `shasum -a 256`).
 
 Create a Backblaze B2 account (no credit card), a **private** bucket in the EU region, and an
 application key scoped to that bucket with read/write/list/delete permissions. Put the key in
@@ -135,6 +138,11 @@ ssh <vps-alias> \
 ```
 
 After the restore, remove the plaintext archive and sidecar from the trusted machine.
+
+An archive without a sidecar has no `<file>.archive.gz.json`. Download and transfer the `.age` object
+alone, drop the `.json` from the `scp` command and skip the `jq`/`sha256sum`/`wc -c` comparisons,
+then restore it the same way: `restore-mongodb.sh` warns that provenance and integrity are not
+verified instead of refusing the archive.
 
 The restore script verifies the sidecar's environment, size and sha256, refuses the live `goat-it`
 database and the MongoDB system databases (`admin`, `config`, `local`), and warns for an old archive

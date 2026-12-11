@@ -218,12 +218,18 @@ done
 trap - EXIT
 syslog_note "apply-nginx ok commit=$(current_commit) backup=${BACKUP_DIR}"
 prune_backups() {
-  local old
-  local -a dirs
-  mapfile -t dirs < <(find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  local old output
+  local -a dirs=()
+  # Capture the pipeline first: mapfile would hide a failed enumeration behind an empty array.
+  if ! output="$(find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)"; then
+    return 1
+  fi
+  if [[ -n "${output}" ]]; then
+    mapfile -t dirs <<< "${output}"
+  fi
   (( ${#dirs[@]} > BACKUP_RETENTION )) || return 0
   for old in "${dirs[@]:0:${#dirs[@]}-BACKUP_RETENTION}"; do
-    rm -rf -- "${BACKUP_ROOT:?}/${old:?}"
+    rm -rf -- "${BACKUP_ROOT:?}/${old:?}" || return 1
   done
 }
 if ! prune_backups; then

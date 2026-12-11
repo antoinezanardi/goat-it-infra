@@ -25,5 +25,16 @@ docker run --rm \
 
     output="$(fail2ban-regex /repo/tests/fixtures/fail2ban/nginx-admin-auth.txt /repo/host/fail2ban/filter.d/nginx-admin-auth.conf)"
     printf "%s\n" "${output}"
-    grep -Fq "Lines: 3 lines, 0 ignored, 2 matched, 1 missed" <<< "${output}"
+    grep -Fq "Lines: 5 lines, 0 ignored, 4 matched, 1 missed" <<< "${output}"
+
+    # The anchored client field must win over the client-like text the Referer tail can carry.
+    expected_hosts="192.0.2.1
+198.51.100.7
+192.0.2.2
+198.51.100.20"
+    hosts="$(fail2ban-regex -o ip /repo/tests/fixtures/fail2ban/nginx-admin-auth.txt /repo/host/fail2ban/filter.d/nginx-admin-auth.conf)"
+    if [[ "${hosts}" != "${expected_hosts}" ]]; then
+      printf "Unexpected extracted hosts:\n%s\n" "${hosts}" >&2
+      exit 1
+    fi
   '

@@ -36,16 +36,17 @@ sudo fail2ban-client status nginx-admin-goat
 
 Change the filter and the fixture together. CI and `make fail2ban` run
 `scripts/check-fail2ban.sh` in a pinned Debian 12 container (fail2ban 1.0.2, the host version) against
-`tests/fixtures/fail2ban/nginx-admin-auth.txt`; the script asserts two matched lines and one missed
-line, so a regex regression fails the gate. `fail2ban-regex` exits 0 even when nothing matches, so
-the script asserts the summary line explicitly.
+`tests/fixtures/fail2ban/nginx-admin-auth.txt`; the script asserts the matched/missed summary and,
+with `fail2ban-regex -o ip`, the exact address extracted from every matched line. A regex regression,
+or a `client:` string injected through the `Referer` field, therefore fails the gate.
+`fail2ban-regex` exits 0 even when nothing matches, so the script asserts its output explicitly.
 
-To compare a single captured line without touching the running jail:
+To compare the filter against the repository fixture without touching the running jail:
 
 ```bash
 sudo fail2ban-regex \
-  '2026/12/11 12:00:00 [error] 1#1: *1 user "admin": password mismatch, client: 192.0.2.1, server: admin.goat-it.fr' \
-  /etc/fail2ban/filter.d/nginx-admin-auth.conf
+  tests/fixtures/fail2ban/nginx-admin-auth.txt \
+  host/fail2ban/filter.d/nginx-admin-auth.conf
 ```
 
 Never run `fail2ban-regex` against the whole journal: it can exhaust a small host's memory.
@@ -76,12 +77,13 @@ Validate in three separate steps instead of scanning the whole journal:
 
 1. The regex, on one sample line:
    `fail2ban-regex 'Jan  1 00:00:00 host sshd[1]: Failed password for invalid user x from 192.0.2.1 port 22 ssh2' sshd`.
-2. The journal ingestion: `fail2ban-client status sshd` shows the "Currently failed" and "Total
+2. The journal ingestion: `sudo fail2ban-client status sshd` shows the "Currently failed" and "Total
    failed" counters moving as failed logins arrive.
-3. The firewall action: after `fail2ban-client set sshd banip 192.0.2.1`, check that the address is in
-   the chain with `sudo iptables -S f2b-sshd | grep 192.0.2.1` and that `sudo journalctl -u fail2ban -n 20`
-   shows no action error, then run `fail2ban-client set sshd unbanip 192.0.2.1`. A successful `banip`
-   alone does not prove the firewall rule exists.
+3. The firewall action: after `sudo fail2ban-client set sshd banip 192.0.2.1`, check that the
+   address is in the chain with `sudo iptables -S f2b-sshd | grep 192.0.2.1` and that
+   `sudo journalctl -u fail2ban -n 20` shows no action error, then run
+   `sudo fail2ban-client set sshd unbanip 192.0.2.1`. A successful `banip` alone does not prove the
+   firewall rule exists.
 
 ## Admin rate limiting
 
@@ -91,7 +93,7 @@ same-origin requests (53 with retries), so the burst keeps a normal browser work
 IP is limited to one request per second. The production admin is also behind Basic Auth and this
 jail; the staging admin is intentionally unauthenticated and relies on the rate limit.
 
-A controlled check from one address returns some 200s and then 429s:
+A controlled check from one address returns some 200/302s and then 429s:
 
 ```bash
 seq 1 120 | xargs -P 20 -I {} curl -sS -o /dev/null -w '%{http_code}\n' \
