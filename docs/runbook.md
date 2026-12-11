@@ -115,7 +115,8 @@ pending migrations before recreating the container; `web-admin` and `web-game` n
 migrations. When the service is healthy, the tag and its registry digest are recorded in
 `/home/debian/goat-it-state/<environment>.images.env`; later `deploy-stack.sh` runs load that file
 after the secrets file, so they keep your tag instead of reverting to the one in the secrets file.
-A failed deployment records nothing.
+A failed deployment records nothing. In production the script also refuses to recreate the service
+when it cannot resolve the target registry digest, so the recorded state always pins an image.
 
 To see what ran before (and its image reference, for a rollback to a mutable tag):
 
@@ -152,8 +153,9 @@ The broker workflows call `scripts/deploy-broker.sh`, which holds the lock acros
 `sync-checkout.sh` and the deploy. The wrapper copies itself to a temporary path before syncing,
 because the sync resets the checkout, and deletes only that temporary copy. The inner scripts skip
 the deploy lock through `GOAT_IT_DEPLOY_LOCK_HELD=1`; the per-environment backup lock is still
-taken. The broker closes the lock descriptor for its children, so a slow Compose, curl or backup
-hook cannot keep the lock after the broker exits. Use the same wrapper for a manual synced deploy:
+taken. The broker passes the deploy-lock descriptor to its direct workers, which hold it until they
+exit, so the lock is not released if the broker is killed while a worker still runs; external hooks
+close the descriptor. Use the same wrapper for a manual synced deploy:
 
 ```bash
 ./scripts/deploy-broker.sh --require-tip <sha> production stack
@@ -169,10 +171,11 @@ concurrency groups are unchanged; the host lock is the actual queue.
 The broker publishes a `deploy-summary` artifact on every **service** deploy: environment, service,
 requested tag, deployed tag and manifest digest, health, migrations applied, rollback details, the
 caller correlation ID and the matching audit lines. Config deploys do not publish it. The app
-repositories consume it to create informational GitHub Deployments (`Live Staging` / `Live Production`), update one release PR comment on production
-and open one production incident on failure or rollback. The VPS `deploy-history.log` remains the
-source of truth; the artifact is a mirror. This visibility is best-effort and never changes the
-deploy outcome.
+repositories consume it to create informational GitHub Deployments for the target environment
+(`preproduction` / `production`), update one release PR comment on production and open one
+production incident on failure or rollback. The VPS `deploy-history.log` remains the source of
+truth; the artifact is a mirror. This visibility is best-effort and never changes the deploy
+outcome.
 
 The broker workflow passes the caller correlation ID to `deploy-broker.sh`; one run's audit lines are
 bounded by the `deploy-broker start` and `deploy-broker ok` / `deploy-broker FAILED` lines carrying
@@ -681,6 +684,7 @@ complete.
 | `The Compose MongoDB image changed` | Follow section 7; set `GOAT_IT_ALLOW_MONGODB_CHANGE=1` only for the planned deploy |
 | `Cannot read the running MongoDB image` / `Cannot inspect Docker` | Check the Docker daemon and `docker ps -a`; the deploy refuses rather than skipping the MongoDB guard |
 | `image digest does not match the recorded production state` | Deploy the service explicitly with `deploy-service.sh`, or set `GOAT_IT_ALLOW_IMAGE_DRIFT=1` for a deliberate image move |
+| `Cannot resolve the registry digest` / `REJECTED reason=digest-unresolved` | The local image has no registry digest or Docker inspection failed; the deploy stopped before migrating or recreating the service. Pull the image again and re-run |
 | `REJECTED reason=...` in `deploy-history.log` | A security guard refused the run; the reason names the guard and the line never contains the rejected value |
 | `is not on origin/main` / `is not the tip` | Merge the commit to `main`; for production, re-dispatch from the current tip |
 | `permission denied` on Docker | The deploy user is in the `docker` group |

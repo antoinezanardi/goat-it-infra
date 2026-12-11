@@ -285,7 +285,9 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   automatic rollback and audit `rollback skipped reason=migrations-applied`.
 - `deploy-broker.sh` holds the deploy lock across `sync-checkout.sh` and the deploy; a second run
   waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) and the wait/timeout is audited.
-  Production and preproduction serialize; there is no strict priority.
+  Production and preproduction serialize; there is no strict priority. The broker passes the
+  deploy-lock descriptor to its direct workers so the lock survives a broker exit; the
+  per-environment backup lock stays effective.
 - `sync-checkout.sh` accepts only commits on `origin/main`; production requires `--require-tip`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the deploy
@@ -322,7 +324,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   `.github/actions/deploy/**`, `.github/workflows/deploy-preproduction.yml` or
   `.github/workflows/validate.yml`; other paths are validated but not deployed.
 - `validate.yml` remains the safety net for paths that do not trigger the preproduction workflow.
-- The CI Nginx image is pinned in `scripts/check-nginx.sh`; keep it in sync with the host package.
+- The CI Nginx image is pinned in `scripts/check-nginx.sh`; Renovate updates it, it can differ from
+  the host package, and the container is only for syntax validation.
 
 ### 5. Security and the public repository
 

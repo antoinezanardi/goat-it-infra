@@ -120,6 +120,7 @@ AUDIT_CONTENT="$(cat <<'AUDIT'
 AUDIT
 )"
 export AUDIT_CONTENT
+export SERVICE=api
 export CORRELATION_ID=test-prefix-1
 export REQUESTED_TAG=v1.0.1
 export BROKER_RESULT=success
@@ -128,6 +129,7 @@ reset_summary
 run_summary
 assert_status 0 "${STATUS}" "builds a prefix-collision summary"
 assert_contains "$(jq -r '.deployed_tag' "${OUTPUT}")" "v1.0.1" "keeps the exact correlation segment"
+assert_contains "$(jq -r '.digest' "${OUTPUT}")" "sha256:bbbb" "extracts the digest from the exact segment"
 if jq -e '.audit_lines | map(select(contains("test-prefix-10"))) | length == 0' "${OUTPUT}" > /dev/null; then
   ok "does not match a longer correlation id with the same prefix"
 else

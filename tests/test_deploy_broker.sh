@@ -19,8 +19,8 @@ export GOAT_IT_DEPLOY_LOCK_TIMEOUT=10
 cat > "${ROOT}/scripts/sync-checkout.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -e "/proc/$$/fd/9" ]]; then
-  echo "ERROR sync-checkout: fd 9 leaked from the broker" >> "${BROKER_TEST_LOG}"
+if [[ ! -e "/proc/$$/fd/9" ]]; then
+  echo "ERROR sync-checkout: the broker did not pass the deploy-lock descriptor" >> "${BROKER_TEST_LOG}"
   exit 1
 fi
 # shellcheck source=/dev/null
@@ -37,8 +37,8 @@ STUB
 cat > "${ROOT}/scripts/deploy-service.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -e "/proc/$$/fd/9" ]]; then
-  echo "ERROR deploy-service: fd 9 leaked from the broker" >> "${BROKER_TEST_LOG}"
+if [[ ! -e "/proc/$$/fd/9" ]]; then
+  echo "ERROR deploy-service: the broker did not pass the deploy-lock descriptor" >> "${BROKER_TEST_LOG}"
   exit 1
 fi
 # shellcheck source=/dev/null
@@ -55,8 +55,8 @@ STUB
 cat > "${ROOT}/scripts/deploy-stack.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ -e "/proc/$$/fd/9" ]]; then
-  echo "ERROR deploy-stack: fd 9 leaked from the broker" >> "${BROKER_TEST_LOG}"
+if [[ ! -e "/proc/$$/fd/9" ]]; then
+  echo "ERROR deploy-stack: the broker did not pass the deploy-lock descriptor" >> "${BROKER_TEST_LOG}"
   exit 1
 fi
 # shellcheck source=/dev/null
@@ -141,6 +141,32 @@ else
   ko "the second sync starts after the first deploy (first deploy=${FIRST_DEPLOY:-missing}, second sync=${SECOND_SYNC:-missing})"
 fi
 assert_contains "$(cat "${AUDIT}")" "lock waiting context=deploy-broker" "audits the queued call"
+
+echo "- a killed broker keeps the lock until its worker exits"
+: > "${BROKER_LOG}"
+: > "${AUDIT}"
+mkdir -p "${SANDBOX}/tmp-killed"
+FAKE_DEPLOY_SLEEP=3 TMPDIR="${SANDBOX}/tmp-killed" "${BROKER}" "${SHA_A}" preproduction service web-game develop > /dev/null 2>&1 &
+BROKER_PID=$!
+for ((attempt = 0; attempt < 50; attempt++)); do
+  grep -q 'deploy-service.sh preproduction web-game develop' "${BROKER_LOG}" && break
+  sleep 0.1
+done
+kill -9 "${BROKER_PID}" 2>/dev/null || true
+wait "${BROKER_PID}" 2>/dev/null || true
+GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run timeout 20 "${BROKER}" "${SHA_B}" preproduction service api develop
+assert_nonzero "${STATUS}" "a second broker waits while the worker still runs"
+assert_contains "${OUT}" "Timed out after 1s" "reports the lock still held by the worker"
+for ((attempt = 0; attempt < 50; attempt++)); do
+  flock -n "${GOAT_IT_STATE_DIR}/deploy.lock" true && break
+  sleep 0.1
+done
+run timeout 20 "${BROKER}" "${SHA_B}" preproduction service api develop
+assert_status 0 "${STATUS}" "takes the lock once the worker exits"
+assert_contains "$(cat "${BROKER_LOG}")" "deploy-service.sh preproduction api develop lock_held=1" "deploys after the worker exits"
+# SIGKILL skips the broker exit trap, so its stable copy stays behind. Remove it here: the
+# "stable copy is removed" fixture scans ${SANDBOX}/tmp, and this run uses its own directory.
+rm -f "${SANDBOX}/tmp-killed"/goat-it-deploy-broker.*
 
 echo "- broker stack path and --require-tip"
 : > "${BROKER_LOG}"

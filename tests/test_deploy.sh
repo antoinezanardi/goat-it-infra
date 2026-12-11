@@ -23,6 +23,15 @@ assert_contains "${OUT}" "ADMIN_API_KEY" "names the offending variable"
 assert_not_contains "${OUT}" "replace-with-admin-api-key" "never prints the secret value"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=placeholder keys=ADMIN_API_KEY" "audits a placeholder without its value"
 write_secrets production 600
+sed -i 's/^API_TAG=.*/API_TAG=v0.0.0/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses the v0.0.0 placeholder tag"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=placeholder keys=API_TAG" "audits the placeholder tag"
+write_secrets production 600
+sed -i 's/^API_TAG=.*/API_TAG=v0.0.01/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_status 0 "${STATUS}" "does not treat v0.0.01 as the v0.0.0 placeholder"
+write_secrets production 600
 chmod 777 "${GOAT_IT_SECRETS_DIR}"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a group/other-writable secrets directory"
@@ -54,6 +63,7 @@ sed -i 's/^API_TAG=.*/API_TAG=latest/' "${GOAT_IT_SECRETS_DIR}/production.env"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "rejects latest in the production secrets file"
 assert_contains "${OUT}" "vX.Y.Z" "explains the production tag policy"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=production-tag-policy service=api" "audits the effective production tag refusal"
 write_secrets production 600
 
 echo "- deploy-stack"
@@ -110,6 +120,14 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "image-digest
 run "${SERVICE}" production api
 assert_status 0 "${STATUS}" "restores the recorded digest with a service deploy"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_DIGEST=sha256:$(printf 'a%.0s' {1..64})" "a healthy service deploy records the current digest"
+
+echo "- an unresolved production digest stops the deploy before recreating"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_DOCKER_IMAGE_INSPECT_FAIL=1 run "${SERVICE}" production api v1.2.5
+assert_nonzero "${STATUS}" "refuses a production deploy without a resolved digest"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate without a digest"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=digest-unresolved service=api" "audits the unresolved digest"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v1.2.5" "does not record an unresolved tag"
 
 echo "- migrations are API-only"
 : > "${FAKE_DOCKER_LOG}"

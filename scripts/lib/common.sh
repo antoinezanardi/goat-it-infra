@@ -13,7 +13,7 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 SECRETS_DIR="${GOAT_IT_SECRETS_DIR:-/home/debian/goat-it-secrets}"
 STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
 
-readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid|v0\.0\.0'
+readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid|(^|=)v0\.0\.0[[:space:]]*$'
 readonly PRODUCTION_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly APP_SERVICES=(api web-admin web-game)
 
@@ -258,7 +258,7 @@ build_compose_command() {
 }
 
 # Persists a healthy deployed image tag and its registry digest so a later config-only deploy keeps
-# both, and a moved tag cannot silently change the image behind it.
+# both; a production config deploy uses the digest to refuse a moved tag.
 record_image_state() {
   local tag_key="$1" tag="$2" digest="${3:-}" digest_key tmp
   digest_key="$(image_digest_key "${tag_key}")" || die "Unsupported image tag variable: ${tag_key}"
@@ -274,10 +274,11 @@ record_image_state() {
 }
 
 # Logs the image each container runs. A reference that already carries a digest is not annotated
-# twice; a tag-only reference gains its registry manifest digest (or the local image ID as a
-# fallback), so a rollback target is always known.
+# twice; a tag-only reference gains the registry manifest digest of the image the container runs,
+# resolved through its image ID because a pull can move the tag. Without a registry digest the
+# local image ID is logged instead; the line is audit-only and never feeds a rollback.
 record_running_images() {
-  local label="$1" service id image digest
+  local label="$1" service id image image_id digest
   for service in "${APP_SERVICES[@]}" mongodb; do
     id="$("${COMPOSE[@]}" ps -q "${service}" 2>/dev/null | head -n 1 || true)"
     [[ -n "${id}" ]] || continue
@@ -285,11 +286,12 @@ record_running_images() {
     if [[ -z "${image}" ]]; then
       image="unknown"
     elif [[ "${image}" != *"@"* ]]; then
-      digest="$(image_manifest_digest "${image}")"
+      image_id="$(docker inspect --format '{{.Image}}' "${id}" 2>/dev/null || true)"
+      digest="$(image_id_manifest_digest "${image_id}" || true)"
       if [[ -n "${digest}" ]]; then
         image="${image}@${digest}"
       else
-        image="${image}@$(docker inspect --format '{{.Image}}' "${id}" 2>/dev/null || echo unknown)"
+        image="${image}@${image_id:-unknown}"
       fi
     fi
     audit "${label} env=${ENVIRONMENT} service=${service} image=${image}"
@@ -315,6 +317,19 @@ image_manifest_digest() {
     fi
   done < <(docker image inspect "${image}" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null)
   printf '%s' "${digest}"
+}
+
+# Prints the registry digest of a local image ID, or nothing when the image has no registry digest.
+# A container's image ID is stable while a tag can move, so the audit records what actually runs.
+image_id_manifest_digest() {
+  local id="$1" ref
+  [[ -n "${id}" ]] || return 1
+  while IFS= read -r ref; do
+    [[ "${ref}" == *"@"* ]] || continue
+    printf '%s' "${ref##*@}"
+    return 0
+  done < <(docker image inspect "${id}" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null)
+  return 1
 }
 
 # Prints the image reference (repo:tag) of the running service, or nothing when there is none.
@@ -367,8 +382,14 @@ validate_production_app_images() {
     [[ -z "${only_service}" || "${service}" == "${only_service}" ]] || continue
     image="$("${COMPOSE[@]}" config --images 2>/dev/null | grep -F "goat-it-${service}:" | head -n 1 || true)"
     [[ -n "${image}" ]] || die "Cannot resolve the ${service} image from Compose"
-    tag="$(image_tag_from_reference "${image}")" || die "The ${service} image has no tag: ${image}"
-    [[ "${tag}" =~ ${PRODUCTION_TAG_PATTERN} ]] || die "Production ${service} images must use a vX.Y.Z release tag (docs/runbook.md section 2)"
+    tag="$(image_tag_from_reference "${image}")" || {
+      reject_audit "production-tag-policy" "service=${service}"
+      die "The ${service} image has no tag: ${image}"
+    }
+    [[ "${tag}" =~ ${PRODUCTION_TAG_PATTERN} ]] || {
+      reject_audit "production-tag-policy" "service=${service}"
+      die "Production ${service} images must use a vX.Y.Z release tag (docs/runbook.md section 2)"
+    }
   done
 }
 

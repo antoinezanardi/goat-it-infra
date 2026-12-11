@@ -226,7 +226,8 @@ a verified backup and applies pending migrations first; `web-admin` and `web-gam
 When the service is healthy, the tag and its registry digest are recorded in
 `/home/debian/goat-it-state/<environment>.images.env`, which later `deploy-stack.sh` runs load after
 the secrets file. A rollback is therefore not undone by the next configuration deploy, and a moved
-production tag cannot silently change the image.
+production tag cannot silently change the image. In production, a deploy whose registry digest
+cannot be resolved stops before any migration or recreation.
 
 If the post-deploy gate fails, the script redeploys the previously running image for that service,
 pinned to its registry digest, re-checks health and exits non-zero; the broker stays red. An API

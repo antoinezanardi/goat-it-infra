@@ -102,8 +102,9 @@ make secrets # gitleaks working tree + history
 - `scripts/deploy-service.sh <env> <api|web-admin|web-game> [tag]` deploys one application image
   with `up -d --no-deps --wait --wait-timeout 180` and records the healthy tag and its registry
   digest in `/home/debian/goat-it-state/<env>.images.env`; later config deploys load that state so a
-  rollback is not silently reverted and a moved tag cannot change the image. Production only accepts
-  `vX.Y.Z`; preproduction keeps development tags.
+  rollback is not silently reverted. A production config deploy also refuses a recorded digest that
+  no longer matches the local image, so a moved tag cannot change a production image; preproduction
+  keeps development tags and does not check the recorded digest. Production only accepts `vX.Y.Z`.
 - A failed service-deploy gate (`up --wait` or `health-check.sh`) redeploys the previously running
   image for that service only, pinned to its registry digest, once, then re-checks health. A
   digest-pinned previous reference is parsed, so a failed deploy after a rollback still rolls back.
@@ -114,9 +115,9 @@ make secrets # gitleaks working tree + history
   `sync-checkout.sh` and the deploy so the shared checkout cannot change mid-deploy. A second run
   waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s); the wait/timeout is audited. Production
   and preproduction serialize; there is no strict priority. Only the deploy lock is bypassed for
-  descendants, the per-environment backup lock is always taken, and the broker closes the lock
-  descriptor for its children. Production requires `--require-tip`; the audited break-glass is
-  `GOAT_IT_DEPLOY_ALLOW_NON_TIP=1`.
+  descendants, the per-environment backup lock is always taken, and the broker passes the deploy-lock
+  descriptor to its direct workers, which hold it until they exit, while external hooks close it.
+  Production requires `--require-tip`; the audited break-glass is `GOAT_IT_DEPLOY_ALLOW_NON_TIP=1`.
 - The broker audits the caller correlation ID (`GOAT_IT_DEPLOY_CORRELATION_ID`) and publishes a
   `deploy-summary` artifact (`deploy-summary.json`) on every service deploy: environment, service,
   requested tag, deployed digest, health, migrations, rollback and the matching audit lines.
@@ -168,8 +169,9 @@ make secrets # gitleaks working tree + history
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
   are validated but not deployed.
-- The VPS runs nginx 1.22.1 and `scripts/check-nginx.sh` parses with `nginx:1.22.1-alpine`.
-  Keep them in sync if the host is upgraded; the container is only for syntax validation.
+- The VPS runs nginx 1.22.1; `scripts/check-nginx.sh` parses the vhosts with a pinned nginx image
+  that Renovate updates and that can differ from the host package. The container is only for syntax
+  validation; check `nginx -v` on the VPS when bumping the image.
 
 ## MemPalace (persistent project memory)
 

@@ -56,6 +56,136 @@ assert_nonzero "${STATUS}" "rejects an ungated deploy job"
 assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the offending job"
 rm "${ROOT}/.github/workflows/bad.yml"
 
+echo "- the deploy gate checker accepts quoted and anchored gated job headers"
+cat > "${ROOT}/.github/workflows/quoted-good.yml" <<'YAML'
+name: QuotedGood
+on: workflow_dispatch
+jobs:
+  "deploy": &deploy_job
+    if: github.ref == 'refs/heads/main' && (vars.INFRA_DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_status 0 "${STATUS}" "accepts a quoted and anchored gated job"
+rm "${ROOT}/.github/workflows/quoted-good.yml"
+
+echo "- the deploy gate checker rejects a quoted job key that has no gate"
+cat > "${ROOT}/.github/workflows/quoted-bad.yml" <<'YAML'
+name: QuotedBad
+on: workflow_dispatch
+jobs:
+  "deploy":
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated quoted job key"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the quoted job"
+rm "${ROOT}/.github/workflows/quoted-bad.yml"
+
+echo "- the deploy gate checker rejects an anchored job header"
+cat > "${ROOT}/.github/workflows/anchored-bad.yml" <<'YAML'
+name: AnchoredBad
+on: workflow_dispatch
+jobs:
+  deploy: &deploy_job
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated anchored job header"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the anchored job"
+rm "${ROOT}/.github/workflows/anchored-bad.yml"
+
+echo "- the deploy gate checker requires the kill switch to be necessary"
+cat > "${ROOT}/.github/workflows/or-bad.yml" <<'YAML'
+name: OrBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects a kill switch behind an OR"
+assert_contains "${OUT}" "does not gate on" "reports the OR gate"
+rm "${ROOT}/.github/workflows/or-bad.yml"
+
+# shellcheck disable=SC2016  # the $ signs are the literal GitHub Actions expression syntax
+echo '- the deploy gate checker accepts a ${{ }} wrapped gate'
+cat > "${ROOT}/.github/workflows/expression-good.yml" <<'YAML'
+name: ExpressionGood
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: ${{ vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_status 0 "${STATUS}" "accepts an expression-wrapped gate"
+rm "${ROOT}/.github/workflows/expression-good.yml"
+
+echo "- the deploy gate checker fails closed on an unbalanced condition"
+cat > "${ROOT}/.github/workflows/unbalanced-bad.yml" <<'YAML'
+name: UnbalancedBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: (vars.INFRA_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an unbalanced parenthesis"
+assert_contains "${OUT}" "does not gate on" "reports the unbalanced condition"
+rm "${ROOT}/.github/workflows/unbalanced-bad.yml"
+
+echo "- the deploy gate checker fails closed on an unterminated quote"
+cat > "${ROOT}/.github/workflows/quote-bad.yml" <<'YAML'
+name: QuoteBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: vars.INFRA_DEPLOY_ENABLED == 'true
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        run: scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an unterminated quote"
+assert_contains "${OUT}" "does not gate on" "reports the unterminated condition"
+rm "${ROOT}/.github/workflows/quote-bad.yml"
+
+echo "- the deploy gate checker fails closed on an unsupported job header"
+cat > "${ROOT}/.github/workflows/flow-job.yml" <<'YAML'
+name: FlowJob
+on: workflow_dispatch
+jobs:
+  deploy: {runs-on: ubuntu-24.04, steps: [{run: "scripts/deploy-broker.sh aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack"}]}
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects a flow-style job definition"
+assert_contains "${OUT}" "unsupported job header" "explains the unsupported job header"
+rm "${ROOT}/.github/workflows/flow-job.yml"
+
 echo "- the checker tolerates a different legal job indentation"
 cat > "${ROOT}/.github/workflows/indented-good.yml" <<'YAML'
 name: Indented

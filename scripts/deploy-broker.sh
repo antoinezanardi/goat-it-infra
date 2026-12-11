@@ -129,13 +129,14 @@ acquire_lock "${STATE_DIR}/deploy.lock" "deploy-broker"
 export GOAT_IT_DEPLOY_LOCK_HELD=1
 audit "deploy-broker start env=${ENVIRONMENT} kind=${KIND} target=${SERVICE:-stack} commit=${SHA} correlation=${CORRELATION_ID}"
 
-# Close the deploy-lock descriptor for every child. A long-lived grandchild must not keep the
-# global lock after the broker exits; the inner scripts still skip it through the exported flag.
+# Hand the deploy-lock descriptor to every direct worker and keep it open there: the kernel keeps
+# the lock even when the broker is killed while a worker still runs. The workers skip re-acquiring
+# it through the exported flag, and the deploy scripts close the descriptor for external hooks.
 sync_args=("${SHA}")
 if [[ "${REQUIRE_TIP}" -eq 1 ]]; then
   sync_args=(--require-tip "${SHA}")
 fi
-if "${SCRIPT_DIR}/sync-checkout.sh" "${sync_args[@]}" 9>&-; then
+if "${SCRIPT_DIR}/sync-checkout.sh" "${sync_args[@]}"; then
   :
 else
   status=$?
@@ -144,7 +145,7 @@ else
 fi
 
 if [[ "${KIND}" == "stack" ]]; then
-  if "${SCRIPT_DIR}/deploy-stack.sh" "${ENVIRONMENT}" 9>&-; then
+  if "${SCRIPT_DIR}/deploy-stack.sh" "${ENVIRONMENT}"; then
     :
   else
     status=$?
@@ -156,7 +157,7 @@ else
   if [[ -n "${TAG}" ]]; then
     deploy_args+=("${TAG}")
   fi
-  if "${SCRIPT_DIR}/deploy-service.sh" "${deploy_args[@]}" 9>&-; then
+  if "${SCRIPT_DIR}/deploy-service.sh" "${deploy_args[@]}"; then
     :
   else
     status=$?

@@ -66,8 +66,8 @@ flowchart LR
 - The broker runs `deploy-broker.sh`, which holds the global deploy lock across `sync-checkout.sh`
   and the deploy. A second run waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) and is
   audited; the shared checkout cannot change under a running deploy. Production and preproduction
-  serialize. The broker closes the lock descriptor for its children; the per-environment backup lock
-  stays effective.
+  serialize. The broker passes the deploy-lock descriptor to its direct workers so the lock outlives
+  a broker exit; the per-environment backup lock stays effective.
 - The broker audits the caller correlation ID and publishes a `deploy-summary` artifact
   (`deploy-summary.json`) on every service deploy: environment, service, requested tag, deployed
   digest, health, migrations, rollback and the matching audit lines. Config deploys do not publish

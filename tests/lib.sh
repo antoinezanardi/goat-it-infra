@@ -177,10 +177,20 @@ if [[ "$1" == "inspect" ]]; then
         exit 1
       fi
       image="${FAKE_MONGO_IMAGE:-mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b}"
+      image_id="sha256:$(printf 'd%.0s' {1..64})"
       ;;
-    cid-web-admin) image="antoinezanardi/goat-it-web-admin:v1.0.0" ;;
-    cid-web-game) image="antoinezanardi/goat-it-web-game:v1.0.0" ;;
-    *) image="antoinezanardi/goat-it-api:v1.0.0" ;;
+    cid-web-admin)
+      image="antoinezanardi/goat-it-web-admin:v1.0.0"
+      image_id="sha256:$(printf 'f%.0s' {1..64})"
+      ;;
+    cid-web-game)
+      image="antoinezanardi/goat-it-web-game:v1.0.0"
+      image_id="sha256:$(printf '1%.0s' {1..64})"
+      ;;
+    *)
+      image="antoinezanardi/goat-it-api:v1.0.0"
+      image_id="sha256:$(printf 'e%.0s' {1..64})"
+      ;;
   esac
   if [[ "${FAKE_TRACK_IMAGES:-0}" == "1" && "${container}" == cid-* ]]; then
     service="${container#cid-}"
@@ -193,17 +203,20 @@ if [[ "$1" == "inspect" ]]; then
   elif [[ "$*" == *"Config.Image"* ]]; then
     echo "${image}"
   elif [[ "$*" == *"{{.Image}}"* ]]; then
-    echo "sha256:$(printf 'e%.0s' {1..64})"
+    echo "${image_id}"
   fi
   exit 0
 fi
 
 # docker image inspect <ref> --format ...
 if [[ "$1" == "image" && "$2" == "inspect" ]]; then
+  [[ "${FAKE_DOCKER_IMAGE_INSPECT_FAIL:-0}" == "1" ]] && exit 1
   ref="$3"
   case "${ref}" in
     *goat-it-web-admin*) digest="$(printf 'b%.0s' {1..64})" ;;
     *goat-it-web-game*) digest="$(printf 'c%.0s' {1..64})" ;;
+    sha256:ffff*) digest="$(printf 'b%.0s' {1..64})" ;;
+    sha256:1111*) digest="$(printf 'c%.0s' {1..64})" ;;
     *) digest="$(printf 'a%.0s' {1..64})" ;;
   esac
   repo="${ref%@*}"
