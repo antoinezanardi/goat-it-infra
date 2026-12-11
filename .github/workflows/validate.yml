@@ -40,14 +40,8 @@ jobs:
           persist-credentials: false
 
       - name: Lint workflows with actionlint 🐙
-        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
-        with:
-          matcher: true
-          fail-on-error: true
-          shellcheck: true
-          pyflakes: true
-          cache: true
-          group-result: true
+        shell: bash
+        run: scripts/check-actionlint.sh
 
       - name: Check workflow run expressions 🧨
         shell: bash
@@ -99,9 +93,7 @@ jobs:
 
       - name: Run ShellCheck 🐚
         shell: bash
-        run: |
-          shellcheck --version
-          shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh tests/*.sh .githooks/* host/backup/*.sh host/docker/*.sh
+        run: scripts/check-shellcheck.sh
 
   validate-compose:
     name: Validate Compose Files 🐳
@@ -177,4 +169,5 @@ jobs:
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
           GITLEAKS_ENABLE_COMMENTS: "false"

@@ -22,6 +22,10 @@ All scripts assume the server layout described in the [repository README](../REA
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants, and the `migrate_api` helper (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
 | `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
+| `check-shellcheck.sh` | Local and CI ShellCheck run with the pinned image and one shared file list |
+| `check-actionlint.sh` | Local and CI actionlint run with the pinned image |
+| `check-secrets.sh` | Local and CI gitleaks run with the pinned image against the working tree and history |
+| `lib/images.sh` | Pinned tool images and the gitleaks version shared by the gate, CI and hooks (sourced, not executed) |
 
 `fetch-pr-review-threads.sh` runs on a workstation, not on the VPS: it needs an authenticated `gh`
 and is used by the `receiving-code-review` agent.

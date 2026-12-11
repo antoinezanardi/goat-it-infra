@@ -133,12 +133,14 @@ opencode.json             Shared model, permission guardrails and compaction for
 
 ```bash
 make hooks     # once per clone: installs the pre-commit secret scan and pre-push guards
-make check     # everything CI runs: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
+make check     # local gate: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
 ```
 
 `make check` needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and
-`git`. ShellCheck, actionlint, gitleaks and nginx run from the versions declared in the Makefile and
-scripts, so you do not need local installs. See `make help` for single targets.
+`git`. ShellCheck, actionlint and gitleaks run from the versions pinned in `scripts/lib/images.sh`;
+the Nginx parser is pinned in `scripts/check-nginx.sh`, so you do not need local installs. CI calls
+the same ShellCheck, actionlint, Nginx and gitleaks versions. The CI-only checks are zizmor and
+CodeQL. See `make help` for single targets.
 
 The Bash tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
 container; never run `tests/test_*.sh` directly on the host. The [scripts guide](scripts/README.md)

@@ -22,6 +22,18 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": ["mongo"],
       "allowedVersions": ">=9.0.8 <10"
+    },
+    {
+      "description": "Hold GitHub-hosted runner image bumps until actionlint knows the label (ubuntu-26.04 is missing from 1.7.12).",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["github-runner"],
+      "enabled": false
+    },
+    {
+      "description": "The nginx image is a syntax check only; the VPS runs Debian's nginx 1.22.1. Review bumps manually.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["nginx"],
+      "dependencyDashboardApproval": true
     }
   ],
   "minimumReleaseAge": "3 days",
@@ -42,7 +54,7 @@
       "customType": "regex",
       "description": "Container images referenced from scripts, the Makefile and hooks. Review Nginx bumps against the version running on the VPS.",
       "managerFilePatterns": [
-        "/^scripts/check-nginx\\.sh$/",
+        "/^scripts\\/.*\\.sh$/",
         "/^tests/run\\.sh$/",
         "/^Makefile$/",
         "/^\\.githooks/"
@@ -51,6 +63,18 @@
         "(?<depName>nginx|debian|koalaman/shellcheck|rhysd/actionlint|zricethezav/gitleaks):(?<currentValue>[A-Za-z0-9._-]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "gitleaks CLI version used by the gitleaks-action in CI.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/validate\\.yml$/"
+      ],
+      "matchStrings": [
+        "GITLEAKS_VERSION:\\s*[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?"
+      ],
+      "depNameTemplate": "gitleaks/gitleaks",
+      "datasourceTemplate": "github-releases"
     }
   ]
 }
