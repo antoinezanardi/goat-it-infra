@@ -41,7 +41,11 @@ for environment in production preproduction; do
     value="${BASH_REMATCH[2]}"
     keys+="${key}"$'\n'
     if [[ "${key}" == *_TAG ]]; then
-      [[ "${value}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || fail "${example}" "${key} must be an image tag."
+      if [[ "${environment}" == "production" ]]; then
+        [[ "${value}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "${example}" "${key} must be a vX.Y.Z release tag in production."
+      else
+        [[ "${value}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || fail "${example}" "${key} must be an image tag."
+      fi
     elif expected="$(secret_placeholder "${key}")"; then
       [[ "${value}" == "${expected}" ]] || fail "${example}" "${key} must be the placeholder ${expected} (never a real value)."
     else

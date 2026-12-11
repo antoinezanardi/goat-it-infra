@@ -174,7 +174,7 @@ Real values live only on the VPS and in your password manager:
 
 | Variable | Purpose |
 |---|---|
-| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below) |
+| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below). Production only accepts `vX.Y.Z` release tags |
 | `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters) |
 | `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ) |
 | `SENTRY_DSN` | API Sentry DSN |
@@ -205,19 +205,28 @@ pending API migrations, runs `docker compose up -d --remove-orphans`, and checks
 never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
 failed backup or migration stops the deploy before the API is recreated.
 
+In production, the script also refuses an app tag that is not `vX.Y.Z` and a recorded image digest
+that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check).
+In both environments it refuses a Compose change to the MongoDB image unless
+`GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set. Follow [runbook section 7](docs/runbook.md) for a planned
+MongoDB change.
+
 ### Deploy one application image
 
 ```bash
-./scripts/deploy-service.sh production api 1.2.3
+./scripts/deploy-service.sh production api v1.2.3
 ./scripts/deploy-service.sh preproduction web-game develop
 ```
 
-The third argument is optional; without it the tag already in effect is used. The script pulls
+Production only accepts immutable `vX.Y.Z` release tags; `latest`, `develop` and any other mutable
+tag are refused by the workflow, the broker and the script. Preproduction keeps the development
+tags. The third argument is optional; without it the tag already in effect is used. The script pulls
 only the target image and recreates only that service with `--no-deps`. An `api` deploy also takes
 a verified backup and applies pending migrations first; `web-admin` and `web-game` never migrate.
-When the service is healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`,
-which later `deploy-stack.sh` runs load after the secrets file. A rollback is therefore not undone by
-the next configuration deploy.
+When the service is healthy, the tag and its registry digest are recorded in
+`/home/debian/goat-it-state/<environment>.images.env`, which later `deploy-stack.sh` runs load after
+the secrets file. A rollback is therefore not undone by the next configuration deploy, and a moved
+production tag cannot silently change the image.
 
 If the post-deploy gate fails, the script redeploys the previously running image for that service,
 pinned to its registry digest, re-checks health and exits non-zero; the broker stays red. An API
@@ -229,15 +238,16 @@ deploy that applied a migration skips this automatic rollback. `GOAT_IT_DEPLOY_W
 An app release triggers `deploy-service.yml` in this repository through a short-lived
 `goat-it-shepherd` installation token minted by the application workflow. The workflow dispatches one
 service and tag to the matching environment, waits for the deploy run, and then the app workflow
-runs its public health check. The broker runs `deploy-broker.sh`, which holds the deploy lock across
-the checkout sync and the deploy, so concurrent releases queue instead of racing the shared
+runs its public health check. A production dispatch only accepts a `vX.Y.Z` release tag; a dispatch
+for any other tag fails validation. The broker runs `deploy-broker.sh`, which holds the deploy lock
+across the checkout sync and the deploy, so concurrent releases queue instead of racing the shared
 checkout. Only this repository holds the VPS SSH keys; the manual command above remains for
 break-glass.
 
-The broker also publishes a `deploy-summary` artifact on every run: environment, service, requested
-tag, deployed tag and manifest digest, health, migrations, rollback details and the matching audit
-lines. The app repositories consume it for GitHub Deployments. The VPS `deploy-history.log` remains
-the source of truth.
+The broker also publishes a `deploy-summary` artifact for every **service** deploy: environment,
+service, requested tag, deployed tag and manifest digest, health, migrations, rollback details and
+the matching audit lines. Config deploys do not publish it. The app repositories consume it for
+GitHub Deployments. The VPS `deploy-history.log` remains the source of truth.
 
 ### Health checks
 
@@ -290,8 +300,9 @@ security model:
 - Renovate owns dependency and pin updates; Dependabot alerts are a passive second signal, and
   Dependabot security updates are disabled to avoid duplicate pull requests.
 - Fork pull requests require approval before workflows run, and workflows use read-only tokens.
-- The `main` ruleset requires the validation checks; production is a manual dispatch with a typed
-  40-character SHA and the 10-minute wait timer.
+- The `main` ruleset requires the validation checks; production config deploys are a manual dispatch
+  with a typed 40-character SHA and the 10-minute wait timer, while production service deploys only
+  accept release tags and are gated by the kill switch, the broker and the same timer.
 
 The full threat model, the controls and the accepted risks are in
 [docs/security-model.md](docs/security-model.md). In particular:
@@ -313,12 +324,18 @@ open a public issue with exploit details.
 | `validate.yml` | Pull request, push to `main` (paths not covered below), weekly, manual, reusable | Workflow lint and zizmor, tracked-file and env guards, ShellCheck, script tests, Compose and consistency checks, Nginx `nginx -t`, secret scan |
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
-| `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; validates the tag and records history |
+| `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; production accepts only `vX.Y.Z`; records history |
 | `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk/prune record and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
 
-- Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled
-  (set it to `false` to pause CI deployments). They only run from `main`, and the VPS re-checks
-  that the commit is on `origin/main`.
+- Both config and service deploy jobs require the repository variable
+  `INFRA_DEPLOY_ENABLED=true`; it is enabled (set it to `false` to pause CI deployments). The switch
+  is repo-level, so it works in a job condition; it does not cover the read-only nightly audit. A
+  paused service dispatch is accepted and its deploy jobs are skipped, and GitHub reports a skipped
+  job as successful, so the VPS `deploy-history.log` remains the source of truth. The deploy jobs
+  only run from `main`, and the VPS re-checks that the commit is on `origin/main`.
+- Production is manual for config deploys: dispatch `deploy-production.yml` from `main` with the
+  full 40-character tip SHA. Service deploys are release-driven and gated by the `vX.Y.Z` allow-list,
+  the kill switch, `--require-tip` in the broker and the 10-minute wait timer.
 - Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
   repository.

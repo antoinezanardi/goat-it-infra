@@ -301,19 +301,28 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 ### 4. CI and workflows
 
 - `${{ }}` stays out of `run:` bodies; expressions pass through `env:` or `with:`
-  (`scripts/check-workflow-run-expressions.py`).
+  (`scripts/check-workflow-run-expressions.py`). Every job that invokes `deploy-broker.sh` must
+  gate on `vars.INFRA_DEPLOY_ENABLED == 'true'` in its job-level `if:`; the read-only operations
+  audit is exempt (`scripts/check-workflow-deploy-guards.py`).
 - Actions are pinned by full commit SHA; Renovate owns pins. `zizmor` audits workflows at medium
   severity in CI.
 - Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
-  `true`. Production is a manual dispatch requiring the full 40-character tip SHA; never add an
-  automatic production deploy. The production environment has a 10-minute wait timer.
+  `true`. A paused service dispatch is accepted and its deploy jobs are skipped, and GitHub reports
+  a skipped job as successful. Production config deploys are a manual dispatch requiring the full
+  40-character tip SHA; production service deploys are release-driven, only accept `vX.Y.Z`, and
+  require `--require-tip` in the broker. Never add an automatic production config deploy. The
+  production environment has a 10-minute wait timer.
+- A healthy service deploy records the tag and its registry digest in the per-environment state
+  file; a production config deploy refuses a digest mismatch (`GOAT_IT_ALLOW_IMAGE_DRIFT=1`) and a
+  config deploy in either environment refuses an unplanned MongoDB image change
+  (`GOAT_IT_ALLOW_MONGODB_CHANGE=1`).
 - App releases dispatch `deploy-service.yml` with a short-lived `goat-it-shepherd` installation
   token; app repositories never receive VPS SSH keys.
 - Preproduction deploys on a push to `main` touching `compose/preproduction/**`, `scripts/**`,
   `.github/actions/deploy/**`, `.github/workflows/deploy-preproduction.yml` or
   `.github/workflows/validate.yml`; other paths are validated but not deployed.
 - `validate.yml` remains the safety net for paths that do not trigger the preproduction workflow.
-- The CI Nginx image matches the host version declared in `AGENTS.md` (1.22.1 today).
+- The CI Nginx image is pinned in `scripts/check-nginx.sh`; keep it in sync with the host package.
 
 ### 5. Security and the public repository
 

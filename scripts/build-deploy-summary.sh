@@ -16,9 +16,15 @@ readonly CORRELATION_MARKER="correlation=${CORRELATION_ID}"
 
 segment="$(
   printf '%s\n' "${AUDIT_CONTENT}" | awk -v marker="${CORRELATION_MARKER}" '
-    index($0, "deploy-broker start ") > 0 && index($0, marker) > 0 { in_segment = 1 }
-    in_segment { print }
-    in_segment && (index($0, "deploy-broker ok ") > 0 || index($0, "deploy-broker FAILED ") > 0) && index($0, marker) > 0 { in_segment = 0 }
+    {
+      exact = 0
+      for (field = 1; field <= NF; field++) {
+        if ($field == marker) { exact = 1; break }
+      }
+      if (exact && index($0, "deploy-broker start ") > 0) { in_segment = 1 }
+      if (in_segment) { print }
+      if (in_segment && exact && ($0 ~ /deploy-broker (ok|FAILED) /)) { in_segment = 0 }
+    }
   '
 )"
 
@@ -68,15 +74,18 @@ if [[ "${recovered_ref}" == *"@"* ]]; then
 fi
 
 result="${BROKER_RESULT}"
-if [[ "${result}" != "success" ]]; then
+if [[ -z "${segment}" ]]; then
+  # Without a broker segment there is no evidence of the deploy outcome. Report it as unknown
+  # instead of guessing success or failure from the caller's result.
+  result="unknown"
+  health="unknown"
+elif [[ "${result}" != "success" ]]; then
   result="failure"
-fi
-if [[ "${result}" == "success" ]]; then
-  health="pass"
-else
   health="fail"
+else
+  health="pass"
 fi
-if [[ -z "${deployed_tag}" ]]; then
+if [[ -z "${deployed_tag}" && -n "${segment}" && "${result}" == "success" ]]; then
   deployed_tag="${REQUESTED_TAG}"
 fi
 if [[ -z "${segment}" ]]; then

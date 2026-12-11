@@ -15,6 +15,7 @@ guards: ## Repository guards and Compose validation
 	scripts/check-env-examples.sh
 	scripts/check-consistency.sh
 	python3 scripts/check-workflow-run-expressions.py
+	python3 scripts/check-workflow-deploy-guards.py
 	docker compose -f compose/production/docker-compose.yml --env-file env/production.env.example config -q
 	docker compose -f compose/preproduction/docker-compose.yml --env-file env/preproduction.env.example config -q
 

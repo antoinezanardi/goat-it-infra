@@ -81,8 +81,57 @@ if [[ "${fail_on}" != "__never__" && "$*" == *"${fail_on}"* ]]; then
   fi
 fi
 
+# Resolve the image tags exactly as Compose would: shell environment first, then the --env-file
+# files in order (later files override earlier ones, which is how the state file wins).
+declare -A file_tags=()
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == "--env-file" ]]; then
+    file="${args[i + 1]}"
+    if [[ -r "${file}" ]]; then
+      while IFS='=' read -r key value || [[ -n "${key:-}" ]]; do
+        case "${key}" in
+          API_TAG | WEB_ADMIN_TAG | WEB_GAME_TAG) file_tags["${key}"]="${value}" ;;
+        esac
+      done < "${file}"
+    fi
+  fi
+done
+for key in API_TAG WEB_ADMIN_TAG WEB_GAME_TAG; do
+  if [[ -z "${!key:-}" && -n "${file_tags[${key}]:-}" ]]; then
+    export "${key}=${file_tags[${key}]}"
+  fi
+done
+
+# Record the tag Compose would create when FAKE_TRACK_IMAGES is on, so a rollback can be followed
+# by another failed deploy that sees the digest-pinned reference.
+if [[ "$1" == "compose" && "$*" == *" up -d --no-deps "* && "${FAKE_TRACK_IMAGES:-0}" == "1" ]]; then
+  service="${!#}"
+  case "${service}" in
+    api) tag="${API_TAG:-}" ;;
+    web-admin) tag="${WEB_ADMIN_TAG:-}" ;;
+    web-game) tag="${WEB_GAME_TAG:-}" ;;
+    *) tag="" ;;
+  esac
+  if [[ -n "${tag}" ]]; then
+    printf 'antoinezanardi/goat-it-%s:%s' "${service}" "${tag}" > "${SANDBOX}/running-${service}"
+  fi
+fi
+
+# docker ps used to distinguish an absent container from an inspect failure.
+if [[ "$1" == "ps" && "$*" == *"--filter"* ]]; then
+  [[ "${FAKE_DOCKER_PS_FAIL:-0}" == "1" ]] && exit 1
+  if [[ "$*" == *"goat-it-mongodb-"* && "${FAKE_NO_MONGO_CONTAINER:-0}" != "1" ]]; then
+    echo "${FAKE_MONGO_NAME:-goat-it-mongodb-production}"
+  fi
+  exit 0
+fi
+
 # compose ps -q <service>
 if [[ "$1" == "compose" && "$*" == *" ps -q "* ]]; then
+  if [[ "$*" == *" ps -q mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" ]]; then
+    exit 0
+  fi
   echo "cid-${!#}"
   exit 0
 fi
@@ -91,11 +140,16 @@ if [[ "$1" == "compose" && "$*" == *"config --images"* ]]; then
   echo "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:-v1.0.0}"
   echo "antoinezanardi/goat-it-web-game:${WEB_GAME_TAG:-v1.0.0}"
   echo "antoinezanardi/goat-it-api:${API_TAG:-v1.0.0}"
+  echo "${FAKE_COMPOSE_MONGO_IMAGE:-mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b}"
   exit 0
 fi
 
 # migrate-mongo status: migrate-mongo prints PENDING in the Applied At column.
 if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
+  if [[ "${FAKE_MIGRATION_STATUS_MALFORMED:-0}" == "1" ]]; then
+    echo "unexpected migrate-mongo output"
+    exit 0
+  fi
   echo "┌──────────┬────────────┬─────────────────┐"
   echo "│ Filename │ Applied At │ Migration block │"
   echo "├──────────┼────────────┼─────────────────┤"
@@ -107,6 +161,9 @@ if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
 fi
 
 if [[ "$1" == "inspect" && "$*" == *"State.Health.Status"* ]]; then
+  if [[ "$*" == *"goat-it-mongodb-"* && ( "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" || "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ) ]]; then
+    exit 1
+  fi
   echo "healthy"
   exit 0
 fi
@@ -115,14 +172,28 @@ fi
 if [[ "$1" == "inspect" ]]; then
   container="${!#}"
   case "${container}" in
+    goat-it-mongodb-* | cid-mongodb)
+      if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" || "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]]; then
+        exit 1
+      fi
+      image="${FAKE_MONGO_IMAGE:-mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b}"
+      ;;
     cid-web-admin) image="antoinezanardi/goat-it-web-admin:v1.0.0" ;;
     cid-web-game) image="antoinezanardi/goat-it-web-game:v1.0.0" ;;
     *) image="antoinezanardi/goat-it-api:v1.0.0" ;;
   esac
+  if [[ "${FAKE_TRACK_IMAGES:-0}" == "1" && "${container}" == cid-* ]]; then
+    service="${container#cid-}"
+    if [[ -f "${SANDBOX}/running-${service}" ]]; then
+      image="$(cat "${SANDBOX}/running-${service}")"
+    fi
+  fi
   if [[ "$*" == *"Config.Image}}@"* ]]; then
     echo "${image}@sha256:$(printf 'd%.0s' {1..64})"
   elif [[ "$*" == *"Config.Image"* ]]; then
     echo "${image}"
+  elif [[ "$*" == *"{{.Image}}"* ]]; then
+    echo "sha256:$(printf 'e%.0s' {1..64})"
   fi
   exit 0
 fi
@@ -175,14 +246,20 @@ FAKE
 }
 
 # Writes a secrets file with non-placeholder dummy values and the given mode. The values are built
-# at runtime and have no entropy, so secret scanners have nothing to flag.
+# at runtime and have no entropy, so secret scanners have nothing to flag. Production uses a
+# release-shaped tag: the deploy scripts refuse latest/develop there.
 write_secrets() { # environment [mode]
-  local file="${GOAT_IT_SECRETS_DIR}/$1.env" filler
+  local file="${GOAT_IT_SECRETS_DIR}/$1.env" filler tag
   filler="$(printf 'x%.0s' {1..40})"
+  if [[ "$1" == "production" ]]; then
+    tag="v1.0.0"
+  else
+    tag="develop"
+  fi
   cat > "${file}" <<ENV
-API_TAG=latest
-WEB_ADMIN_TAG=latest
-WEB_GAME_TAG=latest
+API_TAG=${tag}
+WEB_ADMIN_TAG=${tag}
+WEB_GAME_TAG=${tag}
 API_KEY_HMAC_SECRET=${filler}
 ADMIN_API_KEY=${filler:0:30}a
 GAME_API_KEY=${filler:0:30}b

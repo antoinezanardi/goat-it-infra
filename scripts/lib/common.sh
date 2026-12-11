@@ -13,7 +13,8 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 SECRETS_DIR="${GOAT_IT_SECRETS_DIR:-/home/debian/goat-it-secrets}"
 STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
 
-readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid'
+readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid|v0\.0\.0'
+readonly PRODUCTION_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly APP_SERVICES=(api web-admin web-game)
 
 # Set by migrate_api: 0 when no migration was pending, N when N migrations were applied, -1 when
@@ -28,6 +29,13 @@ die() {
 usage_error() {
   echo "$*" >&2
   exit 2
+}
+
+# Records a refused operation in the deployment history. The rejected value is never passed to this
+# helper: reasons and variable names only, so a malformed input cannot forge audit lines.
+reject_audit() {
+  local reason="$1" detail="${2:-}"
+  audit "REJECTED env=${ENVIRONMENT:-unknown} reason=${reason}${detail:+ ${detail}}"
 }
 
 # Sets every per-environment variable used by the scripts. Does not touch the filesystem.
@@ -83,17 +91,29 @@ file_owner() {
 # Fail closed: the secrets file must be a regular file, mode 600/400, owned by the caller,
 # inside a directory that group/other cannot write to.
 require_secret_file() {
-  local file="$1" mode owner dir_mode
-  [[ -f "${file}" && -r "${file}" ]] || die "Missing or unreadable environment file: ${file}"
-  [[ ! -L "${file}" ]] || die "Refusing to read a symlinked environment file: ${file}"
+  local file="$1" mode owner dir_mode basename
+  basename="$(basename -- "${file}")"
+  [[ -f "${file}" && -r "${file}" ]] || {
+    reject_audit "insecure-secrets" "file=${basename} detail=missing-or-unreadable"
+    die "Missing or unreadable environment file: ${file}"
+  }
+  [[ ! -L "${file}" ]] || {
+    reject_audit "insecure-secrets" "file=${basename} detail=symlink"
+    die "Refusing to read a symlinked environment file: ${file}"
+  }
   mode="$(file_mode "${file}")"
   if [[ "${mode}" != "600" && "${mode}" != "400" ]]; then
+    reject_audit "insecure-secrets" "file=${basename} detail=mode"
     die "${file} has mode ${mode}; expected 600 (run: chmod 600 ${file})"
   fi
   owner="$(file_owner "${file}")"
-  [[ "${owner}" == "$(id -un)" ]] || die "${file} is owned by ${owner}; expected $(id -un)"
+  if [[ "${owner}" != "$(id -un)" ]]; then
+    reject_audit "insecure-secrets" "file=${basename} detail=owner"
+    die "${file} is owned by ${owner}; expected $(id -un)"
+  fi
   dir_mode="$(file_mode "$(dirname -- "${file}")")"
   if (( (8#${dir_mode}) & 8#022 )); then
+    reject_audit "insecure-secrets" "file=${basename} detail=directory-mode"
     die "$(dirname -- "${file}") has mode ${dir_mode}; group/other must not be able to write (use 700)"
   fi
 }
@@ -102,9 +122,15 @@ require_secret_file() {
 refuse_placeholders() {
   local file="$1" keys
   keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -i -E "${PLACEHOLDER_PATTERN}" | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
-  [[ -z "${keys}" ]] || die "${file} still contains example placeholder values for: ${keys}"
+  if [[ -n "${keys}" ]]; then
+    reject_audit "placeholder" "keys=${keys% }"
+    die "${file} still contains example placeholder values for: ${keys}"
+  fi
   keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*$' | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
-  [[ -z "${keys}" ]] || die "${file} has empty values for: ${keys}"
+  if [[ -n "${keys}" ]]; then
+    reject_audit "empty-value" "keys=${keys% }"
+    die "${file} has empty values for: ${keys}"
+  fi
 }
 
 # Optional VPS-only settings file shared by the backup and audit scripts (mode 600/400, outside the
@@ -125,10 +151,15 @@ readonly BACKUP_ENV_KEYS=(
 # Parses allow-listed KEY=VALUE pairs without executing the file.
 load_backup_env_file() {
   local file="$1" line key value allowed candidate
-  while IFS= read -r line || [[ -n "${line}" ]]; do
+  local -a lines=()
+  mapfile -t lines < "${file}"
+  for line in "${lines[@]}"; do
     line="${line%$'\r'}"
     [[ -z "${line}" || "${line}" == \#* ]] && continue
-    [[ "${line}" == *=* ]] || die "Invalid line in ${file}: expected KEY=VALUE"
+    [[ "${line}" == *=* ]] || {
+      reject_audit "invalid-backup-env" "file=$(basename -- "${file}")"
+      die "Invalid line in ${file}: expected KEY=VALUE"
+    }
     key="${line%%=*}"
     value="${line#*=}"
     allowed=0
@@ -138,10 +169,13 @@ load_backup_env_file() {
         break
       fi
     done
-    (( allowed )) || die "Unsupported key '${key}' in ${file}"
+    (( allowed )) || {
+      reject_audit "unsupported-backup-key" "key=${key}"
+      die "Unsupported key '${key}' in ${file}"
+    }
     printf -v "${key}" '%s' "${value}"
     export "${key?}"
-  done < "${file}"
+  done
 }
 
 # Loads the settings file when it is configured or present. An explicitly configured but missing file
@@ -171,8 +205,9 @@ acquire_lock() {
   command -v flock >/dev/null 2>&1 || die "flock is required"
   [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_DEPLOY_LOCK_TIMEOUT must be a positive integer"
 
-  # A wrapper that already holds the lock exports this; children must not re-open it.
-  if [[ "${GOAT_IT_DEPLOY_LOCK_HELD:-0}" == "1" ]]; then
+  # A wrapper that already holds the deploy lock exports this; children must not re-open that one.
+  # Other lock files (for example the per-environment backup lock) stay effective under the broker.
+  if [[ "${GOAT_IT_DEPLOY_LOCK_HELD:-0}" == "1" && "${lock_file}" == "${STATE_DIR}/deploy.lock" ]]; then
     return 0
   fi
 
@@ -222,26 +257,41 @@ build_compose_command() {
   COMPOSE+=(-f "${COMPOSE_FILE}" -p "${PROJECT_NAME}")
 }
 
-# Persists a deployed image tag so a later config-only deploy does not silently revert it.
-record_tag() {
-  local key="$1" value="$2" tmp
+# Persists a healthy deployed image tag and its registry digest so a later config-only deploy keeps
+# both, and a moved tag cannot silently change the image behind it.
+record_image_state() {
+  local tag_key="$1" tag="$2" digest="${3:-}" digest_key tmp
+  digest_key="$(image_digest_key "${tag_key}")" || die "Unsupported image tag variable: ${tag_key}"
   ensure_state_dir
   tmp="$(mktemp "${STATE_DIR}/.images.XXXXXX")"
   if [[ -f "${STATE_FILE}" ]]; then
-    grep -v "^${key}=" "${STATE_FILE}" > "${tmp}" || true
+    grep -v -E "^(${tag_key}|${digest_key})=" "${STATE_FILE}" > "${tmp}" || true
   fi
-  printf '%s=%s\n' "${key}" "${value}" >> "${tmp}"
+  printf '%s=%s\n' "${tag_key}" "${tag}" >> "${tmp}"
+  [[ -z "${digest}" ]] || printf '%s=%s\n' "${digest_key}" "${digest}" >> "${tmp}"
   chmod 600 "${tmp}"
   mv "${tmp}" "${STATE_FILE}"
 }
 
-# Logs the image reference and ID each container runs, so a rollback target is always known.
+# Logs the image each container runs. A reference that already carries a digest is not annotated
+# twice; a tag-only reference gains its registry manifest digest (or the local image ID as a
+# fallback), so a rollback target is always known.
 record_running_images() {
-  local label="$1" service id image
+  local label="$1" service id image digest
   for service in "${APP_SERVICES[@]}" mongodb; do
     id="$("${COMPOSE[@]}" ps -q "${service}" 2>/dev/null | head -n 1 || true)"
     [[ -n "${id}" ]] || continue
-    image="$(docker inspect --format '{{.Config.Image}}@{{.Image}}' "${id}" 2>/dev/null || echo unknown)"
+    image="$(docker inspect --format '{{.Config.Image}}' "${id}" 2>/dev/null || true)"
+    if [[ -z "${image}" ]]; then
+      image="unknown"
+    elif [[ "${image}" != *"@"* ]]; then
+      digest="$(image_manifest_digest "${image}")"
+      if [[ -n "${digest}" ]]; then
+        image="${image}@${digest}"
+      else
+        image="${image}@$(docker inspect --format '{{.Image}}' "${id}" 2>/dev/null || echo unknown)"
+      fi
+    fi
     audit "${label} env=${ENVIRONMENT} service=${service} image=${image}"
   done
 }
@@ -275,6 +325,82 @@ running_service_image() {
   image="$(docker inspect --format '{{.Config.Image}}' "${container}" 2>/dev/null)"
   [[ -n "${image}" ]] || return 1
   printf '%s' "${image}"
+}
+
+# Prints the tag part of an image reference (repo:tag or repo:tag@digest), or nothing when the
+# reference has no tag.
+image_tag_from_reference() {
+  local ref="$1" without_digest
+  without_digest="${ref%%@*}"
+  [[ "${without_digest}" == *:* ]] || return 1
+  printf '%s' "${without_digest##*:}"
+}
+
+# Identity of an image for a change comparison: repository plus registry digest when pinned,
+# otherwise the full reference. The repositories used here have no registry port.
+image_identity() {
+  local ref="$1" repo
+  repo="${ref%@*}"
+  if [[ "${ref}" == *"@"* ]]; then
+    repo="${repo%:*}"
+    printf '%s@%s' "${repo}" "${ref##*@}"
+  else
+    printf '%s' "${ref}"
+  fi
+}
+
+# Maps an image tag variable to the matching digest variable recorded in the state file.
+image_digest_key() {
+  case "$1" in
+    API_TAG) printf 'API_DIGEST' ;;
+    WEB_ADMIN_TAG) printf 'WEB_ADMIN_DIGEST' ;;
+    WEB_GAME_TAG) printf 'WEB_GAME_DIGEST' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Validates the effective tags Compose resolved for production. An explicit tag has already been
+# checked by the caller; this catches latest/develop and a stale state or secret value.
+validate_production_app_images() {
+  local only_service="${1:-}" service image tag
+  for service in "${APP_SERVICES[@]}"; do
+    [[ -z "${only_service}" || "${service}" == "${only_service}" ]] || continue
+    image="$("${COMPOSE[@]}" config --images 2>/dev/null | grep -F "goat-it-${service}:" | head -n 1 || true)"
+    [[ -n "${image}" ]] || die "Cannot resolve the ${service} image from Compose"
+    tag="$(image_tag_from_reference "${image}")" || die "The ${service} image has no tag: ${image}"
+    [[ "${tag}" =~ ${PRODUCTION_TAG_PATTERN} ]] || die "Production ${service} images must use a vX.Y.Z release tag (docs/runbook.md section 2)"
+  done
+}
+
+# Refuses a production config deploy when a recorded digest no longer matches the local image for
+# the recorded tag. A service deploy records both after a healthy deploy. The audited override is
+# for a deliberate image move; a missing local image is refused because Compose would pull it.
+verify_production_image_digests() {
+  local service tag_key digest_key recorded image current
+  [[ -f "${STATE_FILE}" ]] || return 0
+  for service in "${APP_SERVICES[@]}"; do
+    case "${service}" in
+      api) tag_key=API_TAG ;;
+      web-admin) tag_key=WEB_ADMIN_TAG ;;
+      web-game) tag_key=WEB_GAME_TAG ;;
+    esac
+    digest_key="$(image_digest_key "${tag_key}")"
+    recorded="$(grep -E "^${digest_key}=" "${STATE_FILE}" | tail -n 1 | cut -d= -f2- || true)"
+    if [[ -z "${recorded}" ]]; then
+      echo "Warning: no recorded digest for ${service}; the image drift check is skipped." >&2
+      continue
+    fi
+    image="$("${COMPOSE[@]}" config --images 2>/dev/null | grep -F "goat-it-${service}:" | head -n 1 || true)"
+    [[ -n "${image}" ]] || die "Cannot resolve the ${service} image from Compose"
+    current="$(image_manifest_digest "${image}")"
+    [[ "${current}" == "${recorded}" ]] && continue
+    if [[ "${GOAT_IT_ALLOW_IMAGE_DRIFT:-0}" == "1" ]]; then
+      audit "image-digest allowed env=${ENVIRONMENT} service=${service} tag=${tag_key} recorded=${recorded} current=${current:-unresolved}"
+      continue
+    fi
+    audit "image-digest refused env=${ENVIRONMENT} service=${service} tag=${tag_key} recorded=${recorded} current=${current:-unresolved}"
+    die "The ${service} image digest does not match the recorded production state (recorded=${recorded}, local=${current:-unresolved}). Deploy the service explicitly with deploy-service.sh, run deploy-stack.sh with --pull, or set GOAT_IT_ALLOW_IMAGE_DRIFT=1 for a deliberate image move."
+  done
 }
 
 # Applies the API's versioned MongoDB migrations before the API container is recreated.

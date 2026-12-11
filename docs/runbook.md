@@ -28,12 +28,15 @@ six Goat It vhosts listed in `nginx/sites-available/`.
 - Merging to `main` runs `deploy-preproduction.yml` after validation. It deploys that exact commit.
 - `deploy-production.yml` is manual: dispatch it **from `main`** and type the full 40-character SHA
   of the commit to deploy. The run refuses if it differs from the dispatched commit, and the VPS
-  refuses unless it is the tip of `origin/main`.
+  refuses unless it is the tip of `origin/main`. This typed-SHA gate is for **config** deploys;
+  service deploys are release-driven and use the production tag allow-list (section 2).
 - The `production` environment has a **10-minute wait timer**: the job waits before it starts, and
   you can cancel during the window. It applies to config deploys, service deploys and the nightly
   audit; the audit starts around 04:47 UTC.
-- Both deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is enabled. Set
-  it to `false` to pause CI deployments.
+- Config and service deploy jobs require the repository variable `INFRA_DEPLOY_ENABLED=true`; it is
+  enabled. Set it to `false` to pause CI deployments. The switch is repo-level and does not cover
+  the read-only nightly audit. A paused service dispatch is accepted and its deploy jobs are
+  skipped; GitHub reports a skipped job as successful, so check the VPS history for the truth.
 
 ### Manually, from the VPS
 
@@ -52,22 +55,28 @@ Then, when preproduction is verified:
 
 The two-command form takes and releases the lock twice. When another deploy may be running, use
 `./scripts/deploy-broker.sh <sha> <environment> stack` instead: the wrapper holds the lock across
-the checkout sync and the deploy.
+the checkout sync and the deploy. For production, the broker requires `--require-tip`
+(`./scripts/deploy-broker.sh --require-tip <sha> production stack`); the audited break-glass is
+`GOAT_IT_DEPLOY_ALLOW_NON_TIP=1`.
 
 `sync-checkout.sh <sha>` deploys an older commit **only if it is on `origin/main`**, which is how
 you roll back (see section 5). `deploy-stack.sh`:
 
 - refuses to run when the secrets file is not `600`/`400`, not owned by you, or still contains
-  placeholder values (it names the variables, never prints values);
+  placeholder values (it names the variables, never prints values, and audits the refusal);
 - takes the global deploy lock, waiting up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) for a
   running deploy; a timeout fails before any change;
 - validates the Compose model with the environment file;
+- in production, refuses an app tag that is not `vX.Y.Z` and a recorded image digest that no longer
+  matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check);
+- refuses a Compose change to the MongoDB image in either environment unless
+  `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set; a planned change follows section 7;
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
   pending API migrations before any container is recreated — a failed backup or migration stops
   the deploy and leaves the previous API running;
 - runs `docker compose up -d --remove-orphans --wait --wait-timeout 180`;
 - prints the container status and runs the health checks;
-- records who/when/which commit and the image IDs before and after in
+- records who/when/which commit and the image references before and after in
   `/home/debian/goat-it-state/deploy-history.log`;
 - does **not** pull images unless you pass `--pull` (only `api`, `web-admin`, `web-game`);
 - does **not** run `docker compose down`, and does **not** prune images.
@@ -94,31 +103,35 @@ Manual break-glass command:
 
 ```bash
 cd /home/debian/goat-it-infra
-./scripts/deploy-service.sh production api 1.2.3
+./scripts/deploy-service.sh production api v1.2.3
 ./scripts/deploy-service.sh preproduction web-game develop
 ```
 
-The third argument is optional. Without it, the tag already in effect is used. The script pulls
-only the target image and recreates only that service with `--no-deps`. For `api`, it also verifies
-MongoDB, takes a verified backup and applies pending migrations before recreating the container;
-`web-admin` and `web-game` never run migrations. When the service is
-healthy, the tag is recorded in `/home/debian/goat-it-state/<environment>.images.env`; later
-`deploy-stack.sh` runs load that file after the secrets file, so they keep your tag instead of
-reverting to the one in the secrets file. A failed deployment records nothing.
+Production only accepts a `vX.Y.Z` release tag (`latest`, `develop` and any other mutable tag are
+refused by the workflow, the broker and the script). The third argument is optional. Without it, the
+tag already in effect is used. The script pulls only the target image and recreates only that
+service with `--no-deps`. For `api`, it also verifies MongoDB, takes a verified backup and applies
+pending migrations before recreating the container; `web-admin` and `web-game` never run
+migrations. When the service is healthy, the tag and its registry digest are recorded in
+`/home/debian/goat-it-state/<environment>.images.env`; later `deploy-stack.sh` runs load that file
+after the secrets file, so they keep your tag instead of reverting to the one in the secrets file.
+A failed deployment records nothing.
 
-To see what ran before (and its image ID, for a rollback to a mutable tag):
+To see what ran before (and its image reference, for a rollback to a mutable tag):
 
 ```bash
 grep 'service=api' /home/debian/goat-it-state/deploy-history.log | tail
 ```
 
-To roll back a service, pass the previous tag:
+To roll back a service, pass the previous release tag (production):
 
 ```bash
-./scripts/deploy-service.sh production api 1.2.2
+./scripts/deploy-service.sh production api v1.2.2
 ```
 
 Prefer immutable release tags; a rollback to `latest` or `develop` cannot restore what ran before.
+The previous digest-pinned reference is itself a valid rollback target, so a failed deploy after a
+rollback still rolls back instead of giving up.
 
 ### Concurrent deploys and the lock
 
@@ -137,12 +150,14 @@ untouched.
 
 The broker workflows call `scripts/deploy-broker.sh`, which holds the lock across
 `sync-checkout.sh` and the deploy. The wrapper copies itself to a temporary path before syncing,
-because the sync resets the checkout. The inner scripts skip the lock through
-`GOAT_IT_DEPLOY_LOCK_HELD=1`. Use the same wrapper for a manual synced deploy:
+because the sync resets the checkout, and deletes only that temporary copy. The inner scripts skip
+the deploy lock through `GOAT_IT_DEPLOY_LOCK_HELD=1`; the per-environment backup lock is still
+taken. The broker closes the lock descriptor for its children, so a slow Compose, curl or backup
+hook cannot keep the lock after the broker exits. Use the same wrapper for a manual synced deploy:
 
 ```bash
-./scripts/deploy-broker.sh <sha> production stack
-./scripts/deploy-broker.sh <sha> production service api <tag>
+./scripts/deploy-broker.sh --require-tip <sha> production stack
+./scripts/deploy-broker.sh --require-tip <sha> production service api <tag>
 ```
 
 Production and preproduction serialize on the same lock. There is no strict priority: a production
@@ -151,10 +166,10 @@ concurrency groups are unchanged; the host lock is the actual queue.
 
 ### Deployment visibility
 
-The broker publishes a `deploy-summary` artifact on every run: environment, service, requested tag,
-deployed tag and manifest digest, health, migrations applied, rollback details, the caller
-correlation ID and the matching audit lines. The app repositories consume it to create informational
-GitHub Deployments (`Live Staging` / `Live Production`), update one release PR comment on production
+The broker publishes a `deploy-summary` artifact on every **service** deploy: environment, service,
+requested tag, deployed tag and manifest digest, health, migrations applied, rollback details, the
+caller correlation ID and the matching audit lines. Config deploys do not publish it. The app
+repositories consume it to create informational GitHub Deployments (`Live Staging` / `Live Production`), update one release PR comment on production
 and open one production incident on failure or rollback. The VPS `deploy-history.log` remains the
 source of truth; the artifact is a mirror. This visibility is best-effort and never changes the
 deploy outcome.
@@ -291,15 +306,18 @@ revert promptly; the history log shows what was deployed when.
 failure and a `health-check.sh` failure as a failed post-deploy gate. On failure it redeploys that
 image for the affected service only, pinned to its registry digest (`<tag>@sha256:<manifest>`),
 re-runs the same health check, and exits non-zero. The broker run stays red even when the rollback
-succeeds, and `<environment>.images.env` keeps the last successful tag.
+succeeds, and `<environment>.images.env` keeps the last successful tag and digest.
 
 - One attempt, never recursive. A failed rollback leaves the failed container in place for manual
   intervention and audits `rollback FAILED`.
+- A digest-pinned previous reference (the result of an earlier rollback) is parsed and used as the
+  next rollback target, so a failed deploy after a rollback still restores the running image.
 - Failures before the recreate (lock, secrets, Compose validation, pull, backup, migration, MongoDB
   health) never reach the gate, so the previous container is untouched.
 - API deploys that applied a migration **skip** the automatic rollback: the new image understands
   the new schema, the old one may not. The audit says
-  `rollback skipped reason=migrations-applied applied=N`; decide manually.
+  `rollback skipped reason=migrations-applied applied=N`; when the migration status could not be
+  parsed it says `reason=migrations-status-unknown applied=-1`. Decide manually.
 - `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default `180` seconds) bounds both the initial and the rollback
   `--wait`.
 
@@ -310,6 +328,7 @@ rollback start env=production service=api failed=<failed-ref> previous=<previous
 rollback ok env=production service=api previous=<previous-ref> health=pass
 rollback FAILED env=production service=api previous=<previous-ref> reason=health
 rollback skipped env=production service=api reason=migrations-applied applied=1 failed=<failed-ref>
+rollback skipped env=production service=api reason=migrations-status-unknown applied=-1 failed=<failed-ref>
 ```
 
 **Rehearsal (staging only):** deploy a distinct valid tag, pause the new container while `--wait`
@@ -534,7 +553,12 @@ only the image swap needs downtime.
 
 MongoDB 9.0 only upgrades from 8.3 or 8.0; check the target version's upgrade path before starting.
 
-Both environments are on 9.0.8 / FCV 9.0.
+Both environments run the 9.0 series at FCV 9.0.
+
+`deploy-stack.sh` refuses a Compose change to the MongoDB image unless
+`GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set, so an ordinary config deploy cannot apply the new image
+silently. The normal path is the manual swap in step 4; set the override only for a deliberate
+`deploy-stack.sh` run after the backup and maintenance steps below.
 
 Procedure per environment:
 
@@ -652,6 +676,12 @@ complete.
 | `still contains example placeholder values for: ...` | Replace those variables in the server env file |
 | `required variable is missing` | Add the variable to the server env file |
 | `Timed out after 600s waiting for ...deploy.lock` | A deploy is holding the lock; inspect `deploy-history.log` for `lock waiting`/`lock acquired`, wait, or re-dispatch. Raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` only if the wait is expected |
+| `Deploy rejected: production-tag-policy` | Use a `vX.Y.Z` release tag for production (section 2) |
+| `Deploy rejected: require-tip` | Dispatch production from the current `main` tip; the audited break-glass is `GOAT_IT_DEPLOY_ALLOW_NON_TIP=1` |
+| `The Compose MongoDB image changed` | Follow section 7; set `GOAT_IT_ALLOW_MONGODB_CHANGE=1` only for the planned deploy |
+| `Cannot read the running MongoDB image` / `Cannot inspect Docker` | Check the Docker daemon and `docker ps -a`; the deploy refuses rather than skipping the MongoDB guard |
+| `image digest does not match the recorded production state` | Deploy the service explicitly with `deploy-service.sh`, or set `GOAT_IT_ALLOW_IMAGE_DRIFT=1` for a deliberate image move |
+| `REJECTED reason=...` in `deploy-history.log` | A security guard refused the run; the reason names the guard and the line never contains the rejected value |
 | `is not on origin/main` / `is not the tip` | Merge the commit to `main`; for production, re-dispatch from the current tip |
 | `permission denied` on Docker | The deploy user is in the `docker` group |
 | API unhealthy | `docker logs --tail 200 goat-it-api-production`; `curl http://127.0.0.1:9696/health` |
