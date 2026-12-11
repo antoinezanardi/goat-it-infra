@@ -9,13 +9,18 @@ private key belongs in this repository.
 | `offsite-backup.sh` | `/home/debian/goat-it-secrets/offsite-backup.sh` | `700` |
 | `backup-alert.sh` | `/home/debian/goat-it-secrets/backup-alert.sh` | `700` |
 | `../../host/crontab.example` | `crontab -e` for `debian` | — |
+| `../../host/logrotate/goat-it-backups` | `/etc/logrotate.d/goat-it-backups` | `644` |
 
 ## How it works
 
-`scripts/backup-mongodb.sh` verifies the archive, then calls `GOAT_IT_BACKUP_POST_HOOK` with the
-archive path and, only if the hook succeeds, pings `GOAT_IT_BACKUP_PING_URL`. The hook encrypts the
-archive with **age** using a public key only, uploads the ciphertext with **rclone**, verifies the
-remote object size, and prunes off-site copies older than `OFFSITE_RETENTION_DAYS`.
+`scripts/backup-mongodb.sh` writes the gzip archive and a sidecar (`<archive>.json`) with the
+environment, database, size, sha256 and creation time. It verifies the archive, then calls
+`GOAT_IT_BACKUP_POST_HOOK` with the archive path. The hook encrypts the archive with **age** using a
+public key only, uploads the ciphertext with **rclone**, verifies the remote object size, uploads the
+plaintext metadata sidecar, verifies its size, and prunes off-site copies older than
+`OFFSITE_RETENTION_DAYS`. Encryption and both uploads are hard failures; the prune is best effort.
+Only after the hook succeeds does `backup-mongodb.sh` ping `GOAT_IT_BACKUP_PING_URL`; a ping failure
+is best effort and does not fail the backup. A local-only backup never pings.
 
 Settings are read from `/home/debian/goat-it-secrets/backup.env` (mode `600`), which
 `backup-mongodb.sh` loads for cron, deploy-triggered and manual backups alike. Only the keys listed
@@ -39,7 +44,7 @@ only), which is what tests and new hosts use.
 ## Prerequisites
 
 ```bash
-sudo apt-get install -y age rclone   # Debian 12: age 1.1.1, rclone 1.60.1
+sudo apt-get install -y age rclone jq   # Debian 12: age 1.1.1, rclone 1.60.1
 ```
 
 Create a Backblaze B2 account (no credit card), a **private** bucket in the EU region, and an
@@ -71,13 +76,16 @@ key goes into `backup.env`. Losing the identity makes every off-site copy unread
 ```bash
 sudo install -o debian -g debian -m 700 host/backup/offsite-backup.sh \
   /home/debian/goat-it-secrets/offsite-backup.sh
+sudo install -o debian -g debian -m 700 host/backup/backup-alert.sh \
+  /home/debian/goat-it-secrets/backup-alert.sh
 sudo install -o debian -g debian -m 600 /dev/null /home/debian/goat-it-secrets/backup.env
 sudo install -o debian -g debian -m 600 /dev/null /home/debian/goat-it-secrets/rclone.conf
+sudo install -m 0644 host/logrotate/goat-it-backups /etc/logrotate.d/goat-it-backups
 ```
 
-The VPS already runs a `backup-alert.sh` wrapper at `/home/debian/goat-it-secrets/backup-alert.sh`;
-`host/backup/backup-alert.sh` is a reference copy. If you reinstall it, set `ALERT_EMAIL` first,
-otherwise failure mails stop.
+The backup wrapper refuses to run while its `ALERT_EMAIL` is still `CHANGE_ME@example.invalid`, so a
+reinstall fails loudly instead of dropping failure mail. Set `ALERT_EMAIL` before installing it. The
+VPS already runs a configured copy at `/home/debian/goat-it-secrets/backup-alert.sh`.
 
 Then edit `backup.env` and `rclone.conf`, and check the result:
 
@@ -93,7 +101,8 @@ Create two checks on <https://healthchecks.io> (free plan: 20 checks), one per e
 `goat-it production backup` and `goat-it preproduction backup`, with a period of 1 day and a grace
 time of 2 hours. Put their ping URLs in `backup.env`. A missing ping, a failed encryption, or a
 failed upload triggers the email alert; a successful ping is sent only after the upload is verified.
-`backup-alert.sh` also mails local failures to `debian`.
+`backup-alert.sh` also mails local failures to `debian`; it refuses to run while its placeholder
+address is still set. The backup logs are rotated weekly by `host/logrotate/goat-it-backups`.
 
 The daily cron runs at 03:15 UTC (production) and 03:20 UTC (preproduction); see
 `../../host/crontab.example`.
@@ -101,20 +110,37 @@ The daily cron runs at 03:15 UTC (production) and 03:20 UTC (preproduction); see
 ## Verify and restore
 
 ```bash
-# On the VPS: manual run, then list the remote objects
+# On the VPS: manual run, then list the remote archive and its sidecar
 ./scripts/backup-mongodb.sh production
 sudo -u debian rclone --config /home/debian/goat-it-secrets/rclone.conf \
   lsl b2:goat-it-backups/production
 
-# On a trusted machine holding the age identity: download and decrypt
-rclone copyto b2:goat-it-backups/production/<file>.archive.gz.age /tmp/<file>.archive.gz.age
-age --decrypt --identity goat-it-backup-age.key --output /tmp/<file>.archive.gz /tmp/<file>.archive.gz.age
+# On a trusted machine holding the age identity: download the pair into a private directory and decrypt
+install -d -m 700 "$HOME/goat-it-restore"
+rclone copyto b2:goat-it-backups/production/<file>.archive.gz.age "$HOME/goat-it-restore/<file>.archive.gz.age"
+rclone copyto b2:goat-it-backups/production/<file>.archive.gz.json "$HOME/goat-it-restore/<file>.archive.gz.json"
+age --decrypt --identity goat-it-backup-age.key --output "$HOME/goat-it-restore/<file>.archive.gz" "$HOME/goat-it-restore/<file>.archive.gz.age"
+sha256sum "$HOME/goat-it-restore/<file>.archive.gz"       # must equal .sha256 in the sidecar (macOS: shasum -a 256)
+jq '{environment, database, size, sha256}' "$HOME/goat-it-restore/<file>.archive.gz.json"
+wc -c < "$HOME/goat-it-restore/<file>.archive.gz"        # must equal .size in the sidecar
 
-# Restore into a scratch database on the VPS
-scp /tmp/<file>.archive.gz <vps-alias>:/home/debian/backups/goat-it/restore/
+# Transfer privately and restore into a scratch database on the VPS
+ssh <vps-alias> 'install -d -m 700 /home/debian/backups/goat-it/restore'
+scp -p "$HOME/goat-it-restore/<file>.archive.gz" "$HOME/goat-it-restore/<file>.archive.gz.json" \
+  <vps-alias>:/home/debian/backups/goat-it/restore/
+ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<file>.archive.gz*'
 ssh <vps-alias> \
   '/home/debian/goat-it-infra/scripts/restore-mongodb.sh production /home/debian/backups/goat-it/restore/<file>.archive.gz'
 ```
+
+After the restore, remove the plaintext archive and sidecar from the trusted machine.
+
+The restore script verifies the sidecar's environment, size and sha256, refuses the live `goat-it`
+database and the MongoDB system databases (`admin`, `config`, `local`), and warns for an old archive
+without a sidecar. A cross-environment restore is refused unless
+`GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` is set; use it only for a verified drill. Keep the transferred
+archive and sidecar at mode `600` in the private restore directory. Rehearse at least once per
+quarter and after any key rotation.
 
 Verify the collections, then drop the scratch database:
 

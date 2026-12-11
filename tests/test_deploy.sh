@@ -6,6 +6,23 @@ new_sandbox
 STACK="${REPO}/scripts/deploy-stack.sh"
 SERVICE="${REPO}/scripts/deploy-service.sh"
 
+# The backup stamp has one-second resolution and the deploy tests run several backups in a row.
+# Use an incrementing clock for the stamp so a collision test cannot make a deploy flaky.
+cat > "${SANDBOX}/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then
+  counter="${SANDBOX}/date.count"
+  n=0
+  [[ -f "${counter}" ]] && n="$(cat "${counter}")"
+  n=$((n + 1))
+  echo "${n}" > "${counter}"
+  printf '20260101T%06dZ\n' "${n}"
+else
+  /bin/date "$@"
+fi
+FAKE
+chmod +x "${SANDBOX}/bin/date"
+
 echo "- secret file guards"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a missing secrets file"

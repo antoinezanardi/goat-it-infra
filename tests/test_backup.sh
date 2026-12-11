@@ -8,6 +8,24 @@ BACKUP="${REPO}/scripts/backup-mongodb.sh"
 RESTORE="${REPO}/scripts/restore-mongodb.sh"
 DIR="${GOAT_IT_BACKUP_DIR}/production"
 
+install_counter_date() {
+  cat > "${SANDBOX}/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then
+  counter="${SANDBOX}/date.count"
+  n=0
+  [[ -f "${counter}" ]] && n="$(cat "${counter}")"
+  n=$((n + 1))
+  echo "${n}" > "${counter}"
+  printf '20260101T%06dZ\n' "${n}"
+else
+  /bin/date "$@"
+fi
+FAKE
+  chmod +x "${SANDBOX}/bin/date"
+}
+install_counter_date
+
 echo "- backup"
 run "${BACKUP}" production
 assert_status 0 "${STATUS}" "writes a backup"
@@ -17,6 +35,30 @@ assert_status 600 "$(stat -c '%a' "${FILE}")" "backup is private (600)"
 assert_status 700 "$(stat -c '%a' "${DIR}")" "backup directory is private (700)"
 assert_status 0 "$(gzip -t "${FILE}" && echo 0)" "backup passes gzip -t"
 assert_status "" "$(first_file "${DIR}" '*.partial')" "no partial file is left behind"
+SIDECAR="${FILE}.json"
+assert_file "${SIDECAR}" "writes a provenance sidecar"
+assert_status 600 "$(stat -c '%a' "${SIDECAR}")" "sidecar is private (600)"
+assert_status "production" "$(jq -r '.environment' "${SIDECAR}")" "records the environment"
+assert_status "goat-it" "$(jq -r '.database' "${SIDECAR}")" "records the database"
+assert_status "$(stat -c '%s' "${FILE}")" "$(jq -r '.size' "${SIDECAR}")" "records the archive size"
+assert_status "$(sha256sum "${FILE}" | awk '{print $1}')" "$(jq -r '.sha256' "${SIDECAR}")" "records the archive sha256"
+
+echo "- same-second backups do not overwrite"
+cat > "${SANDBOX}/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then
+  echo "20260101T999999Z"
+else
+  /bin/date "$@"
+fi
+FAKE
+chmod +x "${SANDBOX}/bin/date"
+run "${BACKUP}" production
+assert_status 0 "${STATUS}" "writes the fixed-stamp backup"
+run "${BACKUP}" production
+assert_nonzero "${STATUS}" "refuses a second backup with the same timestamp"
+assert_contains "${OUT}" "already exists" "explains the timestamp collision"
+install_counter_date
 
 echo "- failed or corrupt dumps keep older backups"
 touch -d '30 days ago' "${DIR}/goat-it-OLD.archive.gz"
@@ -54,6 +96,16 @@ chmod +x "${SANDBOX}/hook"
 GOAT_IT_BACKUP_POST_HOOK="${SANDBOX}/hook" GOAT_IT_BACKUP_PING_URL="https://ping.invalid/x" run "${BACKUP}" production
 assert_file "${SANDBOX}/hook-called" "calls the post hook with the backup path"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/x" "pings the dead-man's switch after success"
+
+echo "- the dead-man's switch requires an off-site hook"
+: > "${FAKE_DOCKER_LOG}"
+GOAT_IT_BACKUP_PING_URL="https://ping.invalid/no-hook" run "${BACKUP}" production
+assert_status 0 "${STATUS}" "succeeds locally without a hook"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/no-hook" "does not ping without an off-site hook"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_CURL_FAIL=1 GOAT_IT_BACKUP_POST_HOOK="${SANDBOX}/hook" GOAT_IT_BACKUP_PING_URL="https://ping.invalid/fail" run "${BACKUP}" production
+assert_status 0 "${STATUS}" "a failed ping does not fail the backup"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/fail" "attempts the ping"
 
 echo "- VPS-only backup environment file"
 BACKUP_ENV="${SANDBOX}/backup.env"
@@ -136,6 +188,7 @@ case "${subcommand}" in
   mkdir) mkdir -p "${args[i]}" ;;
   copyto)
     [[ "${FAKE_RCLONE_FAIL:-}" == "copyto" ]] && { echo "fake rclone: forced failure" >&2; exit 1; }
+    [[ "${FAKE_RCLONE_FAIL_SIDECAR:-0}" == "1" && "${args[i]}" == *.json ]] && { echo "fake rclone: forced sidecar failure" >&2; exit 1; }
     cp "${args[i]}" "${args[i + 1]}"
     ;;
   lsl)
@@ -143,12 +196,15 @@ case "${subcommand}" in
     printf '%s 2026-01-01 00:00:00.000000000 %s\n' "$(stat -c '%s' "${args[i]}")" "$(basename "${args[i]}")"
     ;;
   delete)
+    [[ "${FAKE_RCLONE_FAIL:-}" == "delete" ]] && { echo "fake rclone: forced delete failure" >&2; exit 1; }
     directory="${args[i]}"
     days=14
+    pattern='*.archive.gz.age'
     for ((j = i + 1; j < ${#args[@]}; j++)); do
       [[ "${args[j]}" == "--min-age" ]] && days="${args[j + 1]%d}"
+      [[ "${args[j]}" == "--include" ]] && pattern="${args[j + 1]}"
     done
-    find "${directory}" -maxdepth 1 -type f -name '*.archive.gz.age' -mtime +"${days}" -delete
+    find "${directory}" -maxdepth 1 -type f -name "${pattern}" -mtime +"${days}" -delete
     ;;
 esac
 FAKE
@@ -169,6 +225,7 @@ assert_status 0 "${STATUS}" "runs the encrypted off-site hook"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "age --encrypt --recipient test-recipient.invalid" "encrypts with the public key"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "copyto" "uploads the encrypted archive"
 assert_file "$(first_file "${REMOTE}/production" 'goat-it-2*.archive.gz.age')" "writes the encrypted object off-site"
+assert_file "$(first_file "${REMOTE}/production" 'goat-it-2*.archive.gz.json')" "uploads the metadata sidecar"
 assert_no_file "${REMOTE}/production/goat-it-OLD.archive.gz.age" "prunes expired off-site objects"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/offsite-production" "pings only after a verified upload"
 
@@ -183,6 +240,16 @@ FAKE_AGE_FAIL=0 FAKE_RCLONE_FAIL=copyto GOAT_IT_BACKUP_ENV_FILE="${FAIL_ENV}" ru
 assert_nonzero "${STATUS}" "fails the backup when the upload fails"
 assert_contains "${OUT}" "fake rclone: forced failure" "surfaces the upload failure"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/offsite-should-not-ping" "does not ping when the upload fails"
+FAKE_RCLONE_FAIL_SIDECAR=1 GOAT_IT_BACKUP_ENV_FILE="${FAIL_ENV}" run "${BACKUP}" production
+assert_nonzero "${STATUS}" "fails the backup when the sidecar upload fails"
+assert_contains "${OUT}" "fake rclone: forced sidecar failure" "surfaces the sidecar upload failure"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/offsite-should-not-ping" "does not ping when the sidecar upload fails"
+
+echo "- a failed off-site prune is best effort"
+FAKE_RCLONE_FAIL=delete GOAT_IT_BACKUP_ENV_FILE="${OFFSITE_ENV}" run "${BACKUP}" production
+assert_status 0 "${STATUS}" "keeps the backup green when the prune fails"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "copyto" "still uploads before the prune"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/offsite-production" "still pings after a failed prune"
 
 echo "- restore"
 FILE="$(first_file "${DIR}" 'goat-it-2*.archive.gz')"
@@ -191,9 +258,39 @@ assert_nonzero "${STATUS}" "refuses the live database"
 run "${RESTORE}" production "${FILE}"
 assert_status 0 "${STATUS}" "restores into the scratch database by default"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--nsTo=goat-it-restore.*" "targets goat-it-restore"
+run "${RESTORE}" production "${FILE}" admin
+assert_nonzero "${STATUS}" "refuses a MongoDB system database"
+assert_contains "${OUT}" "system database" "explains the system database refusal"
+run "${RESTORE}" preproduction "${FILE}" goat-it-restore
+assert_nonzero "${STATUS}" "refuses a cross-environment restore"
+assert_contains "${OUT}" "from production" "names the archive environment"
+GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1 run "${RESTORE}" preproduction "${FILE}" goat-it-restore
+assert_status 0 "${STATUS}" "allows a verified cross-environment restore with the override"
+cp "${FILE}" "${SANDBOX}/no-sidecar.archive.gz"
+chmod 600 "${SANDBOX}/no-sidecar.archive.gz"
+run "${RESTORE}" production "${SANDBOX}/no-sidecar.archive.gz"
+assert_status 0 "${STATUS}" "restores an old archive without a sidecar"
+assert_contains "${OUT}" "no sidecar" "warns about the missing sidecar"
+cp "${FILE}" "${SANDBOX}/bad-sha.archive.gz"
+chmod 600 "${SANDBOX}/bad-sha.archive.gz"
+jq '.sha256 = "deadbeef"' "${FILE}.json" > "${SANDBOX}/bad-sha.archive.gz.json"
+chmod 600 "${SANDBOX}/bad-sha.archive.gz.json"
+run "${RESTORE}" production "${SANDBOX}/bad-sha.archive.gz"
+assert_nonzero "${STATUS}" "refuses a sidecar sha256 mismatch"
+assert_contains "${OUT}" "sha256" "names the sha256 mismatch"
+cp "${FILE}" "${SANDBOX}/public.archive.gz"
+chmod 644 "${SANDBOX}/public.archive.gz"
+run "${RESTORE}" production "${SANDBOX}/public.archive.gz"
+assert_status 0 "${STATUS}" "restores a public archive with a warning"
+assert_contains "${OUT}" "not 600" "warns about the archive mode"
 printf 'not gzip' > "${SANDBOX}/bad.archive.gz"
 run "${RESTORE}" production "${SANDBOX}/bad.archive.gz"
 assert_nonzero "${STATUS}" "refuses a corrupt archive"
+
+echo "- the alert wrapper refuses its placeholder address"
+run "${REPO}/host/backup/backup-alert.sh" production
+assert_nonzero "${STATUS}" "refuses to run with CHANGE_ME"
+assert_contains "${OUT}" "ALERT_EMAIL" "names the placeholder variable"
 
 echo "- the deploy lock flag does not bypass the backup lock"
 ( exec 9> "${DIR}/.backup.lock"; flock 9; sleep 5 ) &

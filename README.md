@@ -285,13 +285,16 @@ as documented in the [runbook](docs/runbook.md#certbot).
 ./scripts/restore-mongodb.sh production /home/debian/backups/goat-it/production/backup.archive.gz goat-it-restore
 ```
 
-Backups are private (`600`), verified with `gzip -t`, pruned by age and count after the new backup
-is verified. A VPS-only `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted
-off-site copy: the post hook encrypts the archive with `age` using a public key only and uploads it
-to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only after a verified
-upload, and it emails the maintainer when a backup stops. The daily cron at 03:15/03:20 UTC writes
-both environments through `backup-alert.sh`; failures are also logged and mailed to the local
-`debian` mailbox. The restore script refuses to target the live `goat-it` database.
+Backups are private (`600`), verified with `gzip -t`, and paired with a sidecar (`environment`,
+`database`, `size`, `sha256`, creation time) before pruning by age and count. A VPS-only
+`/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted off-site copy: the post
+hook encrypts the archive with `age` using a public key only and uploads it and the plaintext
+metadata sidecar to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only
+after a verified upload, and it emails the maintainer when a backup stops. A failed ping or off-site
+prune is logged and does not fail the verified backup. The daily cron at 03:15/03:20 UTC writes both
+environments through `backup-alert.sh`; failures are also logged and mailed to the local `debian`
+mailbox, and the wrapper refuses to run while its alert address is still a placeholder. The restore
+script verifies the sidecar, refuses the live `goat-it` database and the MongoDB system databases.
 
 See the [runbook](docs/runbook.md#7-mongodb-backups) for the off-site layout and the
 [backup reference](host/backup/README.md) for key handling and the restore drill.

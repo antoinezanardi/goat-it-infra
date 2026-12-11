@@ -471,7 +471,9 @@ Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpas
 Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`, files `600`),
 verified with `gzip -t`, then pruned by age and count after the new backup is verified:
 production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. Override with
-`GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT`.
+`GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT`. Each archive has a sidecar
+(`<archive>.json`) with the environment, database, size, sha256 and creation time; the sidecar is
+pruned with its archive.
 
 Backups on the same disk do not survive losing the VPS. The encrypted off-site copy and the
 dead-man's switch are described below. A backup is not real until a restore has been rehearsed.
@@ -480,8 +482,9 @@ dead-man's switch are described below. A backup is not real until a restore has 
 
 The `debian` crontab runs `/home/debian/goat-it-secrets/backup-alert.sh` at 03:15 UTC for
 production and 03:20 UTC for preproduction. The wrapper appends to
-`/home/debian/backups/goat-it/<environment>.log` and also mails failures to the local `debian`
-mailbox. External alerting is handled by healthchecks.io; the local mailbox is a secondary record
+`/home/debian/backups/goat-it/<environment>.log`, rotates that log weekly, and also mails failures to
+the local `debian` mailbox. It refuses to run while its `ALERT_EMAIL` is still the `CHANGE_ME`
+placeholder. External alerting is handled by healthchecks.io; the local mailbox is a secondary record
 and remote email would still need an SMTP relay.
 
 Local retention is production 14 days / 50 archives and preproduction 7 days / 14 archives.
@@ -493,7 +496,7 @@ Each verified backup is encrypted and uploaded before the dead-man's switch is p
 | Item | Value |
 | --- | --- |
 | Destination | Backblaze B2, private bucket in the EU region, `<bucket>/<environment>/` |
-| Object name | `goat-it-<timestamp>.archive.gz.age` |
+| Object name | `goat-it-<timestamp>.archive.gz.age` plus the plaintext `goat-it-<timestamp>.archive.gz.json` metadata sidecar |
 | Encryption | `age`, X25519; only the public key is on the VPS |
 | Uploader | `rclone`, bucket-scoped application key with read/write/list/delete |
 | Off-site retention | 14 days per environment |
@@ -507,16 +510,23 @@ sets `GOAT_IT_BACKUP_POST_HOOK` to `/home/debian/goat-it-secrets/offsite-backup.
 values and a mode other than `600`/`400` stop the backup before anything is uploaded.
 
 The hook encrypts into a private temporary directory, uploads with `rclone copyto`, verifies the
-remote object size, prunes objects older than 14 days, and exits non-zero on any failure. A failed
-encryption or upload fails the backup, so the dead-man's switch is not pinged and a deploy that
-needs the backup stops before touching the API.
+remote object size, uploads and verifies the plaintext metadata sidecar, and prunes objects older
+than 14 days. A failed encryption or upload (including the sidecar) fails the backup, so the
+dead-man's switch is not pinged and a deploy that needs the backup stops before touching the API. A
+failed prune is logged as a syslog note and does not fail the backup, because both copies are
+already verified.
+
+The sidecar holds only metadata, not data. It lets a disaster-recovery host verify the environment,
+size and sha256 of the decrypted archive before restoring it. A missing sidecar is tolerated for an
+old archive and reported as a warning by the restore script.
 
 The age identity is **not** on the VPS. It lives in the password manager and in an encrypted local
 backup; losing it makes every off-site copy unreadable. Keep the private key out of Git and off the
 server.
 
-Reference copies of the hook, the cron wrapper and the full setup and restore procedure are in
-[`host/backup/`](../host/backup/README.md). Never restore production data into preproduction.
+Reference copies of the hook, the cron wrapper, the logrotate rule and the full setup and restore
+procedure are in [`host/backup/`](../host/backup/README.md) and
+[`host/logrotate/`](../host/logrotate/README.md). Never restore production data into preproduction.
 
 Verify the latest objects:
 
@@ -542,9 +552,10 @@ Two healthchecks.io checks cover the daily backups:
 | `goat-it preproduction backup` | 1 day | 2 hours | Email to the maintainer |
 
 `backup-mongodb.sh` pings the environment's URL only after the local archive is verified and the
-off-site hook returns success. A failed dump, encryption or upload fails the backup before the ping,
-so healthchecks.io alerts when the ping is late or missing. Deploy-triggered and manual backups
-also ping, so a successful deploy backup resets the timer.
+off-site hook (archive and sidecar upload) returns success. A local-only backup with no hook does not
+ping. A failed dump, encryption or upload fails the backup before the ping, so healthchecks.io alerts
+when the ping is late or missing; a failed ping is a syslog note and does not fail the backup.
+Deploy-triggered and manual backups also ping, so a successful deploy backup resets the timer.
 
 The ping URLs live only in `/home/debian/goat-it-secrets/backup.env` (mode `600`, variables
 `GOAT_IT_BACKUP_PING_URL_PRODUCTION` and `GOAT_IT_BACKUP_PING_URL_PREPRODUCTION`). They are not in
@@ -569,7 +580,13 @@ backup to confirm the new URL.
 
 ```bash
 gzip -t /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
+sha256sum /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
+jq '{environment, database, size, sha256}' \
+  /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz.json
 ```
+
+The `sha256sum` output must equal the sidecar's `sha256`; its `size` must equal `stat -c '%s'` on the
+archive.
 
 ### Restore into a scratch database
 
@@ -578,9 +595,12 @@ gzip -t /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
 docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.getCollectionNames()'
 ```
 
-The script refuses to target the live `goat-it` database. This is deliberate. Do not restore
-production data into preproduction: `admin.staging.goat-it.fr` is intentionally open for
-contributor testing and is not an access boundary; see
+The script refuses to target the live `goat-it` database and the MongoDB system databases (`admin`,
+`config`, `local`). When a sidecar is present it verifies the sidecar's `environment`, `size` and
+`sha256`, and it warns when an archive has no sidecar or is not mode `600`. A cross-environment
+restore is refused unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` is set; use that only for a verified
+drill. Do not restore production data into preproduction: `admin.staging.goat-it.fr` is intentionally
+open for contributor testing and is not an access boundary; see
 [accepted risks](security-model.md#accepted-risks).
 
 ### Live restore (destructive)
@@ -757,12 +777,18 @@ API image.
    plaintext sidecar (`<archive>.json`). Verify the sidecar's `environment`, `size` and `sha256`
    against the decrypted archive, then transfer the plaintext copy with mode `600`:
    ```bash
+   install -d -m 700 "$HOME/goat-it-restore"
+   rclone copyto b2:goat-it-backups/production/<archive>.archive.gz.age "$HOME/goat-it-restore/<archive>.archive.gz.age"
+   rclone copyto b2:goat-it-backups/production/<archive>.archive.gz.json "$HOME/goat-it-restore/<archive>.archive.gz.json"
    age --decrypt --identity goat-it-backup-age.key \
-     --output /tmp/<archive>.archive.gz /tmp/<archive>.archive.gz.age
-   sha256sum /tmp/<archive>.archive.gz          # compare with the sidecar
-   scp -p /tmp/<archive>.archive.gz <vps-alias>:/home/debian/backups/goat-it/restore/
-   ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<archive>.archive.gz'
+     --output "$HOME/goat-it-restore/<archive>.archive.gz" "$HOME/goat-it-restore/<archive>.archive.gz.age"
+   sha256sum "$HOME/goat-it-restore/<archive>.archive.gz"   # compare with the sidecar (macOS: shasum -a 256)
+   wc -c < "$HOME/goat-it-restore/<archive>.archive.gz"     # compare with the sidecar
+   scp -p "$HOME/goat-it-restore/<archive>.archive.gz" "$HOME/goat-it-restore/<archive>.archive.gz.json" \
+     <vps-alias>:/home/debian/backups/goat-it/restore/
+   ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<archive>.archive.gz*'
    ```
+   Remove the plaintext archive and sidecar from the trusted machine after the restore.
 10. Live-restore the archive into the empty database. This is the documented DR exception to
     `restore-mongodb.sh`, which refuses the live `goat-it` database; get explicit approval first:
     ```bash
@@ -877,8 +903,9 @@ mode remain available; `sudo ufw disable` is the manual recovery.
 
 The Debian nginx package owns `/etc/logrotate.d/nginx`. The `logrotate` package also ships a
 `/etc/logrotate.d/btmp`; `host/logrotate/btmp` overrides it with `maxsize 100M` and `notifempty`.
-Keep the override when the package reports a modified conffile. The daily `logrotate.timer` runs
-both.
+Keep the override when the package reports a modified conffile. The daily `logrotate.timer` runs all
+rules. `host/logrotate/goat-it-backups` rotates the backup wrapper logs weekly and keeps eight
+compressed generations.
 
 ```bash
 systemctl is-active logrotate.timer

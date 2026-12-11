@@ -13,6 +13,9 @@ NGINX_ENABLED="/etc/nginx/sites-enabled"
 readonly NGINX_ENABLED
 BACKUP_ROOT="/var/backups/goat-it-nginx"
 readonly BACKUP_ROOT
+# Keep the ten most recent vhost snapshots; the directory is root-only and each apply creates one.
+BACKUP_RETENTION=10
+readonly BACKUP_RETENTION
 # This script runs as root: binaries are fixed. The overrides exist only for the test suite.
 if [[ "${GOAT_IT_TESTING:-0}" == "1" ]]; then
   NGINX_BIN="${NGINX_BIN:-/usr/sbin/nginx}"
@@ -214,4 +217,16 @@ done
 
 trap - EXIT
 syslog_note "apply-nginx ok commit=$(current_commit) backup=${BACKUP_DIR}"
+prune_backups() {
+  local old
+  local -a dirs
+  mapfile -t dirs < <(find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  (( ${#dirs[@]} > BACKUP_RETENTION )) || return 0
+  for old in "${dirs[@]:0:${#dirs[@]}-BACKUP_RETENTION}"; do
+    rm -rf -- "${BACKUP_ROOT:?}/${old:?}"
+  done
+}
+if ! prune_backups; then
+  syslog_note "apply-nginx backup prune failed; old snapshots remain under ${BACKUP_ROOT}"
+fi
 echo "Nginx configuration applied. Previous files: $BACKUP_DIR"

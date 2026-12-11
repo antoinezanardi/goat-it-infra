@@ -17,6 +17,11 @@ if [[ $# -ne 1 || ! "$1" =~ ^(production|preproduction)$ ]]; then
   exit 2
 fi
 
+if [[ "${ALERT_EMAIL}" == CHANGE_ME* ]]; then
+  echo "backup-alert: set ALERT_EMAIL before installing this wrapper; refusing to run." >&2
+  exit 1
+fi
+
 environment="$1"
 log="${LOG_DIR}/${environment}.log"
 
