@@ -230,12 +230,25 @@ FAKE_COMPOSE_MONGO_IMAGE="${CHANGED_MONGO}" GOAT_IT_ALLOW_MONGODB_CHANGE=1 run "
 assert_status 0 "${STATUS}" "allows a planned MongoDB image change with the override"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change allowed env=production" "audits the MongoDB override"
 
-echo "- MongoDB absent skips the image guard and stops at the health check"
+echo "- MongoDB absent is the deploy-stack first-boot path"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
 FAKE_NO_MONGO_CONTAINER=1 run "${STACK}" production
-assert_nonzero "${STATUS}" "stops before migrating when MongoDB is absent"
+assert_status 0 "${STATUS}" "reaches the health gate on a fresh host"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change skipped env=production reason=no-mongodb-container" "audits the absent MongoDB container"
-assert_contains "${OUT}" "not healthy" "the existing MongoDB health check stops the first-boot path"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate skipped env=production reason=no-mongodb-container" "audits the skipped first-boot migration"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --remove-orphans" "reaches compose up on a fresh host"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up a database that does not exist"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo" "does not migrate a database that does not exist"
+
+echo "- an API service deploy refuses a first boot"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_NO_MONGO_CONTAINER=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses an API deploy without MongoDB"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate refused env=production reason=no-mongodb-container" "audits the refused first boot"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo" "does not migrate without MongoDB"
 
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"

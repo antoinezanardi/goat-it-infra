@@ -96,7 +96,7 @@ fi
 if [[ "${ENVIRONMENT}" == "production" ]]; then
   verify_production_image_digests
 fi
-migrate_api
+migrate_api --allow-first-boot
 "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180
 "${COMPOSE[@]}" ps
 "${SCRIPT_DIR}/health-check.sh" "${ENVIRONMENT}"

@@ -200,6 +200,12 @@ or incompatible changes, restore the verified backup (the live restore remains m
 that predates the bundled migration runner cannot be deployed through these scripts; use a forward
 fix or the verified backup instead.
 
+A first boot has no MongoDB container. `deploy-stack.sh` audits
+`migrate skipped env=<environment> reason=no-mongodb-container` and skips the backup and migrations
+so the stack can be created; an existing but unhealthy container still stops it. An `api` service
+deploy refuses the same situation (`migrate refused ... reason=no-mongodb-container`) because the
+API needs MongoDB: run `deploy-stack.sh` first.
+
 ## 3. Health checks
 
 ```bash
@@ -695,27 +701,111 @@ section.
 
 ## 9. Disaster recovery
 
-For a new VPS:
+The sequence matters: start only MongoDB, restore the backup, then let `deploy-stack.sh` back up and
+migrate the restored database before it creates the rest of the stack. Starting the whole stack
+first would migrate an empty database and then restore an older migration changelog under a newer
+API image.
 
-1. Install Docker Engine and the Compose plugin.
-2. Install Nginx, Certbot, fail2ban, logrotate and UFW, then apply the SSH hardening and the
-   `sshd` jail from `host/ssh/` and `host/fail2ban/`.
-3. Restore DNS and issue/reuse TLS certificates under `/etc/letsencrypt`.
+### 9.1 Host prerequisites
+
+1. Install Docker Engine and the Compose plugin; create the `debian` user, add it to the `docker`
+   group, and install `git ca-certificates curl jq openssl python3 age rclone logrotate fail2ban ufw`
+   plus a `mail` transport (`bsd-mailx` or `mailutils`) for the backup wrapper.
+2. Install Nginx, Certbot and the host maintenance references (journald, swap, logrotate, Docker
+   pruning) from `host/`; apply the SSH hardening and both fail2ban jails from `host/ssh/` and
+   `host/fail2ban/`.
+3. Point DNS at the new host and either restore `/etc/letsencrypt` from the off-server backup or
+   issue the certificate **before** applying the vhosts. `certbot certonly --standalone` works on a
+   fresh host; the webroot flow needs the vhosts, so reuse the existing lineage when possible.
 4. Clone this repository to `/home/debian/goat-it-infra` with the deploy key.
-5. Recreate `/home/debian/goat-it-secrets/*.env` from the off-server secret backup (mode `600`,
-   directory `700`) and `/etc/nginx/.htpasswd_admin`.
-6. Create `/home/debian/goat-it-state/` (`700`) and set the image tags that were running (the
-   history log or password-manager notes) with `deploy-service.sh`; pin them, do not rely on `latest`.
-7. Create the MongoDB volumes (their names are fixed and must not be renamed: renaming creates
-   an empty database) and start the stack: `./scripts/deploy-stack.sh --pull production`.
-8. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
-9. Restore the latest off-site MongoDB backup.
-10. Apply the host maintenance references for log rotation, journald, swap and Docker pruning.
-11. Enable the firewall and verify that only 22, 80 and 443 are reachable.
-12. Run the health checks and verify all six domains.
+5. Create the private directories:
+   ```bash
+   install -d -m 700 /home/debian/goat-it-state /home/debian/goat-it-secrets /home/debian/backups/goat-it
+   install -d -m 700 /home/debian/backups/goat-it/restore
+   sudo install -d -m 755 /var/www/certbot/.well-known/acme-challenge
+   ```
+6. Restore the secrets from the off-server backup: `/home/debian/goat-it-secrets/*.env`,
+   `backup.env`, `rclone.conf` (all mode `600`, directory `700`) and
+   `/etc/nginx/.htpasswd_admin` (`root:www-data`, mode `640`). Keep the age identity off the VPS.
+7. Write the last known-good image state directly, **before** any deploy; do not use
+   `deploy-service.sh` on a host with no stack:
+   ```bash
+   cat > /home/debian/goat-it-state/production.images.env <<'EOF'
+   API_TAG=vX.Y.Z
+   API_DIGEST=sha256:<digest>
+   WEB_ADMIN_TAG=vX.Y.Z
+   WEB_ADMIN_DIGEST=sha256:<digest>
+   WEB_GAME_TAG=vX.Y.Z
+   WEB_GAME_DIGEST=sha256:<digest>
+   EOF
+   chmod 600 /home/debian/goat-it-state/production.images.env
+   ```
+   The tag/digest pairs come from the history log or the password-manager record. Production only
+   accepts `vX.Y.Z`; the recorded digests keep a later config deploy from following a moved tag.
 
-Never recreate MongoDB data from memory; use the backup and verify it before declaring recovery
-complete.
+### 9.2 Start MongoDB and restore the data
+
+8. Start only MongoDB. The Compose file creates the fixed volume names; do not rename them:
+   ```bash
+   cd /home/debian/goat-it-infra
+   source scripts/lib/common.sh
+   load_environment production
+   build_compose_command
+   "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 120 mongodb
+   ```
+9. On a trusted machine, download the newest off-site pair from B2: the encrypted archive and its
+   plaintext sidecar (`<archive>.json`). Verify the sidecar's `environment`, `size` and `sha256`
+   against the decrypted archive, then transfer the plaintext copy with mode `600`:
+   ```bash
+   age --decrypt --identity goat-it-backup-age.key \
+     --output /tmp/<archive>.archive.gz /tmp/<archive>.archive.gz.age
+   sha256sum /tmp/<archive>.archive.gz          # compare with the sidecar
+   scp -p /tmp/<archive>.archive.gz <vps-alias>:/home/debian/backups/goat-it/restore/
+   ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<archive>.archive.gz'
+   ```
+10. Live-restore the archive into the empty database. This is the documented DR exception to
+    `restore-mongodb.sh`, which refuses the live `goat-it` database; get explicit approval first:
+    ```bash
+    docker exec -i goat-it-mongodb-production mongorestore \
+      --archive \
+      --gzip \
+      --drop \
+      --nsFrom='goat-it.*' \
+      --nsTo='goat-it.*' \
+      < /home/debian/backups/goat-it/restore/<archive>.archive.gz
+    ```
+11. Verify the restore before creating the API: compare the `questions`, `question_themes` and
+    `migration_changelog` counts with the source state, check the indexes, run
+    `db.runCommand({validate: "<collection>"})` for each collection, and `db.version()`.
+
+### 9.3 Finish the stack
+
+12. Deploy the stack so the API migrations roll forward from the restored changelog. This takes a
+    fresh backup of the restored database first:
+    ```bash
+    ./scripts/deploy-stack.sh --pull production
+    ```
+13. Apply the vhosts and confirm the certificate:
+    ```bash
+    sudo ./scripts/apply-nginx.sh --dry-run
+    sudo ./scripts/apply-nginx.sh
+    sudo certbot renew --dry-run
+    ```
+14. Install the cron wrapper and the crontab from `host/crontab.example`; verify
+    `/home/debian/backups/goat-it/production.log` and the healthchecks.io checks.
+15. Enable UFW and confirm only 22, 80 and 443 are reachable; verify `docker ps` shows only
+    loopback-published ports.
+16. Exercise the alert path and then run a green audit:
+    ```bash
+    ./scripts/operations-audit.sh --simulate-failure
+    ./scripts/operations-audit.sh
+    ./scripts/health-check.sh production all
+    ```
+17. Verify all six domains and the production admin Basic Auth.
+
+Never recreate MongoDB data from memory; use the verified backup. A failed backup or migration in
+step 12 stops the deploy and leaves the restored database and the old state untouched.
+
 
 ## 10. Troubleshooting
 
