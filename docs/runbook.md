@@ -257,8 +257,9 @@ sudo ./scripts/apply-nginx.sh --only admin.goat-it.fr
 ```
 
 An unknown `--only` name exits `2`; the source-file validation still checks all six sources, the
-lock stays global, and the backup, `nginx -t` and rollback cover the selected files. A `--only`
-snapshot under `/var/backups/goat-it-nginx/` contains only the selected files.
+lock stays global, and the backup and rollback cover the selected files. `nginx -t` still parses the
+full loaded configuration, so a broken unselected vhost fails the test and rolls the selected files
+back. A `--only` snapshot under `/var/backups/goat-it-nginx/` contains only the selected files.
 
 The script:
 
@@ -625,7 +626,8 @@ docker exec -i goat-it-mongodb-production mongorestore \
   < /home/debian/backups/goat-it/production/<backup>.archive.gz
 ```
 
-`--drop` removes the existing collections in the target database before restoring them.
+`--drop` drops, before restoring, only the collections that are present in the archive; collections
+absent from the archive are left untouched.
 
 ### Major version upgrades and FCV
 
@@ -797,8 +799,9 @@ API image.
    ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<archive>.archive.gz*'
    ```
    Remove the plaintext archive and sidecar from the trusted machine after the restore. An archive
-   without a sidecar has no `<archive>.json`: download, decrypt and transfer the `.age` object alone
-   and skip the sidecar comparisons.
+   without a sidecar has no `<archive>.json`: download and decrypt the `.age` object to
+   `<archive>.archive.gz`, skip the `.json` download and its `scp` path, transfer only the decrypted
+   `<archive>.archive.gz`, and skip the sidecar comparisons.
 10. Live-restore the archive into the empty database. This is the documented DR exception to
     `restore-mongodb.sh`, which refuses the live `goat-it` database; get explicit approval first:
     ```bash
@@ -841,8 +844,10 @@ API image.
 
 Never recreate MongoDB data from memory; use the verified backup. A failed backup in step 12 stops
 the deploy before any migration runs. A failed migration stops the deploy before the API container
-is created or recreated, but migrations that already finished stay applied; restore the verified
-backup to undo them.
+is created or recreated, but migrations that already finished stay applied. Restoring the verified
+backup rewinds `migration_changelog` but replaces only the collections present in the archive, so
+collections that completed migrations created stay in the database: review and drop them before
+replaying the migration.
 
 
 ## 10. Troubleshooting

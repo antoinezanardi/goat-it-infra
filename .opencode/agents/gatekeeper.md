@@ -1,5 +1,5 @@
 ---
-description: Runs the local quality gate for goat-it-infra (guards → ShellCheck/actionlint → nginx -t → script tests → gitleaks) with auto-fix, inside the repository invariants. Dispatch it after a change or when a gate fails.
+description: Runs the local quality gate for goat-it-infra (guards → ShellCheck/actionlint → nginx -t → script tests → fail2ban → gitleaks) with auto-fix, inside the repository invariants. Dispatch it after a change or when a gate fails.
 mode: subagent
 model: opencode-go/deepseek-v4.1-flash
 steps: 120
@@ -24,6 +24,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "make test"
+    effect: allow
+  - action: shell
+    resource: "make fail2ban"
     effect: allow
   - action: shell
     resource: "make secrets"
@@ -188,10 +191,12 @@ Run one target at a time so a failure can be attributed and fixed:
 4. **Tests:** `make test`
    - Runs the Bash suite in a disposable Debian container. It needs root *inside* the container;
      never run `tests/test_*.sh` directly on the host.
-5. **Secrets:** `make secrets`
+5. **Fail2ban:** `make fail2ban`
+   - Validates the nginx admin filter with the host fail2ban 1.0.2 in a pinned Debian 12 container.
+6. **Secrets:** `make secrets`
    - gitleaks on the working tree and the history.
 
-`make check` runs the same five targets; use it only for a final confirmation run, not for the
+`make check` runs the same six targets; use it only for a final confirmation run, not for the
 first pass.
 
 **Not run locally:** `zizmor` (medium severity) runs only in CI

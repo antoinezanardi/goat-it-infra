@@ -6,6 +6,8 @@ set -euo pipefail
 
 # shellcheck source=lib/common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+# shellcheck source=lib/images.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/images.sh"
 
 STATUS=0
 fail() {
@@ -64,5 +66,15 @@ subnets="$(for environment in production preproduction; do
 done | sort | uniq -d)"
 [[ -z "${subnets}" ]] || fail "production and preproduction share the subnet ${subnets}"
 
-[[ "${STATUS}" -ne 0 ]] || echo "Compose, Nginx and script constants are consistent."
+# 8. The Gitleaks CLI pin, its CI pin and the image tag must stay identical: Renovate can advance
+# one without the other, and the pre-commit fallback would then differ from CI.
+image_tag="${GITLEAKS_IMAGE#*:}"
+image_tag="${image_tag%%@*}"
+[[ "${image_tag}" == "v${GITLEAKS_VERSION}" ]] \
+  || fail "scripts/lib/images.sh: GITLEAKS_IMAGE tag ${image_tag} != v${GITLEAKS_VERSION}"
+ci_gitleaks_version="$(sed -n 's/^[[:space:]]*GITLEAKS_VERSION:[[:space:]]*"\([^"]*\)".*$/\1/p' "${REPO_ROOT}/.github/workflows/validate.yml")"
+[[ "${ci_gitleaks_version}" == "${GITLEAKS_VERSION}" ]] \
+  || fail ".github/workflows/validate.yml: GITLEAKS_VERSION '${ci_gitleaks_version}' != '${GITLEAKS_VERSION}'"
+
+[[ "${STATUS}" -ne 0 ]] || echo "Compose, Nginx, script constants and pinned tools are consistent."
 exit "${STATUS}"

@@ -139,10 +139,12 @@ ssh <vps-alias> \
 
 After the restore, remove the plaintext archive and sidecar from the trusted machine.
 
-An archive without a sidecar has no `<file>.archive.gz.json`. Download and transfer the `.age` object
-alone, drop the `.json` from the `scp` command and skip the `jq`/`sha256sum`/`wc -c` comparisons,
-then restore it the same way: `restore-mongodb.sh` warns that provenance and integrity are not
-verified instead of refusing the archive.
+An archive without a sidecar has no `<file>.archive.gz.json`. Download and decrypt the `.age` object
+to `<file>.archive.gz`, drop the `.json` from the `scp` command, transfer only the decrypted
+`<file>.archive.gz`, and skip the `jq`/`sha256sum`/`wc -c` comparisons; restore it the same way.
+`restore-mongodb.sh` warns that provenance and integrity are not verified instead of refusing the
+archive. Without a sidecar the environment check is skipped as well, so a cross-environment restore
+is not refused: verify the archive's origin before restoring it.
 
 The restore script verifies the sidecar's environment, size and sha256, refuses the live `goat-it`
 database and the MongoDB system databases (`admin`, `config`, `local`), and warns for an old archive

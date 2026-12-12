@@ -90,6 +90,10 @@ make secrets # gitleaks working tree + history
   `compose/*/docker-compose.yml`, with placeholders only; real env files are never tracked. Adding
   a variable means updating both examples, the Compose files and `scripts/check-env-examples.sh`
   for a new secret placeholder.
+- The Gitleaks CLI version and its image tag are pinned in `scripts/lib/images.sh`, and the CLI
+  version is pinned again in `.github/workflows/validate.yml`. Renovate can advance one pin without
+  the other; `scripts/check-consistency.sh` fails when the image tag is not `v${GITLEAKS_VERSION}`
+  or the CI pin differs.
 
 ## Deploy model
 
