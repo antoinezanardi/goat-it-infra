@@ -14,12 +14,14 @@ for what each control protects.
 | State (tags, history, lock) | `/home/debian/goat-it-state/` (`700`, no secrets) |
 | MongoDB backups | `/home/debian/backups/goat-it/<environment>` (`700`, files `600`) |
 | Nginx backups | `/var/backups/goat-it-nginx/<timestamp>` |
+| Managed Nginx files | `/etc/nginx/sites-available/` (six vhosts) and `/etc/nginx/snippets/` (three `goat-it-*.conf` snippets) |
 | Admin Basic Auth file | `/etc/nginx/.htpasswd_admin` |
 | Production Compose project | `goat-it-production` |
 | Preproduction Compose project | `goat-it-preproduction` |
 
-The host Nginx is shared with another project. Never replace or delete files outside the
-six Goat It vhosts listed in `nginx/sites-available/`.
+The host Nginx is shared with another project. Never replace or delete files outside the six Goat It
+vhosts listed in `nginx/sites-available/` and the three `goat-it-*.conf` snippets listed in
+`nginx/snippets/`.
 
 ## 1. Deploy a configuration change
 
@@ -247,7 +249,10 @@ sudo ./scripts/apply-nginx.sh
 The shared snippets in `nginx/snippets/` are part of the edge policy: `goat-it-tls.conf` owns the
 TLS settings, `goat-it-security-headers.conf` owns the headers and `goat-it-proxy.conf` owns the
 timeouts and upstream header pass-through. Every apply installs them to `/etc/nginx/snippets/`
-before the vhosts; `--only` selects vhosts only, so a vhost can never drift from its snippets.
+before the vhosts; `--only` selects vhosts only, so a vhost can never drift from its snippets. A
+shared-snippet change therefore reaches every environment at the next apply, even with `--only`;
+treat it as a coordinated edge change to the whole host: review the dry-run diff, apply once, then
+verify the staging and production hostnames.
 
 A dry-run exits `1` when it finds differences, matching `diff` behavior; use the diff output to
 review the change before applying it. A staged rollout uses `--only`:
@@ -281,17 +286,16 @@ The script:
 - refuses to replace a non-symlink in `sites-enabled`;
 - never touches vhosts outside the Goat It list.
 
-`goat-it.fr` is the explicit `:443` default server; `admin.goat-it.fr` is not. Unknown SNI and
-unknown Host therefore land on the public site instead of an admin `401`. The choice is explicit
-because the default would otherwise be the first server block in the whole host configuration.
+`goat-it.fr` is the explicit `:443` default server, so unknown SNI and unknown Host land on the
+public site. The directive keeps the default independent of the host's server-block order.
 
 The edge policy is:
 
 - Nginx owns HSTS (`max-age=63072000; includeSubDomains`, no `preload`), `X-Frame-Options`,
-  `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`, with `always` so the
-  nginx-generated `301`, `401`, `413` and `502/504` responses carry them too. `Permissions-Policy`
-  is set per vhost so the applications keep their capabilities: the web and API vhosts re-use the
-  headers they already send, and the admin vhosts only disable camera, microphone and geolocation.
+  `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`, with `always` so the HTTPS
+  `301`, `401`, `413` and `502/504` responses carry them too. `Permissions-Policy` is set per vhost
+  so the applications keep their capabilities: the web and API vhosts re-use the headers the
+  applications send, and the admin vhosts only disable camera, microphone and geolocation.
 - The applications keep their nonce-based CSP; the admin vhosts, which do not set one, get a minimal
   `frame-ancestors 'none'; object-src 'none'; base-uri 'self'` policy.
 - Every vhost overwrites `X-Forwarded-For` with `$remote_addr`, pins the upstream `Host` to its
@@ -304,21 +308,22 @@ cipher list, `ssl_prefer_server_ciphers off`, `ssl_session_tickets off` and the 
 session cache. `ssl_session_tickets off` disables stateless tickets; resumption through the shared
 session cache remains possible. DHE is absent, so there is no `ssl_dhparam` and no
 `/etc/letsencrypt/ssl-dhparams.pem` dependency for these vhosts. OCSP stapling is intentionally
-absent: Let's Encrypt no longer runs OCSP responders. The shared `:443` session cache is best effort
+absent: Let's Encrypt does not run OCSP responders. The shared `:443` session cache is best effort
 on this shared host: nginx 1.22.1 resumes sessions from the default server context, and the
 co-located stack still uses Certbot's `le_nginx_SSL` zone.
 
 CI parses the six vhosts and the real snippets with `nginx -t` against dummy certificates, checks
-the exact `server_name` set, and fails when a vhost drops a snippet or uses a directive newer than
-the host's nginx 1.22.1. The VPS Nginx version can differ from the CI image: check `nginx -v` on the
-VPS when bumping the CI image.
+the exact `server_name` set, and fails when a vhost drops a snippet or when a vhost or shared
+snippet matches the nginx 1.22.1 compatibility deny-list. The VPS Nginx version can differ from the
+CI image: check `nginx -v` on the VPS when bumping the CI image.
 
 After an apply, verify the edge on preproduction first (use the `staging` hostnames in the same
 commands) and then production:
 
 ```bash
 curl -sSI https://goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:'
-curl -sSI http://goat-it.fr/ | grep -Ei 'strict-transport|location'
+curl -sSI https://www.goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:|^location:'
+curl -sSI http://goat-it.fr/ | grep -Ei '^location:'
 curl -sSI https://admin.goat-it.fr/ | grep -Ei 'strict-transport|^server:'
 for version in tls1_2 tls1_3; do
   if echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -"${version}" > /dev/null 2>&1; then
@@ -338,10 +343,11 @@ else
 fi
 ```
 
-The headers must be present on the `200`, the `301` and the production admin `401`, and `Server`
-must be `nginx` without a version. The TLS protocol check reports a refusal only when the server
-sends `tlsv1 alert protocol version`; a timeout or a local `no protocols available` means the probe
-is inconclusive and the audit fails.
+The headers must be present on the HTTPS `200` and `301` and on the production admin `401`, and
+`Server` must be `nginx` without a version. Port-80 responses carry no security headers: HSTS is
+valid only over HTTPS and the redirect is followed, so the HTTP check verifies `Location` only. The
+TLS protocol check reports a refusal only when the server sends `tlsv1 alert protocol version`; a
+timeout or a local `no protocols available` means the probe is inconclusive and the audit fails.
 
 `admin.goat-it.fr` needs `/etc/nginx/.htpasswd_admin`, which is **not** in Git. Without it the
 vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-data`, mode `640`.
@@ -424,6 +430,10 @@ Use the same `nginx -t && systemctl reload nginx` command for the existing renew
 hook fails, and its timer does not test nginx, so keep the test inside the hook and check the
 journal.
 
+`certbot renew --dry-run` does not run deploy hooks by default. `--run-deploy-hooks` makes it run
+them on certbot 2.3.0 or newer; with an older certbot, run the hook command explicitly and check the
+journal after the next renewal.
+
 ## 5. Rollback
 
 ### Configuration rollback
@@ -498,10 +508,10 @@ Re-run the script from the previous commit:
 sudo ./scripts/apply-nginx.sh
 ```
 
-Or restore the backup manually. A snapshot taken after the snippets were introduced contains the
-selected vhosts and a `snippets/` directory; restore both from the same snapshot, then test before
-reloading. Snapshots taken before that change have no `snippets/` directory, so use a same-era
-snapshot for the vhosts and do not try to restore snippets from an older one.
+Or restore the backup manually. Each snapshot holds the selected vhosts and a `snippets/` directory
+with the shared snippets installed when it was taken. Restore the vhosts and the snippet files from
+the same snapshot, then test before reloading; a `snippets/` directory with no files means no shared
+snippet was installed at apply time.
 
 ```bash
 sudo cp /var/backups/goat-it-nginx/<timestamp>/api.goat-it.fr /etc/nginx/sites-available/api.goat-it.fr

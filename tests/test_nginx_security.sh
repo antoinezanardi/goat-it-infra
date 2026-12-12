@@ -142,4 +142,49 @@ run_checker
 assert_nonzero "${STATUS}" "rejects a missing Permissions-Policy variable"
 assert_contains "${OUT}" "Permissions-Policy variable" "names the missing policy"
 
+echo "- a first-position DHE cipher is rejected"
+reset_nginx
+sed -i 's|^ssl_ciphers ECDHE|ssl_ciphers DHE-RSA-AES128-GCM-SHA256:ECDHE|' \
+  "${ROOT}/nginx/snippets/goat-it-tls.conf"
+run_checker
+assert_nonzero "${STATUS}" "rejects a DHE cipher in the first position"
+assert_contains "${OUT}" "must not contain DHE suites" "explains the ECDHE-only cipher list"
+
+echo "- a renamed X-Frame-Options header is rejected"
+reset_nginx
+sed -i 's/X-Frame-Options "DENY"/X-Unrelated "DENY"/' \
+  "${ROOT}/nginx/snippets/goat-it-security-headers.conf"
+run_checker
+assert_nonzero "${STATUS}" "rejects a renamed X-Frame-Options header"
+assert_contains "${OUT}" "X-Frame-Options policy" "names the missing header"
+
+echo "- a changed X-Content-Type-Options value is rejected"
+reset_nginx
+sed -i 's/X-Content-Type-Options "nosniff"/X-Content-Type-Options "sniff"/' \
+  "${ROOT}/nginx/snippets/goat-it-security-headers.conf"
+run_checker
+assert_nonzero "${STATUS}" "rejects a changed X-Content-Type-Options value"
+assert_contains "${OUT}" "X-Content-Type-Options policy" "names the changed header value"
+
+echo "- a snippet directive newer than the host nginx is rejected"
+reset_nginx
+printf 'ssl_certificate_cache max=1000;\n' >> "${ROOT}/nginx/snippets/goat-it-tls.conf"
+run_checker
+assert_nonzero "${STATUS}" "rejects a snippet directive the host cannot load"
+assert_contains "${OUT}" "not available on the host nginx 1.22.1" "names the host version"
+
+echo "- a comment mentioning a rejected directive is ignored"
+reset_nginx
+printf '\n# listen 443 ssl http2; is deprecated\n' >> "${ROOT}/nginx/sites-available/goat-it.fr"
+run_checker
+assert_status 0 "${STATUS}" "ignores a rejected directive inside a comment"
+
+echo "- a quoted first-position DHE cipher is rejected"
+reset_nginx
+sed -i 's|^ssl_ciphers \(.*\);$|ssl_ciphers "DHE-RSA-AES128-GCM-SHA256:\1";|' \
+  "${ROOT}/nginx/snippets/goat-it-tls.conf"
+run_checker
+assert_nonzero "${STATUS}" "rejects a quoted first-position DHE cipher"
+assert_contains "${OUT}" "must not contain DHE suites" "explains the ECDHE-only cipher list"
+
 finish_tests

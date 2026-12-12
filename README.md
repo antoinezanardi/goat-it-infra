@@ -275,17 +275,18 @@ sudo ./scripts/apply-nginx.sh
 `--only <vhost>` applies a subset of the six managed vhosts for a staged rollout, for example
 `admin.staging.goat-it.fr` before the production admin. The three shared snippets in
 `nginx/snippets/` (TLS policy, security headers, proxy timeouts) are always installed first, so a
-vhost cannot drift from its snippets. The script backs up the current files, installs the repository
-versions, runs `nginx -t`, reloads Nginx only if the test passes, and restores the previous files
-with `cp -a` on failure; it re-tests the restored configuration and reloads only if that test passes
-(covered by a test). It only manages the six Goat It vhosts; vhosts owned by other projects on the
-shared host are untouched. `goat-it.fr` is the explicit `:443` default, so unknown SNI and Host reach
-the public site. TLS is 1.2/1.3 only from the repository snippet, the apps keep their nonce CSP and
-nginx owns HSTS and the other security headers on 200, 301 and 401 responses. Both admin vhosts apply
-a per-IP `limit_req` (1 request/second, burst 80, `429`) and the production admin feeds the
-`nginx-admin-goat` fail2ban jail. Do not run `certbot --nginx`, `certbot install` or
-`certbot enhance` against these files: Certbot uses `certonly --webroot`,
-as documented in the [runbook](docs/runbook.md#certbot).
+vhost cannot drift from its snippets; a shared-snippet change reaches every environment at the next
+apply, even with `--only`. The script backs up the current files, installs the repository versions,
+runs `nginx -t`, reloads Nginx only if the test passes, and restores the previous files with `cp -a`
+on failure; it re-tests the restored configuration and reloads only if that test passes (covered by a
+test). It only manages the six Goat It vhosts; vhosts owned by other projects on the shared host are
+untouched. `goat-it.fr` is the explicit `:443` default, so unknown SNI and Host reach the public
+site. TLS is 1.2/1.3 only from the repository snippet, the apps keep their nonce CSP and nginx owns
+HSTS and the other security headers on HTTPS responses, including the `301` redirect and the
+production admin `401`. Both admin vhosts apply a per-IP `limit_req` (1 request/second, burst 80,
+`429`) and the production admin feeds the `nginx-admin-goat` fail2ban jail. Do not run
+`certbot --nginx`, `certbot install` or `certbot enhance` against these files: Certbot uses
+`certonly --webroot`, as documented in the [runbook](docs/runbook.md#certbot).
 
 ## <a name="backups">💾 Backups</a>
 

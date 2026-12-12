@@ -53,8 +53,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 - **Ruleset**: `main` requires the validation checks, blocks force pushes and deletion, and has no
   bypass actor.
 - Plan note: required reviewers and wait timers are available on public repositories for GitHub
-  Free, Pro and Team. This repository no longer depends on the GitHub Pro private-repository
-  protections, so a Pro lapse does not silently remove its protections.
+  Free, Pro and Team, so a plan lapse does not silently remove this repository's protections.
 
 ## SSH access
 

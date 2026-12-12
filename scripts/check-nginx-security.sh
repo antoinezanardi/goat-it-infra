@@ -53,9 +53,20 @@ require_absent_directive() { # display-path file fixed-pattern description
 
 require_no_ere() { # display-path file extended-regex description
   local display="$1" file="$2" pattern="$3" description="$4"
-  if grep -Eq -- "${pattern}" "${file}" 2>/dev/null; then
+  if grep -Eq -- "${pattern}" < <(grep -vE '^[[:space:]]*#' "${file}" 2>/dev/null); then
     fail "${display}" "${description}"
   fi
+}
+
+# The host runs nginx 1.22.1; the CI image runs 1.31.10. Reject directives that only the CI image
+# accepts, in the vhosts and in the snippets: a snippet is installed on every apply.
+require_host_compatible() { # display-path file
+  local display="$1" file="$2"
+  require_no_ere "${display}" "${file}" \
+    '^[[:space:]]*(add_header_inherit|ssl_certificate_cache|ssl_key_log|ssl_certificate_compression|ssl_ech_file)[[:space:]]' \
+    "directive not available on the host nginx 1.22.1"
+  require_no_ere "${display}" "${file}" '^[[:space:]]*http2[[:space:]]' "the http2 directive needs nginx 1.25.1"
+  require_no_ere "${display}" "${file}" 'listen[^;]*[[:space:]]http2([[:space:];]|$)' "the listen ... http2 parameter is deprecated"
 }
 
 # The managed file lists are the source of truth; an extra file is unmanaged drift.
@@ -93,7 +104,7 @@ require_directive_count "${tls_snippet}" "${tls_file}" "ssl_session_cache shared
 require_directive_count "${tls_snippet}" "${tls_file}" "ssl_session_tickets off;" 1 "TLS session tickets"
 require_absent_directive "${tls_snippet}" "${tls_file}" "ssl_dhparam" "DHE parameters must not be required"
 require_absent_directive "${tls_snippet}" "${tls_file}" "ssl_stapling" "OCSP stapling must stay disabled"
-if grep -Eq '(^|:)DHE-' < <(grep -vE '^[[:space:]]*#' "${tls_file}"); then
+if grep -Eq '(^|[^[:alpha:]])DHE-' < <(grep -vE '^[[:space:]]*#' "${tls_file}"); then
   fail "${tls_snippet}" "the cipher list must not contain DHE suites"
 fi
 
@@ -105,6 +116,10 @@ fi
 require_directive_count "${headers_snippet}" "${headers_file}" \
   'add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;' 1 "HSTS policy"
 require_absent_directive "${headers_snippet}" "${headers_file}" "preload" "HSTS preload must stay off"
+require_directive_count "${headers_snippet}" "${headers_file}" \
+  'add_header X-Content-Type-Options "nosniff" always;' 1 "X-Content-Type-Options policy"
+require_directive_count "${headers_snippet}" "${headers_file}" \
+  'add_header X-Frame-Options "DENY" always;' 1 "X-Frame-Options policy"
 require_directive_count "${headers_snippet}" "${headers_file}" \
   "add_header Referrer-Policy \$goat_it_referrer_policy always;" 1 "Referrer-Policy variable"
 require_directive_count "${headers_snippet}" "${headers_file}" \
@@ -123,6 +138,10 @@ for header in Strict-Transport-Security X-Content-Type-Options X-Frame-Options R
   require_directive_count "${proxy_snippet}" "${proxy_file}" "proxy_hide_header ${header};" 1 "hidden upstream ${header}"
 done
 require_absent_directive "${proxy_snippet}" "${proxy_file}" "proxy_hide_header Content-Security-Policy;" "the application CSP must pass through"
+
+for snippet in "${NGINX_SNIPPET_FILES[@]}"; do
+  require_host_compatible "nginx/snippets/${snippet}" "${SNIPPET_DIR}/${snippet}"
+done
 
 default_count=0
 for vhost in "${NGINX_VHOST_FILES[@]}"; do
@@ -175,11 +194,7 @@ for vhost in "${NGINX_VHOST_FILES[@]}"; do
   require_absent_directive "${display}" "${file}" "ssl_protocols" "TLS protocols belong to the shared snippet"
   require_absent_directive "${display}" "${file}" "ssl_ciphers" "TLS ciphers belong to the shared snippet"
   require_absent_directive "${display}" "${file}" "ssl_session_" "TLS sessions belong to the shared snippet"
-  require_no_ere "${display}" "${file}" \
-    '^[[:space:]]*(add_header_inherit|ssl_certificate_cache|ssl_key_log|ssl_certificate_compression|ssl_ech_file)[[:space:]]' \
-    "directive not available on the host nginx 1.22.1"
-  require_no_ere "${display}" "${file}" '^[[:space:]]*http2[[:space:]]' "the http2 directive needs nginx 1.25.1"
-  require_no_ere "${display}" "${file}" 'listen[^;]*[[:space:]]http2([[:space:];]|$)' "the listen ... http2 parameter is deprecated"
+  require_host_compatible "${display}" "${file}"
 
   # The security and TLS includes must be at server scope, before the first location block.
   security_line="$( (grep -nE '^[[:space:]]*include /etc/nginx/snippets/goat-it-security-headers.conf;' "${file}" | head -n 1 | cut -d: -f1) || true)"

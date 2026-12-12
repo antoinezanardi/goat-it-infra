@@ -91,17 +91,18 @@ make secrets # gitleaks working tree + history
   the three shared snippets from `nginx/snippets/`; `--only` selects a subset of the **vhost**
   list and never adds a file.
 - Every managed vhost includes the three shared snippets. `goat-it.fr` is the explicit `:443`
-  default server and `admin.goat-it.fr` is not; unknown SNI and unknown Host therefore reach the
-  public site. The header, TLS and proxy policy lives in `nginx/snippets/`, never in the vhosts
-  (no `add_header` in a location, no Certbot include, no `ssl_dhparam`). The CSP, Referrer-Policy
-  and Permissions-Policy headers are emitted from per-vhost variables so each application keeps its
-  capabilities; keep the variable values in step with the applications.
+  default server, so unknown SNI and unknown Host reach the public site. The header, TLS and proxy
+  policy lives in `nginx/snippets/`, never in the vhosts (no `add_header` in a location, no Certbot
+  include, no `ssl_dhparam`). The CSP, Referrer-Policy and Permissions-Policy headers are emitted
+  from per-vhost variables so each application keeps its capabilities; keep the variable values in
+  step with the applications.
 - The TLS policy is `nginx/snippets/goat-it-tls.conf`: TLS 1.2/1.3 only, the TLSRef intermediate
   ECDSA cipher list, `ssl_session_tickets off`, the `goat_it_ssl` cache and no OCSP stapling or DHE.
   `ssl-dhparams.pem` and `options-ssl-nginx.conf` remain on the host for the co-located stack but
   are not dependencies of the Goat It vhosts; never delete them.
 - `scripts/check-nginx-security.sh` enforces the edge policy and the host's nginx 1.22.1
-  compatibility. A directive that only the 1.31.10 CI image understands must not be added.
+  compatibility. A directive that only the 1.31.10 CI image understands must not be added to a
+  vhost or a shared snippet.
 - `env/*.env.example` must contain exactly the union of variables referenced by
   `compose/*/docker-compose.yml`, with placeholders only; real env files are never tracked. Adding
   a variable means updating both examples, the Compose files and `scripts/check-env-examples.sh`

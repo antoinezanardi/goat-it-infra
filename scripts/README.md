@@ -19,7 +19,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
 | `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings, vhost/snippet lists); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match |
-| `check-nginx-security.sh` | CI guard: the shared snippets enforce the TLS/header/proxy policy, every vhost includes them, `goat-it.fr` is the only 443 default and no vhost uses a directive newer than the host nginx 1.22.1 |
+| `check-nginx-security.sh` | CI guard: the shared snippets enforce the TLS/header/proxy policy, every vhost includes them, `goat-it.fr` is the only 443 default and no vhost or shared snippet matches the nginx 1.22.1 compatibility deny-list |
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, and the `migrate_api` helper (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
 | `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
