@@ -629,54 +629,78 @@ docker exec -i goat-it-mongodb-production mongorestore \
 `--drop` drops, before restoring, only the collections that are present in the archive; collections
 absent from the archive are left untouched.
 
-### Major version upgrades and FCV
+### MongoDB version changes and FCV
 
 MongoDB separates the binaries from the data format through `featureCompatibilityVersion` (FCV).
 A newer binary can run at the previous FCV; while it does, the data stays readable by the previous
 version and a single-version downgrade is still possible. Raising FCV enables the new data formats;
-after that, a rollback is a restore, not a downgrade. `setFeatureCompatibilityVersion` is online;
-only the image swap needs downtime.
+after that, a rollback is a restore, not a downgrade. `setFeatureCompatibilityVersion` is a separate
+step from the image swap; the image swap needs the container restart.
 
 MongoDB 9.0 only upgrades from 8.3 or 8.0; check the target version's upgrade path before starting.
 
-Both environments run the 9.0 series at FCV 9.0. The current MongoDB tag and digest are the ones
-pinned in both Compose files.
+Both environments run the 9.0 series at FCV 9.0. The Compose files are the source of truth for the
+intended MongoDB tag and digest; a running container is compared with that pin before a deploy.
 
-A patch release within the same series follows the same procedure without step 6: the FCV does not
-change, and the pre-upgrade backup remains the rollback path because a same-series downgrade is not
-documented.
+A patch release within the same series follows the procedure below without step 7: the FCV does not
+change. The pre-upgrade backup is the rollback path for a same-series patch because a patch-to-patch
+downgrade is not documented.
 
 `deploy-stack.sh` refuses a Compose change to the MongoDB image unless
 `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set, so an ordinary config deploy cannot apply the new image
-silently. The normal path is the manual swap in step 4; set the override only for a deliberate
+silently. The normal path is the manual swap in step 5; set the override only for a deliberate
 `deploy-stack.sh` run after the backup and maintenance steps below.
 
 Procedure per environment:
 
-1. `./scripts/backup-mongodb.sh <environment>`; verify the archive with `gzip -t` and, when
-   possible, a scratch restore.
-2. Pre-pull the target image so the swap stays inside the maintenance window.
-3. Stop the API container to stop writes.
-4. Recreate only MongoDB with a temporary Compose override kept outside the repository (mode `600`):
+1. Pre-pull the target image so the swap stays inside the maintenance window.
+2. Check that no deploy is running or queued, then hold the deploy lock. Keep this shell open for
+   the procedure; the lock is released when it exits:
    ```bash
    cd /home/debian/goat-it-infra
    source scripts/lib/common.sh
    load_environment <environment>
+   acquire_lock "${STATE_DIR}/deploy.lock" "manual-mongodb-<version>"
+   ```
+3. Stop the API container to stop writes.
+4. Take and verify the pre-upgrade backup now that writes have stopped:
+   `./scripts/backup-mongodb.sh <environment>`; verify with `gzip -t`, the sidecar size and sha256,
+   and a scratch restore when possible.
+5. Recreate only MongoDB with a temporary Compose override kept outside the repository (mode
+   `600`). The override must repeat the exact `tag@sha256:...` reference from the Compose file; a
+   tag-only reference leaves the running image different from the pin and the next deploy refuses
+   it:
+   ```yaml
+   # /home/debian/goat-it-state/mongodb-<version>.override.yml
+   services:
+     mongodb:
+       image: "mongo:<version>@sha256:<digest>"
+   ```
+   ```bash
    build_compose_command
    "${COMPOSE[@]}" -f /home/debian/goat-it-state/mongodb-<version>.override.yml \
      up -d --no-deps --wait --wait-timeout 120 mongodb
    ```
-5. Verify `db.version()`, the counts (`questions` 1100, `question_themes` 17,
+6. Verify `db.version()`, the counts (`questions` 1100, `question_themes` 17,
    `migration_changelog` 3), the indexes and `db.runCommand({validate: "<collection>"})`.
-6. Set FCV only after the burn-in:
+7. Set FCV only after the burn-in (major and minor upgrades only; skip for a same-series patch):
    `db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})` (or `"8.3"` at the
    intermediate step).
-7. Start the API and run `./scripts/health-check.sh <environment>`.
-8. Take and verify a fresh backup with `./scripts/backup-mongodb.sh <environment>`.
+8. Start the API and run `./scripts/health-check.sh <environment>`.
+9. Take and verify a fresh backup with `./scripts/backup-mongodb.sh <environment>`.
 
-Never deploy a Compose file with an older MongoDB pin after FCV 9.0. To roll back before the FCV
-step, recreate the previous image; after FCV 9.0, restore the verified backup into a scratch
-database, then follow the live restore procedure.
+Never deploy a Compose file with an older MongoDB pin after FCV 9.0.
+
+For a same-series patch, or after an FCV bump, the rollback is a restore, not an in-place downgrade:
+recreate MongoDB on a clean volume with the previous image (a Compose override with a new named
+volume), restore the pre-upgrade archive with
+`mongorestore --nsFrom='goat-it.*' --nsTo='goat-it.*'`, verify `db.version()`, the counts, indexes
+and `validate`, then start the API against it and run `./scripts/health-check.sh <environment>`. The
+scratch and live restore procedures above replace data in the running server and do not change its
+binary. Keep the old volume for investigation; if the clean instance becomes permanent, update the
+Compose image pin and volume name before the next ordinary deploy.
+
+For an adjacent major or minor downgrade before the FCV step, recreate the previous image instead.
 
 ## 8. Nightly operations audit
 
