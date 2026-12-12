@@ -148,7 +148,7 @@ if [[ "$1" == "compose" && "$*" == *"config --images"* ]]; then
   echo "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:-v1.0.0}"
   echo "antoinezanardi/goat-it-web-game:${WEB_GAME_TAG:-v1.0.0}"
   echo "antoinezanardi/goat-it-api:${API_TAG:-v1.0.0}"
-  echo "${FAKE_COMPOSE_MONGO_IMAGE:-mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b}"
+  echo "${FAKE_COMPOSE_MONGO_IMAGE:-mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5}"
   exit 0
 fi
 
@@ -188,7 +188,7 @@ if [[ "$1" == "inspect" ]]; then
       if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
         exit 1
       fi
-      image="${FAKE_MONGO_IMAGE:-mongo:9.0.8@sha256:f3ab7aaf2a3e69494655e418eb450569a0bb6a1a913c3dc624245a0000bfaf4b}"
+      image="${FAKE_MONGO_IMAGE:-mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5}"
       image_id="sha256:$(printf 'd%.0s' {1..64})"
       ;;
     cid-web-admin)

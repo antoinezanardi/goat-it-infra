@@ -252,6 +252,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   (`scripts/check-consistency.sh` enforces it).
 - **Exposure:** every published port binds `127.0.0.1`; MongoDB publishes none; no `privileged`,
   host network/pid/ipc, added capabilities, or `/` and Docker-socket binds.
+- **MongoDB pin:** both Compose stacks pin the same `mongo:` tag and digest;
+  `scripts/check-consistency.sh` fails on drift or a missing digest.
 - **Proxy trust:** `TRUST_PROXY` equals the Compose network gateway (`172.19.0.1` production,
   `172.18.0.1` preproduction), and the two environments keep different subnets.
 - **Forwarded headers:** the API vhosts deliberately overwrite `X-Forwarded-For` with

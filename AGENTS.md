@@ -74,7 +74,8 @@ make secrets # gitleaks working tree + history
   `scripts/check-consistency.sh` cross-checks Compose, Nginx and this file; change all of them
   together.
 - In both Compose stacks, every published port must bind `127.0.0.1`; MongoDB publishes none; no
-  privileged, host-network or Docker-socket access. `check-consistency.sh` fails otherwise.
+  privileged, host-network or Docker-socket access. Both stacks pin the same MongoDB tag and digest.
+  `check-consistency.sh` fails otherwise.
 - `TRUST_PROXY` must equal the Compose network gateway: `172.19.0.1` production, `172.18.0.1`
   preproduction. Changing a subnet requires updating the API value, and the two environments must
   keep different subnets.

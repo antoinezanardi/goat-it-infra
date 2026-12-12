@@ -234,6 +234,7 @@ rm -f "${GOAT_IT_STATE_DIR}/production.images.env"
 write_secrets production 600
 run "${STACK}" production
 assert_status 0 "${STATUS}" "accepts an unchanged MongoDB image"
+# Same tag with a different digest: a moved tag must still count as a change.
 CHANGED_MONGO="mongo:9.0.9@sha256:$(printf 'f%.0s' {1..64})"
 : > "${FAKE_DOCKER_LOG}"
 FAKE_COMPOSE_MONGO_IMAGE="${CHANGED_MONGO}" run "${STACK}" --pull production

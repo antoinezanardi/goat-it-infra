@@ -81,7 +81,7 @@ check_mongodb_image_change() {
     return 0
   fi
   audit "mongodb-change refused env=${ENVIRONMENT} from=${running} to=${target}"
-  die "The Compose MongoDB image changed (${running} -> ${target}). Follow docs/runbook.md section 7 (MongoDB backups and major upgrades) and set GOAT_IT_ALLOW_MONGODB_CHANGE=1 for the planned deploy."
+  die "The Compose MongoDB image changed (${running} -> ${target}). Follow docs/runbook.md section 7 (MongoDB backups and version changes) and set GOAT_IT_ALLOW_MONGODB_CHANGE=1 for the planned deploy."
 }
 
 record_running_images before

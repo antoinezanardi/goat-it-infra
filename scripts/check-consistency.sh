@@ -66,7 +66,16 @@ subnets="$(for environment in production preproduction; do
 done | sort | uniq -d)"
 [[ -z "${subnets}" ]] || fail "production and preproduction share the subnet ${subnets}"
 
-# 8. The Gitleaks CLI pin, its CI pin and the image tag must stay identical: Renovate can advance
+# 8. Both environments pin the same MongoDB image: a patch release moves both stacks together.
+mongo_pins="$(for environment in production preproduction; do
+  render "${environment}" | jq -r '.services.mongodb.image'
+done | sort -u)"
+[[ "$(wc -l <<< "${mongo_pins}")" -eq 1 ]] \
+  || fail "production and preproduction pin different MongoDB images: ${mongo_pins//$'\n'/ }"
+[[ -n "${mongo_pins}" && "${mongo_pins}" == *"@sha256:"* ]] \
+  || fail "MongoDB image must be pinned by tag and digest: ${mongo_pins:-<empty>}"
+
+# 9. The Gitleaks CLI pin, its CI pin and the image tag must stay identical: Renovate can advance
 # one without the other, and the pre-commit fallback would then differ from CI.
 image_tag="${GITLEAKS_IMAGE#*:}"
 image_tag="${image_tag%%@*}"
