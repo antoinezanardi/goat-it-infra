@@ -247,9 +247,9 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 ### 2. Cross-file invariants (`AGENTS.md`)
 
 - **Single source of constants:** ports (`9696`/`9494` API, `3006`/`3004` web-admin,
-  `3007`/`3005` web-game), container names, project names and vhosts live in
-  `scripts/lib/common.sh`. A change must update Compose, Nginx and this file together
-  (`scripts/check-consistency.sh` enforces it).
+  `3007`/`3005` web-game), container names, project names, vhosts and the managed Nginx
+  vhost/snippet lists live in `scripts/lib/common.sh`. A change must update Compose, Nginx and this
+  file together (`scripts/check-consistency.sh` enforces it).
 - **Exposure:** every published port binds `127.0.0.1`; MongoDB publishes none; no `privileged`,
   host network/pid/ipc, added capabilities, or `/` and Docker-socket binds.
 - **MongoDB pin:** both Compose stacks pin the same `mongo:` tag and digest;
@@ -434,8 +434,9 @@ holds:
 - `restore-mongodb.sh` can target the live `goat-it` database, or production data can reach
   preproduction;
 - a documented threshold drifts from `scripts/operations-audit.sh`;
-- a Goat It vhost is added, renamed or deleted without updating the managed `FILES` list and
-  `scripts/lib/common.sh`, or a non-Goat-It vhost is added to the managed `FILES` list.
+- a Goat It vhost or shared snippet is added, renamed or deleted without updating the managed
+  `NGINX_VHOST_FILES` / `NGINX_SNIPPET_FILES` lists in `scripts/lib/common.sh`, or a file outside
+  the Goat It set is added to one of those lists.
 
 Only a clean report (or Minor-only findings) may yield `Ready to merge` / `Ready with minor
 follow-ups`.

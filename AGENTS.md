@@ -93,7 +93,9 @@ make secrets # gitleaks working tree + history
 - Every managed vhost includes the three shared snippets. `goat-it.fr` is the explicit `:443`
   default server and `admin.goat-it.fr` is not; unknown SNI and unknown Host therefore reach the
   public site. The header, TLS and proxy policy lives in `nginx/snippets/`, never in the vhosts
-  (no `add_header` in a location, no Certbot include, no `ssl_dhparam`).
+  (no `add_header` in a location, no Certbot include, no `ssl_dhparam`). The CSP, Referrer-Policy
+  and Permissions-Policy headers are emitted from per-vhost variables so each application keeps its
+  capabilities; keep the variable values in step with the applications.
 - The TLS policy is `nginx/snippets/goat-it-tls.conf`: TLS 1.2/1.3 only, the TLSRef intermediate
   ECDSA cipher list, `ssl_session_tickets off`, the `goat_it_ssl` cache and no OCSP stapling or DHE.
   `ssl-dhparams.pem` and `options-ssl-nginx.conf` remain on the host for the co-located stack but

@@ -9,6 +9,7 @@ server {
     server_tokens off;
 
     set $goat_it_referrer_policy "no-referrer";
+    set $goat_it_permissions_policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
     set $goat_it_csp "";
     include /etc/nginx/snippets/goat-it-security-headers.conf;
 

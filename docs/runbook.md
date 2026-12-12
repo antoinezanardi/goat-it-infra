@@ -289,26 +289,32 @@ The edge policy is:
 
 - Nginx owns HSTS (`max-age=63072000; includeSubDomains`, no `preload`), `X-Frame-Options`,
   `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`, with `always` so the
-  nginx-generated `301`, `401`, `413` and `502/504` responses carry them too.
+  nginx-generated `301`, `401`, `413` and `502/504` responses carry them too. `Permissions-Policy`
+  is set per vhost so the applications keep their capabilities: the web and API vhosts re-use the
+  headers they already send, and the admin vhosts only disable camera, microphone and geolocation.
 - The applications keep their nonce-based CSP; the admin vhosts, which do not set one, get a minimal
   `frame-ancestors 'none'; object-src 'none'; base-uri 'self'` policy.
 - Every vhost overwrites `X-Forwarded-For` with `$remote_addr`, pins the upstream `Host` to its
-  canonical name and asks for HTTP/1.1 with bounded connect/send/read timeouts.
+  canonical name and asks for HTTP/1.1 with bounded connect/send/read timeouts. The API vhost caps
+  request bodies at `512k`, matching the API's 524,288-byte `bodyLimit`; web and admin use `1m`.
 - `server_tokens off` removes the Nginx version; the header remains `Server: nginx`.
 
 The TLS policy lives in `goat-it-tls.conf`: TLS 1.2/1.3 only, the TLSRef 6.0 intermediate ECDSA
 cipher list, `ssl_prefer_server_ciphers off`, `ssl_session_tickets off` and the `goat_it_ssl`
-session cache. DHE is absent, so there is no `ssl_dhparam` and no `/etc/letsencrypt/ssl-dhparams.pem`
-dependency for these vhosts. OCSP stapling is intentionally absent: Let's Encrypt ended OCSP in 2025.
-The shared `:443` session cache is best effort on this shared host: nginx 1.22.1 resumes sessions from
-the default server context, and the co-located stack still uses Certbot's `le_nginx_SSL` zone.
+session cache. `ssl_session_tickets off` disables stateless tickets; resumption through the shared
+session cache remains possible. DHE is absent, so there is no `ssl_dhparam` and no
+`/etc/letsencrypt/ssl-dhparams.pem` dependency for these vhosts. OCSP stapling is intentionally
+absent: Let's Encrypt no longer runs OCSP responders. The shared `:443` session cache is best effort
+on this shared host: nginx 1.22.1 resumes sessions from the default server context, and the
+co-located stack still uses Certbot's `le_nginx_SSL` zone.
 
 CI parses the six vhosts and the real snippets with `nginx -t` against dummy certificates, checks
 the exact `server_name` set, and fails when a vhost drops a snippet or uses a directive newer than
 the host's nginx 1.22.1. The VPS Nginx version can differ from the CI image: check `nginx -v` on the
 VPS when bumping the CI image.
 
-After an apply, verify the edge on preproduction first and then production:
+After an apply, verify the edge on preproduction first (use the `staging` hostnames in the same
+commands) and then production:
 
 ```bash
 curl -sSI https://goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:'
@@ -321,9 +327,15 @@ for version in tls1_2 tls1_3; do
     echo "TLS ${version} refused"
   fi
 done
-# TLS 1.0/1.1 must be refused; the local client must be able to offer them.
-echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -max_protocol TLSv1.1 > /dev/null 2>&1 \
-  && echo "LEGACY TLS ACCEPTED" || echo "legacy TLS refused"
+# TLS 1.0/1.1 must be refused; a local client that cannot offer them is inconclusive.
+if output=$(echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr \
+  -min_protocol TLSv1 -max_protocol TLSv1.1 2>&1); then
+  echo "LEGACY TLS ACCEPTED"
+elif grep -qE 'tlsv1 alert protocol version|SSL alert number 70' <<< "${output}"; then
+  echo "legacy TLS refused"
+else
+  echo "legacy TLS probe inconclusive"
+fi
 ```
 
 The headers must be present on the `200`, the `301` and the production admin `401`, and `Server`
@@ -486,8 +498,10 @@ Re-run the script from the previous commit:
 sudo ./scripts/apply-nginx.sh
 ```
 
-Or restore the backup manually. A snapshot contains the selected vhosts and a `snippets/` directory;
-restore both, then test before reloading:
+Or restore the backup manually. A snapshot taken after the snippets were introduced contains the
+selected vhosts and a `snippets/` directory; restore both from the same snapshot, then test before
+reloading. Snapshots taken before that change have no `snippets/` directory, so use a same-era
+snapshot for the vhosts and do not try to restore snippets from an older one.
 
 ```bash
 sudo cp /var/backups/goat-it-nginx/<timestamp>/api.goat-it.fr /etc/nginx/sites-available/api.goat-it.fr

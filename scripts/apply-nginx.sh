@@ -33,6 +33,12 @@ readonly FILES
 SNIPPETS=("${NGINX_SNIPPET_FILES[@]}")
 readonly SNIPPETS
 
+# Create the shared snippet directory if needed; never change the mode of an existing one, because
+# /etc/nginx/snippets is shared with the co-located stack.
+ensure_snippet_dir() {
+  [[ -d "${NGINX_SNIPPET_DIR}" ]] || install -d -m 0755 "${NGINX_SNIPPET_DIR}"
+}
+
 usage() {
   echo "Usage: $0 [--dry-run] [--only <vhost>]..." >&2
   echo "The shared snippets in nginx/snippets are always applied before the selected vhosts." >&2
@@ -216,7 +222,7 @@ restore_files() {
   local file
   for file in "${SNIPPETS[@]}"; do
     if [[ "${SNIPPET_STATE[${file}]:-absent}" == "present" ]]; then
-      install -d -m 0755 "${NGINX_SNIPPET_DIR}"
+      ensure_snippet_dir
       cp -a "${BACKUP_DIR}/snippets/${file}" "${NGINX_SNIPPET_DIR}/${file}"
     else
       rm -f "${NGINX_SNIPPET_DIR}/${file}"
@@ -277,7 +283,7 @@ cleanup_on_error() {
 }
 trap cleanup_on_error EXIT
 
-install -d -m 0755 "${NGINX_SNIPPET_DIR}"
+ensure_snippet_dir
 for file in "${SNIPPETS[@]}"; do
   install -m 0644 "${SNIPPET_SOURCE_DIR}/${file}" "${NGINX_SNIPPET_DIR}/${file}"
 done

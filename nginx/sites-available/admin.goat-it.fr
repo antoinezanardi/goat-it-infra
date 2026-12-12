@@ -20,6 +20,7 @@ server {
     server_tokens off;
 
     set $goat_it_referrer_policy "strict-origin-when-cross-origin";
+    set $goat_it_permissions_policy "camera=(), microphone=(), geolocation=()";
     set $goat_it_csp "frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
     include /etc/nginx/snippets/goat-it-security-headers.conf;
 

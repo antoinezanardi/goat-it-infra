@@ -29,6 +29,21 @@ run_checker
 assert_nonzero "${STATUS}" "rejects a missing TLS include"
 assert_contains "${OUT}" "TLS snippet include" "names the missing include"
 
+echo "- a commented-out include does not satisfy the guard"
+reset_nginx
+sed -i 's|^    include /etc/nginx/snippets/goat-it-tls.conf;|    # include /etc/nginx/snippets/goat-it-tls.conf;|' \
+  "${ROOT}/nginx/sites-available/api.goat-it.fr"
+run_checker
+assert_nonzero "${STATUS}" "rejects a commented include"
+assert_contains "${OUT}" "TLS snippet include" "does not count a commented include"
+
+echo "- a comment mentioning add_header is ignored"
+reset_nginx
+sed -i 's|^    server_tokens off;|    # add_header X-Comment test;\n    server_tokens off;|' \
+  "${ROOT}/nginx/sites-available/api.goat-it.fr"
+run_checker
+assert_status 0 "${STATUS}" "ignores add_header inside a comment"
+
 echo "- a legacy protocol is rejected"
 reset_nginx
 printf 'ssl_protocols TLSv1.1 TLSv1.2;\n' >> "${ROOT}/nginx/snippets/goat-it-tls.conf"
@@ -119,5 +134,12 @@ sed -i "/set \$goat_it_csp/d" "${ROOT}/nginx/sites-available/goat-it.fr"
 run_checker
 assert_nonzero "${STATUS}" "rejects a missing CSP variable"
 assert_contains "${OUT}" "CSP variable" "names the missing variable"
+
+echo "- a missing Permissions-Policy variable is rejected"
+reset_nginx
+sed -i "/set \$goat_it_permissions_policy/d" "${ROOT}/nginx/sites-available/goat-it.fr"
+run_checker
+assert_nonzero "${STATUS}" "rejects a missing Permissions-Policy variable"
+assert_contains "${OUT}" "Permissions-Policy variable" "names the missing policy"
 
 finish_tests

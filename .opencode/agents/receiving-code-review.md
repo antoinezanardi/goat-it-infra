@@ -325,8 +325,8 @@ using the `receiving-code-review` procedure."
   - Read `AGENTS.md` before approving a change to a script, Compose file, Nginx vhost, workflow,
     test, env example or documentation.
   - Check the cross-file invariants: `scripts/lib/common.sh` constants, loopback-only ports,
-    `TRUST_PROXY`, liveness/readiness probes, vhost `FILES` list, env-example union, deploy model,
-    CI expression/pinning rules, public-repository security rules and docs thresholds.
+    `TRUST_PROXY`, liveness/readiness probes, the managed vhost/snippet lists, env-example union,
+    deploy model, CI expression/pinning rules, public-repository security rules and docs thresholds.
   - When evaluating claims about a tool or library API, behavior or version, dispatch
     `docs-fetcher` instead of relying on training data.
   - **Triage each point:** ✅ Agreed, valid | ⚠️ Partially right | ❌ Disagreed, wrong.

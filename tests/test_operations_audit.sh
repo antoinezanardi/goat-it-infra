@@ -127,6 +127,7 @@ case "${1:-}" in
           echo "no protocols available" >&2
           exit 1
           ;;
+        timeout) exit 124 ;;
         *)
           echo "fake openssl: unknown FAKE_TLS_MAX_11" >&2
           exit 1
@@ -414,7 +415,11 @@ echo "- TLS protocol probes"
 FAKE_TLS_MAX_11=inconclusive run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails when the local client cannot probe legacy TLS"
 assert_contains "${OUT}" "could not determine whether TLS 1.0/1.1 is refused" "does not count local incapacity as a refusal"
+assert_contains "${OUT}" "no protocols available" "adds the probe output to the details"
 assert_not_contains "${OUT}" "TLS 1.0/1.1 refused" "does not report a false pass"
+FAKE_TLS_MAX_11="timeout" run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the legacy probe times out"
+assert_contains "${OUT}" "could not determine whether TLS 1.0/1.1 is refused" "does not count a timeout as a refusal"
 FAKE_TLS_12=fail run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails when TLS 1.2 is not accepted"
 assert_contains "${OUT}" "TLS 1.2 not accepted" "reports the missing TLS 1.2"

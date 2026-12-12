@@ -52,7 +52,7 @@ run.
 This repository owns:
 
 - Docker Compose stacks for `production` and `preproduction`.
-- The six Goat It Nginx virtual hosts.
+- The six Goat It Nginx virtual hosts and the shared TLS, security-header and proxy snippets.
 - Deployment, health-check, Nginx apply, MongoDB backup and restore scripts, with tests.
 - Host configuration references for SSH, fail2ban, cron and an optional sudoers rule.
 - Validation and config-only deployment workflows.
@@ -117,6 +117,7 @@ The ports, container names and vhosts above are defined once in `scripts/lib/com
 compose/                  Production and preproduction stacks
 env/                      Committed example files (placeholders only); real files live on the VPS
 nginx/sites-available/    The six Goat It virtual hosts
+nginx/snippets/           Repository-owned TLS, security-header and proxy snippets
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (ssh, fail2ban, logrotate, journald, swap, firewall, Docker, cron, optional sudoers)
@@ -133,7 +134,7 @@ opencode.json             Shared model, permission guardrails and compaction for
 
 ```bash
 make hooks     # once per clone: installs the pre-commit secret scan and pre-push guards
-make check     # local gate: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
+make check     # local gate: guards, ShellCheck, actionlint, edge policy + nginx -t, tests, fail2ban, gitleaks
 ```
 
 `make check` needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and
