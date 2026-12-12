@@ -267,7 +267,8 @@ Gates executed:
 2. Lint (ShellCheck + actionlint): ✅ | ❌ | ⏭️ not run (reason)
 3. Nginx: ✅ | ❌ | ⏭️ not run (reason)
 4. Tests: ✅ | ❌ | ⏭️ not run (reason)
-5. Secrets: ✅ | ❌ | ⏭️ not run (reason)
+5. Fail2ban: ✅ | ❌ | ⏭️ not run (reason)
+6. Secrets: ✅ | ❌ | ⏭️ not run (reason)
 
 Not run locally:
 - zizmor: CI only (not guessed)
