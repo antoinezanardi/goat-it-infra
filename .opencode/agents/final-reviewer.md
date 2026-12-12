@@ -269,9 +269,10 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   selects a subset of the vhost list and never adds a file.
 - **Edge policy:** every managed vhost includes the three snippets; `goat-it.fr` is the explicit
   `:443` default and `admin.goat-it.fr` is not. The TLS policy (TLS 1.2/1.3, no DHE/OCSP, tickets
-  off), the headers (`always`, HSTS without preload, app CSP untouched) and the proxy timeouts live
-  in `nginx/snippets/`, never in the vhosts. The CI guard and the host nginx 1.22.1 compatibility
-  deny-list must stay green.
+  off), the header directives (`always`, HSTS without preload, app CSP untouched) and the proxy
+  timeouts live in `nginx/snippets/`, never in the vhosts; the per-vhost `set` lines only supply the
+  CSP, Referrer-Policy and Permissions-Policy values. The CI guard and the host nginx 1.22.1
+  compatibility deny-list must stay green.
 - **Env examples:** `env/*.env.example` contains exactly the union of variables referenced by
   `compose/*/docker-compose.yml`, with placeholders only. A new variable updates both examples, the
   Compose files and `scripts/check-env-examples.sh` for a new secret placeholder.

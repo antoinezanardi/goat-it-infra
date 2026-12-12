@@ -196,34 +196,35 @@ probe_tls() { # openssl s_client protocol argument(s); 0 negotiated, 1 refused, 
   return 2
 }
 
-tls_probe_detail() {
-  detail "TLS protocols ${TLS_HOST}" "$(printf '%s\n' "${TLS_PROBE_OUTPUT}" | tail -n 8)"
+tls_probe_detail() { # label
+  detail "TLS protocols ${TLS_HOST} (${1})" "$(printf '%s\n' "${TLS_PROBE_OUTPUT}" | tail -n 8)"
 }
 
 check_tls_protocols() {
   local status
   if probe_tls -min_protocol TLSv1 -max_protocol TLSv1.1; then
     fail "**TLS protocols ${TLS_HOST}** — TLS 1.0/1.1 is still accepted"
+    tls_probe_detail "legacy probe"
   else
     status=$?
     if (( status == 1 )); then
       pass "**TLS protocols ${TLS_HOST}** — TLS 1.0/1.1 refused"
     else
       fail "**TLS protocols ${TLS_HOST}** — could not determine whether TLS 1.0/1.1 is refused"
-      tls_probe_detail
+      tls_probe_detail "legacy probe"
     fi
   fi
   if probe_tls -tls1_2; then
     pass "**TLS protocols ${TLS_HOST}** — TLS 1.2 accepted"
   else
     fail "**TLS protocols ${TLS_HOST}** — TLS 1.2 not accepted"
-    tls_probe_detail
+    tls_probe_detail "TLS 1.2 probe"
   fi
   if probe_tls -tls1_3; then
     pass "**TLS protocols ${TLS_HOST}** — TLS 1.3 accepted"
   else
     fail "**TLS protocols ${TLS_HOST}** — TLS 1.3 not accepted"
-    tls_probe_detail
+    tls_probe_detail "TLS 1.3 probe"
   fi
 }
 

@@ -22,10 +22,10 @@
 
 ```bash
 make hooks   # once per clone: installs pre-commit secret scan + pre-push guards
-make check   # local checks: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
+make check   # local checks: guards, ShellCheck, actionlint, edge policy + nginx -t, tests, fail2ban, gitleaks
 make guards  # repository guards + Compose validation
 make lint    # ShellCheck + actionlint
-make nginx   # parse the six vhosts with nginx -t
+make nginx   # check the edge policy and parse the vhosts and snippets with nginx -t
 make test    # Bash test suite
 make secrets # gitleaks working tree + history
 ```

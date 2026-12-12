@@ -30,24 +30,10 @@ fail() { # display-path message
   STATUS=1
 }
 
-count_match() { # file fixed-pattern
-  local count
-  count="$(grep -cF -- "$2" "$1" 2>/dev/null || true)"
-  printf '%s' "${count:-0}"
-}
-
 count_directive() { # file fixed-pattern (comments excluded)
   local count
   count="$(grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | grep -cF -- "$2" || true)"
   printf '%s' "${count:-0}"
-}
-
-require_count() { # display-path file fixed-pattern expected description
-  local display="$1" file="$2" pattern="$3" expected="$4" description="$5" actual
-  actual="$(count_match "${file}" "${pattern}")"
-  if [[ "${actual}" != "${expected}" ]]; then
-    fail "${display}" "${description}: expected ${expected} occurrence(s) of '${pattern}', found ${actual}"
-  fi
 }
 
 require_directive_count() { # display-path file fixed-pattern expected description
@@ -55,13 +41,6 @@ require_directive_count() { # display-path file fixed-pattern expected descripti
   actual="$(count_directive "${file}" "${pattern}")"
   if [[ "${actual}" != "${expected}" ]]; then
     fail "${display}" "${description}: expected ${expected} occurrence(s) of '${pattern}', found ${actual}"
-  fi
-}
-
-require_absent() { # display-path file fixed-pattern description
-  local display="$1" file="$2" pattern="$3" description="$4"
-  if grep -qF -- "${pattern}" "${file}" 2>/dev/null; then
-    fail "${display}" "${description} (found '${pattern}')"
   fi
 }
 
