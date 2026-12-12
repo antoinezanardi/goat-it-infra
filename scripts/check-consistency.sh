@@ -72,6 +72,8 @@ mongo_pins="$(for environment in production preproduction; do
 done | sort -u)"
 [[ "$(wc -l <<< "${mongo_pins}")" -eq 1 ]] \
   || fail "production and preproduction pin different MongoDB images: ${mongo_pins//$'\n'/ }"
+[[ -n "${mongo_pins}" && "${mongo_pins}" == *"@sha256:"* ]] \
+  || fail "MongoDB image must be pinned by tag and digest: ${mongo_pins:-<empty>}"
 
 # 9. The Gitleaks CLI pin, its CI pin and the image tag must stay identical: Renovate can advance
 # one without the other, and the pre-commit fallback would then differ from CI.

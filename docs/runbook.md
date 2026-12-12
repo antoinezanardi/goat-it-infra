@@ -692,13 +692,14 @@ Procedure per environment:
 Never deploy a Compose file with an older MongoDB pin after FCV 9.0.
 
 For a same-series patch, or after an FCV bump, the rollback is a restore, not an in-place downgrade:
-recreate MongoDB on a clean volume with the previous image (a Compose override with a new named
-volume), restore the pre-upgrade archive with
-`mongorestore --nsFrom='goat-it.*' --nsTo='goat-it.*'`, verify `db.version()`, the counts, indexes
-and `validate`, then start the API against it and run `./scripts/health-check.sh <environment>`. The
-scratch and live restore procedures above replace data in the running server and do not change its
-binary. Keep the old volume for investigation; if the clean instance becomes permanent, update the
-Compose image pin and volume name before the next ordinary deploy.
+recreate MongoDB on a clean volume with the previous image (a Compose override that sets both the
+previous `tag@sha256` reference and a new named volume), restore the pre-upgrade archive with
+`mongorestore --archive --gzip --nsFrom='goat-it.*' --nsTo='goat-it.*'`, verify `db.version()`, the
+counts, indexes and `validate`, then start the API against it and run
+`./scripts/health-check.sh <environment>`. The scratch and live restore procedures above replace
+data in the running server and do not change its binary. Keep the old volume for investigation, and
+update the base Compose image pin and volume name before any retry or ordinary deploy; a retry that
+reuses the base volume boots the new image on the old data.
 
 For an adjacent major or minor downgrade before the FCV step, recreate the previous image instead.
 
