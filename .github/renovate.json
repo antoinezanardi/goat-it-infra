@@ -21,7 +21,7 @@
       "description": "Keep MongoDB on 9.x until the next major upgrade is planned.",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["mongo"],
-      "allowedVersions": ">=9.0.8 <10"
+      "allowedVersions": ">=9.0.9 <10"
     },
     {
       "description": "Hold GitHub-hosted runner image bumps until actionlint knows the label (ubuntu-26.04 is missing from 1.7.12).",

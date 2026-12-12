@@ -639,7 +639,12 @@ only the image swap needs downtime.
 
 MongoDB 9.0 only upgrades from 8.3 or 8.0; check the target version's upgrade path before starting.
 
-Both environments run the 9.0 series at FCV 9.0.
+Both environments run the 9.0 series at FCV 9.0. The current MongoDB tag and digest are the ones
+pinned in both Compose files.
+
+A patch release within the same series follows the same procedure without step 6: the FCV does not
+change, and the pre-upgrade backup remains the rollback path because a same-series downgrade is not
+documented.
 
 `deploy-stack.sh` refuses a Compose change to the MongoDB image unless
 `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set, so an ordinary config deploy cannot apply the new image
@@ -667,6 +672,7 @@ Procedure per environment:
    `db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})` (or `"8.3"` at the
    intermediate step).
 7. Start the API and run `./scripts/health-check.sh <environment>`.
+8. Take and verify a fresh backup with `./scripts/backup-mongodb.sh <environment>`.
 
 Never deploy a Compose file with an older MongoDB pin after FCV 9.0. To roll back before the FCV
 step, recreate the previous image; after FCV 9.0, restore the verified backup into a scratch

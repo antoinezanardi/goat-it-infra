@@ -106,9 +106,9 @@ remain.
   repeats up to a week (see `host/fail2ban/README.md`).
 - Images: preproduction uses development tags; production only accepts `vX.Y.Z` release tags,
   enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
-  tag with its registry digest. MongoDB is pinned by digest in the Compose files. Logs are bounded
-  and `no-new-privileges` is on. No resource limits, read-only root filesystems or network
-  segmentation yet.
+  tag with its registry digest. MongoDB is pinned by tag and digest in both Compose files, which are
+  the source of truth for the running patch version. Logs are bounded and `no-new-privileges` is on.
+  No resource limits, read-only root filesystems or network segmentation yet.
 - Docker Engine, containerd, Compose and Buildx are host packages updated manually in the monthly
   maintenance window; `unattended-upgrades` does not cover the Docker apt origin because a package
   upgrade restarts the daemon.
