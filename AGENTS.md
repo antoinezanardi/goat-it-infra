@@ -22,10 +22,10 @@
 
 ```bash
 make hooks   # once per clone: installs pre-commit secret scan + pre-push guards
-make check   # local checks: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
+make check   # local checks: guards, ShellCheck, actionlint, edge policy + nginx -t, tests, fail2ban, gitleaks
 make guards  # repository guards + Compose validation
 make lint    # ShellCheck + actionlint
-make nginx   # parse the six vhosts with nginx -t
+make nginx   # check the edge policy and parse the vhosts and snippets with nginx -t
 make test    # Bash test suite
 make secrets # gitleaks working tree + history
 ```
@@ -70,23 +70,38 @@ make secrets # gitleaks working tree + history
 ## Cross-file invariants
 
 - `scripts/lib/common.sh` is the single source of per-environment constants: ports (`9696`/`9494`
-  API, `3006`/`3004` web-admin, `3007`/`3005` web-game), container/project names and vhosts.
-  `scripts/check-consistency.sh` cross-checks Compose, Nginx and this file; change all of them
-  together.
+  API, `3006`/`3004` web-admin, `3007`/`3005` web-game), container/project names, vhosts, and the
+  managed Nginx vhost/snippet file lists. `scripts/check-consistency.sh` cross-checks Compose,
+  Nginx and this file; change all of them together.
 - In both Compose stacks, every published port must bind `127.0.0.1`; MongoDB publishes none; no
   privileged, host-network or Docker-socket access. Both stacks pin the same MongoDB tag and digest.
   `check-consistency.sh` fails otherwise.
 - `TRUST_PROXY` must equal the Compose network gateway: `172.19.0.1` production, `172.18.0.1`
   preproduction. Changing a subnet requires updating the API value, and the two environments must
   keep different subnets.
-- The API vhosts deliberately overwrite `X-Forwarded-For` with `$remote_addr`; don't "fix" it.
+- Every managed vhost deliberately overwrites `X-Forwarded-For` with `$remote_addr` and pins the
+  upstream `Host` to its canonical name; don't "fix" them to trust client-supplied values.
 - The API has two probes: Compose healthchecks hit `GET /` (liveness), while
   `scripts/health-check.sh` hits `GET /health` (readiness, includes MongoDB). Keep them distinct.
 - Only the six Goat It files in `nginx/sites-available/` are managed. Host Nginx is shared with
   another project; never replace or delete other vhosts. Vhost files intentionally have no
-  `.conf` suffix (CI copies them with one), and `apply-nginx.sh` has a hardcoded `FILES` list:
-  adding or renaming a vhost means updating that list and `scripts/lib/common.sh` too. `--only`
-  selects a subset of that list; it never adds a file.
+  `.conf` suffix (CI copies them with one). `NGINX_VHOST_FILES` and `NGINX_SNIPPET_FILES` in
+  `scripts/lib/common.sh` are the managed lists: adding or renaming a vhost means updating the
+  vhost list, the per-environment vhost constants and the file. `apply-nginx.sh` always installs
+  the three shared snippets from `nginx/snippets/`; `--only` selects a subset of the **vhost**
+  list and never adds a file.
+- Every managed vhost includes the three shared snippets. `goat-it.fr` is the explicit `:443`
+  default server and `admin.goat-it.fr` is not; unknown SNI and unknown Host therefore reach the
+  public site. The header, TLS and proxy policy lives in `nginx/snippets/`, never in the vhosts
+  (no `add_header` in a location, no Certbot include, no `ssl_dhparam`). The CSP, Referrer-Policy
+  and Permissions-Policy headers are emitted from per-vhost variables so each application keeps its
+  capabilities; keep the variable values in step with the applications.
+- The TLS policy is `nginx/snippets/goat-it-tls.conf`: TLS 1.2/1.3 only, the TLSRef intermediate
+  ECDSA cipher list, `ssl_session_tickets off`, the `goat_it_ssl` cache and no OCSP stapling or DHE.
+  `ssl-dhparams.pem` and `options-ssl-nginx.conf` remain on the host for the co-located stack but
+  are not dependencies of the Goat It vhosts; never delete them.
+- `scripts/check-nginx-security.sh` enforces the edge policy and the host's nginx 1.22.1
+  compatibility. A directive that only the 1.31.10 CI image understands must not be added.
 - `env/*.env.example` must contain exactly the union of variables referenced by
   `compose/*/docker-compose.yml`, with placeholders only; real env files are never tracked. Adding
   a variable means updating both examples, the Compose files and `scripts/check-env-examples.sh`
@@ -149,9 +164,10 @@ make secrets # gitleaks working tree + history
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`. Preserve those checks.
-- `scripts/apply-nginx.sh` is root-only (`--dry-run` works without sudo; `--only` applies a subset),
-  backs up the current files, runs `nginx -t`, reloads only on success and restores the previous
-  files on failure.
+- `scripts/apply-nginx.sh` is root-only (`--dry-run` works without sudo; `--only` selects vhosts).
+  It applies the shared snippets before the vhosts, backs up the selected vhosts and all snippets,
+  runs `nginx -t`, and reloads only on success. On failure it restores with `cp -a`, re-tests the
+  restored configuration and reloads only if that test passes.
 - `scripts/restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and
   an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
   verifies the archive size and sha256. `admin.staging.goat-it.fr` is intentionally public for
@@ -181,8 +197,9 @@ make secrets # gitleaks working tree + history
   `compose/preproduction/**`, `scripts/**`, `.github/actions/deploy/**`,
   `.github/workflows/deploy-preproduction.yml` or `.github/workflows/validate.yml`. Other paths
   are validated but not deployed.
-- The VPS runs nginx 1.22.1; `scripts/check-nginx.sh` parses the vhosts with a pinned nginx image
-  that Renovate updates and that can differ from the host package. The container is only for syntax
+- The VPS runs nginx 1.22.1; `scripts/check-nginx.sh` runs the edge-policy guard, parses the vhosts
+  and the real snippets with a pinned nginx image that Renovate updates and that can differ from
+  the host package, and checks the exact loaded `server_name` set. The container is only for syntax
   validation; check `nginx -v` on the VPS when bumping the image.
 
 ## MemPalace (persistent project memory)

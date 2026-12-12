@@ -4,7 +4,7 @@ All scripts assume the server layout described in the [repository README](../REA
 
 | Script | Purpose |
 |---|---|
-| `apply-nginx.sh` | Install the six Goat It vhosts (or only the `--only` ones), validate with `nginx -t`, reload and roll back on failure; keeps the ten most recent snapshots |
+| `apply-nginx.sh` | Install the three shared snippets and the six Goat It vhosts (or only the `--only` vhosts), validate with `nginx -t`, reload and roll back on failure; the rollback preserves mode/owner, re-tests before reloading and keeps the ten most recent snapshots |
 | `backup-mongodb.sh` | Dump one environment's `goat-it` database to a gzip archive plus a provenance sidecar, prune by age and count, and run the encrypted off-site hook and dead-man's switch configured in the VPS-only `backup.env` |
 | `restore-mongodb.sh` | Restore an archive into a scratch database; verifies its sidecar, refuses the live `goat-it` database and MongoDB system databases |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; validates `vX.Y.Z` tags and recorded digests in production; refuses an unplanned MongoDB image change in either environment; `--pull` also pulls the three application images (never MongoDB) |
@@ -12,14 +12,15 @@ All scripts assume the server layout described in the [repository README](../REA
 | `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; requires `--require-tip` for production; audits the caller correlation ID and every rejection; used by the broker workflows |
 | `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment; reports `unknown` when no segment exists |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
-| `operations-audit.sh` | Nightly read-only audit: health, TLS, off-site backups, disk, UFW filtering state, public listeners, swap, memory pressure, reboot age, journald, logrotate, Docker disk/prune/updates and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` and `--simulate-warning` test the issue paths) |
+| `operations-audit.sh` | Nightly read-only audit: health, certificate expiry, TLS protocol versions, off-site backups, disk, UFW filtering state, public listeners, swap, memory pressure, reboot age, journald, logrotate, Docker disk/prune/updates and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` and `--simulate-warning` test the issue paths) |
 | `report-operations-audit.sh` | CI helper: maintain the `ops audit` and `ops warning` issues from one audit run (markers, reopen/close, maintainer comment and retry); called by `.github/workflows/operations-audit.yml` |
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
 | `fetch-pr-review-threads.sh` | Developer helper: read one pull request's review threads (resolved and unresolved) through a fixed read-only GraphQL query, with pagination for a thread's comments |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
-| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match |
-| `lib/common.sh` | Shared helpers, the single source of per-environment constants, and the `migrate_api` helper (sourced, not executed) |
+| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings, vhost/snippet lists); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match |
+| `check-nginx-security.sh` | CI guard: the shared snippets enforce the TLS/header/proxy policy, every vhost includes them, `goat-it.fr` is the only 443 default and no vhost uses a directive newer than the host nginx 1.22.1 |
+| `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, and the `migrate_api` helper (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
 | `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
 | `check-shellcheck.sh` | Local and CI ShellCheck run with the pinned image and one shared file list |
@@ -54,8 +55,9 @@ and is used by the `receiving-code-review` agent.
 `scripts/operations-audit.sh` is the read-only audit behind
 `.github/workflows/operations-audit.yml`. It shares `backup.env` loading with `backup-mongodb.sh`
 (allow-list in `lib/common.sh`) and checks, per environment: health, the `goat-it.fr` certificate
-(21-day minimum), the newest Backblaze B2 object (26-hour maximum), root disk usage (warn at 80%,
-fail at 90%), UFW filtering state, public listeners, the six application containers' restart counts
+(21-day minimum), TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance, the newest Backblaze B2 object
+(26-hour maximum), root disk usage (warn at 80%, fail at 90%), UFW filtering state, public
+listeners, the six application containers' restart counts
 (fail above 5), swap, memory pressure, pending reboot age, journald usage, logrotate, dangling Docker
 objects, the Docker prune record and Docker/containerd package updates. A failed check makes the
 script exit 1 and `report-operations-audit.sh` keeps at most one `ops audit` failure issue open until
@@ -74,7 +76,7 @@ together.
 ./scripts/deploy-stack.sh preproduction
 ./scripts/deploy-service.sh production api v1.2.3
 ./scripts/health-check.sh production
-sudo ./scripts/apply-nginx.sh --dry-run
+./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh
 ./scripts/backup-mongodb.sh production
 ./scripts/operations-audit.sh              # read-only; add --simulate-failure to test alerts

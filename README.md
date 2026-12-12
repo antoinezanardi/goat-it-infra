@@ -52,7 +52,7 @@ run.
 This repository owns:
 
 - Docker Compose stacks for `production` and `preproduction`.
-- The six Goat It Nginx virtual hosts.
+- The six Goat It Nginx virtual hosts and the shared TLS, security-header and proxy snippets.
 - Deployment, health-check, Nginx apply, MongoDB backup and restore scripts, with tests.
 - Host configuration references for SSH, fail2ban, cron and an optional sudoers rule.
 - Validation and config-only deployment workflows.
@@ -117,6 +117,7 @@ The ports, container names and vhosts above are defined once in `scripts/lib/com
 compose/                  Production and preproduction stacks
 env/                      Committed example files (placeholders only); real files live on the VPS
 nginx/sites-available/    The six Goat It virtual hosts
+nginx/snippets/           Repository-owned TLS, security-header and proxy snippets
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (ssh, fail2ban, logrotate, journald, swap, firewall, Docker, cron, optional sudoers)
@@ -133,7 +134,7 @@ opencode.json             Shared model, permission guardrails and compaction for
 
 ```bash
 make hooks     # once per clone: installs the pre-commit secret scan and pre-push guards
-make check     # local gate: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
+make check     # local gate: guards, ShellCheck, actionlint, edge policy + nginx -t, tests, fail2ban, gitleaks
 ```
 
 `make check` needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and
@@ -267,17 +268,23 @@ liveness/readiness distinction live in the [runbook](docs/runbook.md#3-health-ch
 ## <a name="nginx">🌐 Nginx</a>
 
 ```bash
-sudo ./scripts/apply-nginx.sh --dry-run
+./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh
 ```
 
-`--only <vhost>` applies a subset of the six managed files for a staged rollout, for example
-`admin.staging.goat-it.fr` before the production admin. The script backs up the current files,
-installs the repository versions, runs `nginx -t`, reloads Nginx only if the test passes, and
-restores the previous files on failure (covered by a test). It only manages the six Goat It vhosts;
-vhosts owned by other projects on the shared host are untouched. Both admin vhosts apply a per-IP
-`limit_req` (1 request/second, burst 80, `429`) and the production admin feeds the `nginx-admin-goat`
-fail2ban jail. Do not run `certbot --nginx` against these files: Certbot uses `certonly --webroot`,
+`--only <vhost>` applies a subset of the six managed vhosts for a staged rollout, for example
+`admin.staging.goat-it.fr` before the production admin. The three shared snippets in
+`nginx/snippets/` (TLS policy, security headers, proxy timeouts) are always installed first, so a
+vhost cannot drift from its snippets. The script backs up the current files, installs the repository
+versions, runs `nginx -t`, reloads Nginx only if the test passes, and restores the previous files
+with `cp -a` on failure; it re-tests the restored configuration and reloads only if that test passes
+(covered by a test). It only manages the six Goat It vhosts; vhosts owned by other projects on the
+shared host are untouched. `goat-it.fr` is the explicit `:443` default, so unknown SNI and Host reach
+the public site. TLS is 1.2/1.3 only from the repository snippet, the apps keep their nonce CSP and
+nginx owns HSTS and the other security headers on 200, 301 and 401 responses. Both admin vhosts apply
+a per-IP `limit_req` (1 request/second, burst 80, `429`) and the production admin feeds the
+`nginx-admin-goat` fail2ban jail. Do not run `certbot --nginx`, `certbot install` or
+`certbot enhance` against these files: Certbot uses `certonly --webroot`,
 as documented in the [runbook](docs/runbook.md#certbot).
 
 ## <a name="backups">💾 Backups</a>
@@ -337,7 +344,7 @@ open a public issue with exploit details.
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 | `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; production accepts only `vX.Y.Z`; records history |
-| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk/prune record and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
+| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry and protocol versions, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk/prune record and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
 
 - Both config and service deploy jobs require the repository variable
   `INFRA_DEPLOY_ENABLED=true`; it is enabled (set it to `false` to pause CI deployments). The switch
