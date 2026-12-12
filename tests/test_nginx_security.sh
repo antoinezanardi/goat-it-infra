@@ -173,6 +173,13 @@ run_checker
 assert_nonzero "${STATUS}" "rejects a snippet directive the host cannot load"
 assert_contains "${OUT}" "not available on the host nginx 1.22.1" "names the host version"
 
+echo "- a proxy snippet directive newer than the host nginx is rejected"
+reset_nginx
+printf 'proxy_pass_trailers on;\n' >> "${ROOT}/nginx/snippets/goat-it-proxy.conf"
+run_checker
+assert_nonzero "${STATUS}" "rejects a proxy snippet directive the host cannot load"
+assert_contains "${OUT}" "not available on the host nginx 1.22.1" "names the host version"
+
 echo "- a comment mentioning a rejected directive is ignored"
 reset_nginx
 printf '\n# listen 443 ssl http2; is deprecated\n' >> "${ROOT}/nginx/sites-available/goat-it.fr"

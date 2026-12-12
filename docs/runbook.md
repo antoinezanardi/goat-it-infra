@@ -324,7 +324,7 @@ commands) and then production:
 curl -sSI https://goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:'
 curl -sSI https://www.goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:|^location:'
 curl -sSI http://goat-it.fr/ | grep -Ei '^location:'
-curl -sSI https://admin.goat-it.fr/ | grep -Ei 'strict-transport|^server:'
+curl -sSI https://admin.goat-it.fr/ | grep -Ei '^HTTP/|strict-transport|referrer|permissions|x-frame|x-content|^server:'
 for version in tls1_2 tls1_3; do
   if echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -"${version}" > /dev/null 2>&1; then
     echo "TLS ${version} accepted"

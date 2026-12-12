@@ -141,7 +141,7 @@ tail -n 20 /home/debian/goat-it-state/deploy-history.log
 curl -sS -o /dev/null -w '%{http_code}\n' https://admin.goat-it.fr/          # 401 without credentials
 curl -sS -o /dev/null -w '%{http_code}\n' https://admin.staging.goat-it.fr/  # 200/302; accepted risk
 curl -sSI https://goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:'  # headers, Server: nginx without a version
-curl -sSI https://admin.goat-it.fr/ | grep -Ei 'strict-transport|^server:'   # headers on the 401 too
+curl -sSI https://admin.goat-it.fr/ | grep -Ei '^HTTP/|strict-transport|referrer|permissions|x-frame|x-content|^server:'   # status and headers on the 401
 for version in tls1_2 tls1_3; do echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -"${version}" > /dev/null 2>&1 && echo "TLS ${version} accepted"; done
 if output=$(echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -min_protocol TLSv1 -max_protocol TLSv1.1 2>&1); then
   echo LEGACY-TLS-ACCEPTED

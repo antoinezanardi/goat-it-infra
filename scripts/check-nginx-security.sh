@@ -63,7 +63,10 @@ require_no_ere() { # display-path file extended-regex description
 require_host_compatible() { # display-path file
   local display="$1" file="$2"
   require_no_ere "${display}" "${file}" \
-    '^[[:space:]]*(add_header_inherit|ssl_certificate_cache|ssl_key_log|ssl_certificate_compression|ssl_ech_file)[[:space:]]' \
+    '^[[:space:]]*(add_header_inherit|add_trailer_inherit|ssl_certificate_cache|ssl_key_log|ssl_certificate_compression|ssl_ech_file)[[:space:]]' \
+    "directive not available on the host nginx 1.22.1"
+  require_no_ere "${display}" "${file}" \
+    '^[[:space:]]*proxy_(pass_trailers|ssl_key_log|ssl_certificate_cache|allow_upstream|bind_dynamic|request_dynamic|socket_rcvbuf|socket_sndbuf)[[:space:]]' \
     "directive not available on the host nginx 1.22.1"
   require_no_ere "${display}" "${file}" '^[[:space:]]*http2[[:space:]]' "the http2 directive needs nginx 1.25.1"
   require_no_ere "${display}" "${file}" 'listen[^;]*[[:space:]]http2([[:space:];]|$)' "the listen ... http2 parameter is deprecated"
