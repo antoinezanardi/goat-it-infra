@@ -1,28 +1,36 @@
 server {
+    listen 443 ssl;
     server_name staging.goat-it.fr www.staging.goat-it.fr;
+
+    ssl_certificate /etc/letsencrypt/live/goat-it.fr/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/goat-it.fr/privkey.pem;
+    include /etc/nginx/snippets/goat-it-tls.conf;
+
+    server_tokens off;
+
+    set $goat_it_referrer_policy "strict-origin-when-cross-origin";
+    set $goat_it_csp "";
+    include /etc/nginx/snippets/goat-it-security-headers.conf;
 
     if ($host = www.staging.goat-it.fr) {
         return 301 https://staging.goat-it.fr$request_uri;
     }
 
     location / {
+        include /etc/nginx/snippets/goat-it-proxy.conf;
+
+        client_max_body_size 1m;
         proxy_pass http://127.0.0.1:3005;
-        proxy_set_header Host $host;
+        proxy_set_header Host staging.goat-it.fr;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
-
-    listen 443 ssl;
-    ssl_certificate /etc/letsencrypt/live/goat-it.fr/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/goat-it.fr/privkey.pem;
-    include /etc/letsencrypt/options-ssl-nginx.conf;
-    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
-
 }
 server {
     listen 80;
     server_name staging.goat-it.fr www.staging.goat-it.fr;
+    server_tokens off;
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/certbot;

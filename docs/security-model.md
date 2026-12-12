@@ -19,7 +19,9 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
 | The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; the nightly audit reports memory-pressure stalls. Container memory limits are not configured |
-| A broken Nginx config is applied | `nginx -t` on the real vhosts in CI; `apply-nginx.sh` tests before reload and restores the previous files on failure (covered by a regression test) |
+| A broken Nginx config is applied | `nginx -t` on the real vhosts and shared snippets in CI; `apply-nginx.sh` installs the snippets before the vhosts, tests before reload, restores with `cp -a` and reloads only if the restored configuration passes `nginx -t` (covered by a regression test) |
+| A client spoofs its address or Host, or an nginx-generated response lacks security headers | Every managed vhost overwrites `X-Forwarded-For` with `$remote_addr`, pins the upstream `Host` and includes the shared header snippet with `always`; `server_tokens off` removes the version; `goat-it.fr` is the explicit `:443` default server, enforced by the guard |
+| TLS policy drifts or is silently weakened | `nginx/snippets/goat-it-tls.conf` owns TLS 1.2/1.3, the ECDSA cipher list, session tickets off and no OCSP/DHE; CI parses the real snippet and the nightly audit probes TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance |
 | An unreviewed or stale commit is deployed | Every deploy names an explicit commit that must be on `origin/main`; config deploys to production additionally require the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS); service deploys require `--require-tip` in the broker |
 | A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production config deploys are a manual dispatch with a typed SHA, production service deploys are release-driven and only accept `vX.Y.Z`, and both use the 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
 | Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited. The broker passes the deploy-lock descriptor to its direct workers so the lock survives a broker exit; only the deploy lock is bypassed, so the per-environment backup lock still serialises backups |
@@ -100,10 +102,9 @@ remain.
   forced-command key restricted to the deploy entrypoints would limit a stolen key.
 - MongoDB has no authentication and the API has no variable to authenticate; the databases share one
   Compose network with the internet-facing applications.
-- The vhosts have no security headers or HSTS. Request limiting covers the two admin vhosts
-  (`1r/s`, burst 80, `429`); the game and API vhosts are not rate-limited yet. The
-  `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for an hour and doubles
-  repeats up to a week (see `host/fail2ban/README.md`).
+- Request limiting covers the two admin vhosts (`1r/s`, burst 80, `429`); the game and API vhosts
+  are not rate-limited yet. The `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes
+  for an hour and doubles repeats up to a week (see `host/fail2ban/README.md`).
 - Images: preproduction uses development tags; production only accepts `vX.Y.Z` release tags,
   enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
   tag with its registry digest. MongoDB is pinned by tag and digest in both Compose files, which are
@@ -140,6 +141,10 @@ test -e /var/run/reboot-required && echo pending-reboot || echo no-pending-reboo
 tail -n 20 /home/debian/goat-it-state/deploy-history.log
 curl -sS -o /dev/null -w '%{http_code}\n' https://admin.goat-it.fr/          # 401 without credentials
 curl -sS -o /dev/null -w '%{http_code}\n' https://admin.staging.goat-it.fr/  # 200/302; accepted risk
+curl -sSI https://goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:'  # headers, Server: nginx without a version
+curl -sSI https://admin.goat-it.fr/ | grep -Ei 'strict-transport|^server:'   # headers on the 401 too
+echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -max_protocol TLSv1.1 > /dev/null 2>&1 && echo LEGACY-TLS-ACCEPTED || echo legacy-tls-refused
+for version in tls1_2 tls1_3; do echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -"${version}" > /dev/null 2>&1 && echo "TLS ${version} accepted"; done
 ```
 
 The production wait timer and the fork-PR approval setting live in GitHub, not on the VPS; verify

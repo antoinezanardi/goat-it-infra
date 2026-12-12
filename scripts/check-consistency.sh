@@ -19,6 +19,10 @@ render() {
   docker compose --env-file "${REPO_ROOT}/env/$1.env.example" -f "${REPO_ROOT}/compose/$1/docker-compose.yml" config --format json
 }
 
+for snippet in "${NGINX_SNIPPET_FILES[@]}"; do
+  [[ -f "${REPO_ROOT}/nginx/snippets/${snippet}" ]] || fail "missing shared Nginx snippet nginx/snippets/${snippet}"
+done
+
 for environment in production preproduction; do
   load_environment "${environment}"
   rendered="$(render "${environment}")"
@@ -42,6 +46,11 @@ for environment in production preproduction; do
   [[ "$(jq -r '.services["web-admin"].container_name' <<< "${rendered}")" == "${WEB_ADMIN_CONTAINER}" ]] || fail "${label}: web-admin container name differs from scripts/lib/common.sh"
   [[ "$(jq -r '.services["web-game"].container_name' <<< "${rendered}")" == "${WEB_GAME_CONTAINER}" ]] || fail "${label}: web-game container name differs from scripts/lib/common.sh"
   [[ "$(jq -r '.name' <<< "${rendered}")" == "${PROJECT_NAME}" ]] || fail "${label}: Compose project name differs from scripts/lib/common.sh"
+
+  # 3b. Every per-environment vhost is part of the managed Nginx file list.
+  for vhost in "${VHOST_API}" "${VHOST_WEB_ADMIN}" "${VHOST_WEB_GAME}"; do
+    [[ " ${NGINX_VHOST_FILES[*]} " == *" ${vhost} "* ]] || fail "${label}: ${vhost} is not in NGINX_VHOST_FILES"
+  done
 
   # 4. TRUST_PROXY must be the network gateway, or rate limits silently merge all clients.
   trust_proxy="$(jq -r '.services.api.environment.TRUST_PROXY' <<< "${rendered}")"

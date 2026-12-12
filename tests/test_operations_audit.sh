@@ -116,6 +116,29 @@ echo "openssl $*" >> "${FAKE_DOCKER_LOG}"
 case "${1:-}" in
   s_client)
     cat > /dev/null
+    if [[ "$*" == *"-max_protocol TLSv1.1"* ]]; then
+      case "${FAKE_TLS_MAX_11:-refused}" in
+        refused)
+          echo "tlsv1 alert protocol version (SSL alert number 70)" >&2
+          exit 1
+          ;;
+        accepted) exit 0 ;;
+        inconclusive)
+          echo "no protocols available" >&2
+          exit 1
+          ;;
+        *)
+          echo "fake openssl: unknown FAKE_TLS_MAX_11" >&2
+          exit 1
+          ;;
+      esac
+    fi
+    if [[ "$*" == *"-tls1_2"* ]]; then
+      [[ "${FAKE_TLS_12:-ok}" == "ok" ]] && exit 0 || exit 1
+    fi
+    if [[ "$*" == *"-tls1_3"* ]]; then
+      [[ "${FAKE_TLS_13:-ok}" == "ok" ]] && exit 0 || exit 1
+    fi
     exit "${FAKE_OPENSSL_SCLIENT_STATUS:-0}"
     ;;
   x509)
@@ -218,6 +241,9 @@ assert_contains "${OUT}" "Operations audit" "prints a report title"
 assert_contains "${OUT}" "health-check production" "reports production health"
 assert_contains "${OUT}" "health-check preproduction" "reports preproduction health"
 assert_contains "${OUT}" "TLS goat-it.fr" "reports the certificate expiry"
+assert_contains "${OUT}" "TLS 1.0/1.1 refused" "reports the refused legacy protocols"
+assert_contains "${OUT}" "TLS 1.2 accepted" "reports TLS 1.2"
+assert_contains "${OUT}" "TLS 1.3 accepted" "reports TLS 1.3"
 assert_contains "${OUT}" "off-site backup production" "reports the production off-site backup"
 assert_contains "${OUT}" "off-site backup preproduction" "reports the preproduction off-site backup"
 assert_contains "${OUT}" "disk /" "reports disk usage"
@@ -246,6 +272,7 @@ FAKE_CURL_FAIL=1 \
   FAKE_RCLONE_MODE_PREPRODUCTION=empty \
   FAKE_DISK_PERCENT=95 \
   FAKE_RESTART_COUNT_GOAT_IT_WEB_GAME_PRODUCTION=9 \
+  FAKE_TLS_MAX_11=accepted \
   run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails when a check fails"
 assert_contains "${OUT}" "health-check production" "reports the failing production health check"
@@ -254,6 +281,7 @@ assert_contains "${OUT}" "minimum 21" "fails a certificate under 21 days"
 assert_contains "${OUT}" "no object found" "fails when the off-site directory is empty"
 assert_contains "${OUT}" "95% used" "fails disk usage at 90% or more"
 assert_contains "${OUT}" "9 restart(s) (maximum 5)" "fails above the restart threshold"
+assert_contains "${OUT}" "TLS 1.0/1.1 is still accepted" "fails when a legacy protocol is accepted"
 assert_contains "${OUT}" "### Details" "includes the command output of failing checks"
 assert_contains "${OUT}" '```text' "fences the command output in the details section"
 
@@ -381,6 +409,18 @@ assert_contains "${OUT}" "container not found or not inspectable" "reports the m
 FAKE_CERT_END_DATE=unreadable run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails when the certificate cannot be read"
 assert_contains "${OUT}" "could not read the certificate" "reports the unreadable certificate"
+
+echo "- TLS protocol probes"
+FAKE_TLS_MAX_11=inconclusive run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the local client cannot probe legacy TLS"
+assert_contains "${OUT}" "could not determine whether TLS 1.0/1.1 is refused" "does not count local incapacity as a refusal"
+assert_not_contains "${OUT}" "TLS 1.0/1.1 refused" "does not report a false pass"
+FAKE_TLS_12=fail run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when TLS 1.2 is not accepted"
+assert_contains "${OUT}" "TLS 1.2 not accepted" "reports the missing TLS 1.2"
+FAKE_TLS_13=fail run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when TLS 1.3 is not accepted"
+assert_contains "${OUT}" "TLS 1.3 not accepted" "reports the missing TLS 1.3"
 
 echo "- simulated failure"
 run "${AUDIT}" --simulate-failure

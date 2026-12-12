@@ -17,7 +17,7 @@
       output is added.
 - [ ] I reviewed changes to `scripts/`, `.github/`, `compose/` and `nginx/` as security-sensitive.
 - [ ] Compose changes: the rendered configuration was reviewed and verified on preproduction first.
-- [ ] Nginx changes: `sudo ./scripts/apply-nginx.sh --dry-run` was reviewed.
+- [ ] Nginx changes: `./scripts/apply-nginx.sh --dry-run` was reviewed.
 - [ ] Documentation updated (`README.md`, `docs/runbook.md`, `scripts/README.md`) when behavior
       changes.
 - [ ] This pull request does **not** touch the VPS by itself; VPS-touching steps stay in the

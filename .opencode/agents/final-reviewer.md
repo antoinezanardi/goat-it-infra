@@ -256,15 +256,22 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   `scripts/check-consistency.sh` fails on drift or a missing digest.
 - **Proxy trust:** `TRUST_PROXY` equals the Compose network gateway (`172.19.0.1` production,
   `172.18.0.1` preproduction), and the two environments keep different subnets.
-- **Forwarded headers:** the API vhosts deliberately overwrite `X-Forwarded-For` with
-  `$remote_addr`; do not "fix" it.
+- **Forwarded headers:** every managed vhost deliberately overwrites `X-Forwarded-For` with
+  `$remote_addr` and pins the upstream `Host` to its canonical name; do not "fix" them to trust
+  client-supplied values.
 - **Probes:** the API Compose healthcheck uses `GET /` (liveness); `scripts/health-check.sh` uses
   `GET /health` for the API (readiness, includes MongoDB) — keep them distinct. web-admin uses
   `GET /` in both, and web-game uses `GET /healthz` in both; do not flag those against the API paths.
 - **Nginx scope:** only the six Goat It files in `nginx/sites-available/` are managed; they have no
-  `.conf` suffix. Adding or renaming a vhost updates the hardcoded `FILES` list in
-  `scripts/apply-nginx.sh` and `scripts/lib/common.sh`. `--only` selects a subset of that list; it
-  never adds a file.
+  `.conf` suffix. `NGINX_VHOST_FILES` and `NGINX_SNIPPET_FILES` in `scripts/lib/common.sh` are the
+  managed lists; adding or renaming a vhost updates the vhost list, the per-environment vhost
+  constants and the file. `apply-nginx.sh` always installs the three shared snippets; `--only`
+  selects a subset of the vhost list and never adds a file.
+- **Edge policy:** every managed vhost includes the three snippets; `goat-it.fr` is the explicit
+  `:443` default and `admin.goat-it.fr` is not. The TLS policy (TLS 1.2/1.3, no DHE/OCSP, tickets
+  off), the headers (`always`, HSTS without preload, app CSP untouched) and the proxy timeouts live
+  in `nginx/snippets/`, never in the vhosts. The CI guard and the host nginx 1.22.1 compatibility
+  deny-list must stay green.
 - **Env examples:** `env/*.env.example` contains exactly the union of variables referenced by
   `compose/*/docker-compose.yml`, with placeholders only. A new variable updates both examples, the
   Compose files and `scripts/check-env-examples.sh` for a new secret placeholder.
@@ -300,9 +307,10 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`.
-- `apply-nginx.sh` is root-only (`--dry-run` works without sudo; `--only` applies a subset), backs up
-  the current files, runs `nginx -t`, reloads only on success and restores the previous files on
-  failure.
+- `apply-nginx.sh` is root-only (`--dry-run` works without sudo; `--only` selects vhosts). It
+  installs the shared snippets before the vhosts, backs up the selected vhosts and all snippets,
+  runs `nginx -t`, reloads only on success and, on failure, restores with `cp -a` then re-tests
+  before reloading.
 - `restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and an
   environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
   verifies the archive size and sha256. Production data never goes into preproduction.

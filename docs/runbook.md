@@ -236,46 +236,100 @@ deploy instead of being reported as success.
 
 ## 4. Apply Nginx configuration
 
-Always preview first:
+Always preview first (the dry-run needs no sudo):
 
 ```bash
 cd /home/debian/goat-it-infra
-sudo ./scripts/apply-nginx.sh --dry-run
+./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh
 ```
 
-A dry-run exits `1` when it finds differences, matching `diff` behavior; use the diff output to
-review the change before applying it.
+The shared snippets in `nginx/snippets/` are part of the edge policy: `goat-it-tls.conf` owns the
+TLS settings, `goat-it-security-headers.conf` owns the headers and `goat-it-proxy.conf` owns the
+timeouts and upstream header pass-through. Every apply installs them to `/etc/nginx/snippets/`
+before the vhosts; `--only` selects vhosts only, so a vhost can never drift from its snippets.
 
-For a staged rollout, `--only` applies a subset of the managed files:
+A dry-run exits `1` when it finds differences, matching `diff` behavior; use the diff output to
+review the change before applying it. A staged rollout uses `--only`:
 
 ```bash
-sudo ./scripts/apply-nginx.sh --dry-run --only admin.staging.goat-it.fr
+./scripts/apply-nginx.sh --dry-run --only admin.staging.goat-it.fr
 sudo ./scripts/apply-nginx.sh --only admin.staging.goat-it.fr
 # validate the staging admin (see "Admin rate limiting and the fail2ban jail" below)
 sudo ./scripts/apply-nginx.sh --only admin.goat-it.fr
 ```
 
-An unknown `--only` name exits `2`; the source-file validation still checks all six sources, the
-lock stays global, and the backup and rollback cover the selected files. `nginx -t` still parses the
-full loaded configuration, so a broken unselected vhost fails the test and rolls the selected files
-back. A `--only` snapshot under `/var/backups/goat-it-nginx/` contains only the selected files.
+An unknown `--only` name exits `2`; the source-file validation still checks the six vhosts and the
+three snippets, the lock stays global, and the backup and rollback cover the selected vhosts plus all
+snippets. `nginx -t` still parses the full loaded configuration, so a broken unselected vhost fails
+the test and rolls the selected files back. A `--only` snapshot under
+`/var/backups/goat-it-nginx/` contains only the selected vhosts and the snippets.
 
 The script:
 
-- validates that all six source files exist and takes a lock;
-- backs up the selected current `sites-available` files under `/var/backups/goat-it-nginx/`;
-- installs the repository versions;
+- validates that all six vhost source files and the three shared snippets exist and takes a lock;
+- backs up the selected current `sites-available` files and every shared snippet under
+  `/var/backups/goat-it-nginx/`;
+- installs the snippets, then the selected repository vhosts;
 - recreates the `sites-enabled` symlinks;
 - runs `nginx -t`;
 - reloads Nginx only if the test passes;
-- restores the previous files and reloads on failure (a regression test covers this);
+- restores the previous files with `cp -a` (mode and owner preserved), re-tests the restored
+  configuration and reloads only if that test passes; a failed restore is logged and not reloaded;
+- prunes old snapshots on success and after a failed apply;
 - keeps the ten most recent snapshots;
 - refuses to replace a non-symlink in `sites-enabled`;
 - never touches vhosts outside the Goat It list.
 
-CI parses the six vhosts with `nginx -t` against dummy TLS material, but the VPS Nginx version
-can differ from the CI image: check `nginx -v` on the VPS when bumping the CI image.
+`goat-it.fr` is the explicit `:443` default server; `admin.goat-it.fr` is not. Unknown SNI and
+unknown Host therefore land on the public site instead of an admin `401`. The choice is explicit
+because the default would otherwise be the first server block in the whole host configuration.
+
+The edge policy is:
+
+- Nginx owns HSTS (`max-age=63072000; includeSubDomains`, no `preload`), `X-Frame-Options`,
+  `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`, with `always` so the
+  nginx-generated `301`, `401`, `413` and `502/504` responses carry them too.
+- The applications keep their nonce-based CSP; the admin vhosts, which do not set one, get a minimal
+  `frame-ancestors 'none'; object-src 'none'; base-uri 'self'` policy.
+- Every vhost overwrites `X-Forwarded-For` with `$remote_addr`, pins the upstream `Host` to its
+  canonical name and asks for HTTP/1.1 with bounded connect/send/read timeouts.
+- `server_tokens off` removes the Nginx version; the header remains `Server: nginx`.
+
+The TLS policy lives in `goat-it-tls.conf`: TLS 1.2/1.3 only, the TLSRef 6.0 intermediate ECDSA
+cipher list, `ssl_prefer_server_ciphers off`, `ssl_session_tickets off` and the `goat_it_ssl`
+session cache. DHE is absent, so there is no `ssl_dhparam` and no `/etc/letsencrypt/ssl-dhparams.pem`
+dependency for these vhosts. OCSP stapling is intentionally absent: Let's Encrypt ended OCSP in 2025.
+The shared `:443` session cache is best effort on this shared host: nginx 1.22.1 resumes sessions from
+the default server context, and the co-located stack still uses Certbot's `le_nginx_SSL` zone.
+
+CI parses the six vhosts and the real snippets with `nginx -t` against dummy certificates, checks
+the exact `server_name` set, and fails when a vhost drops a snippet or uses a directive newer than
+the host's nginx 1.22.1. The VPS Nginx version can differ from the CI image: check `nginx -v` on the
+VPS when bumping the CI image.
+
+After an apply, verify the edge on preproduction first and then production:
+
+```bash
+curl -sSI https://goat-it.fr/ | grep -Ei 'strict-transport|referrer|permissions|x-frame|x-content|^server:'
+curl -sSI http://goat-it.fr/ | grep -Ei 'strict-transport|location'
+curl -sSI https://admin.goat-it.fr/ | grep -Ei 'strict-transport|^server:'
+for version in tls1_2 tls1_3; do
+  if echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -"${version}" > /dev/null 2>&1; then
+    echo "TLS ${version} accepted"
+  else
+    echo "TLS ${version} refused"
+  fi
+done
+# TLS 1.0/1.1 must be refused; the local client must be able to offer them.
+echo | openssl s_client -connect goat-it.fr:443 -servername goat-it.fr -max_protocol TLSv1.1 > /dev/null 2>&1 \
+  && echo "LEGACY TLS ACCEPTED" || echo "legacy TLS refused"
+```
+
+The headers must be present on the `200`, the `301` and the production admin `401`, and `Server`
+must be `nginx` without a version. The TLS protocol check reports a refusal only when the server
+sends `tlsv1 alert protocol version`; a timeout or a local `no protocols available` means the probe
+is inconclusive and the audit fails.
 
 `admin.goat-it.fr` needs `/etc/nginx/.htpasswd_admin`, which is **not** in Git. Without it the
 vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-data`, mode `640`.
@@ -322,7 +376,16 @@ probe below three failures to avoid banning the address, or unban it with
 `/etc/letsencrypt` stays on the host. The vhosts are managed in this repository and Certbot uses
 `certonly --webroot` with `/var/www/certbot`; it never edits the Nginx files. Every port-80 server
 block serves the ACME challenge location, and the renewal configuration reloads Nginx through a
-deploy hook.
+hook.
+
+The TLS policy comes from the repository snippet, not from
+`/etc/letsencrypt/options-ssl-nginx.conf`. With `certonly --webroot` Certbot never creates or reads
+`/etc/letsencrypt/ssl-dhparams.pem`; the Goat It vhosts do not reference either file. They remain on
+the shared host for the co-located stack and must not be deleted.
+
+Never select the Certbot nginx installer in any form: `certbot --nginx`, `certbot -i nginx`,
+`certbot install` and `certbot enhance` rewrite the vhosts and re-add the Certbot TLS include and
+`ssl_dhparam`.
 
 The certificate lineage `goat-it.fr` covers all twelve names: the site, admin and API hosts in both
 environments plus their `www` aliases (`www.goat-it.fr`, `www.admin.goat-it.fr`,
@@ -340,11 +403,14 @@ sudo certbot certonly --webroot -w /var/www/certbot --cert-name goat-it.fr --exp
   -d api.goat-it.fr -d api.staging.goat-it.fr -d staging.goat-it.fr \
   -d www.staging.goat-it.fr -d www.admin.staging.goat-it.fr -d www.api.staging.goat-it.fr \
   -d www.admin.goat-it.fr -d www.api.goat-it.fr \
-  --deploy-hook "systemctl reload nginx"
+  --deploy-hook "nginx -t && systemctl reload nginx"
 sudo certbot renew --dry-run
 ```
 
-Do not use `certbot --nginx` against these vhosts: it rewrites files owned by the repository.
+Use the same `nginx -t && systemctl reload nginx` command for the existing renewal hook
+(`renew_hook` in `/etc/letsencrypt/renewal/goat-it.fr.conf`). Certbot does not fail a renewal when a
+hook fails, and its timer does not test nginx, so keep the test inside the hook and check the
+journal.
 
 ## 5. Rollback
 
@@ -420,12 +486,14 @@ Re-run the script from the previous commit:
 sudo ./scripts/apply-nginx.sh
 ```
 
-Or restore the backup manually:
+Or restore the backup manually. A snapshot contains the selected vhosts and a `snippets/` directory;
+restore both, then test before reloading:
 
 ```bash
 sudo cp /var/backups/goat-it-nginx/<timestamp>/api.goat-it.fr /etc/nginx/sites-available/api.goat-it.fr
-sudo nginx -t
-sudo systemctl reload nginx
+sudo install -d -m 0755 /etc/nginx/snippets
+sudo cp -a /var/backups/goat-it-nginx/<timestamp>/snippets/. /etc/nginx/snippets/
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
 ## 6. Secrets
@@ -715,6 +783,7 @@ issue with the `goat-it-shepherd` App token (issues only).
 | --- | --- | --- | --- |
 | Health | `health-check.sh <environment> all` exits 0 for both environments | — | any endpoint does not answer |
 | TLS | `goat-it.fr` expires in 21 days or more | — | the certificate expires sooner, is unreadable, or the handshake fails |
+| TLS protocols | TLS 1.0/1.1 is refused and TLS 1.2/1.3 succeed | — | a legacy protocol is accepted, a current protocol is refused, or the local client cannot probe |
 | Off-site backup | the newest B2 object per environment is at most 26 hours old | — | the directory is empty, listing fails, or the newest object is older |
 | Disk | `/` is under 80% used | 80-89% used | 90% or more used |
 | Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
@@ -855,9 +924,9 @@ API image.
     ```bash
     ./scripts/deploy-stack.sh --pull production
     ```
-13. Apply the vhosts and confirm the certificate:
+13. Apply the vhosts and confirm the certificate (the dry-run needs no sudo):
     ```bash
-    sudo ./scripts/apply-nginx.sh --dry-run
+    ./scripts/apply-nginx.sh --dry-run
     sudo ./scripts/apply-nginx.sh
     sudo certbot renew --dry-run
     ```

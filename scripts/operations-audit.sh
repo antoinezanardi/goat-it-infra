@@ -10,6 +10,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 
 readonly TLS_HOST="goat-it.fr"
 readonly TLS_MIN_DAYS=21
+readonly TLS_PROBE_TIMEOUT=10
 readonly OFFSITE_MAX_AGE_HOURS=26 # daily 03:15/03:20 UTC backup plus the two-hour healthchecks grace
 readonly DISK_WARN_PERCENT=80
 readonly DISK_FAIL_PERCENT=90
@@ -168,6 +169,50 @@ check_certificate() {
     fail "**TLS ${TLS_HOST}** — expires in ${days} day(s) (minimum ${TLS_MIN_DAYS})"
   else
     pass "**TLS ${TLS_HOST}** — expires in ${days} day(s)"
+  fi
+}
+
+probe_tls() { # openssl s_client protocol argument(s); 0 negotiated, 1 refused, 2 inconclusive
+  local output status
+  if output="$(timeout "${TLS_PROBE_TIMEOUT}" openssl s_client -connect "${TLS_HOST}:443" \
+    -servername "${TLS_HOST}" "$@" </dev/null 2>&1)"; then
+    return 0
+  else
+    status=$?
+  fi
+  if (( status == 124 )); then
+    return 2
+  fi
+  if grep -qE 'no protocols available|unsupported protocol|no ciphers available' <<< "${output}"; then
+    return 2
+  fi
+  if grep -qE 'tlsv1 alert protocol version|SSL alert number 70' <<< "${output}"; then
+    return 1
+  fi
+  return 2
+}
+
+check_tls_protocols() {
+  local status
+  if probe_tls -max_protocol TLSv1.1; then
+    fail "**TLS protocols ${TLS_HOST}** — TLS 1.0/1.1 is still accepted"
+  else
+    status=$?
+    if (( status == 1 )); then
+      pass "**TLS protocols ${TLS_HOST}** — TLS 1.0/1.1 refused"
+    else
+      fail "**TLS protocols ${TLS_HOST}** — could not determine whether TLS 1.0/1.1 is refused"
+    fi
+  fi
+  if probe_tls -tls1_2; then
+    pass "**TLS protocols ${TLS_HOST}** — TLS 1.2 accepted"
+  else
+    fail "**TLS protocols ${TLS_HOST}** — TLS 1.2 not accepted"
+  fi
+  if probe_tls -tls1_3; then
+    pass "**TLS protocols ${TLS_HOST}** — TLS 1.3 accepted"
+  else
+    fail "**TLS protocols ${TLS_HOST}** — TLS 1.3 not accepted"
   fi
 }
 
@@ -470,6 +515,7 @@ for environment in "${AUDIT_ENVIRONMENTS[@]}"; do
 done
 
 check_certificate
+check_tls_protocols
 
 # backup.env is required to verify the off-site copies. Validate it in a subshell first so an unsafe
 # file is reported as a failed check instead of aborting the whole report; then load it for real so

@@ -17,6 +17,24 @@ readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|s
 readonly PRODUCTION_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly APP_SERVICES=(api web-admin web-game)
 
+# Nginx files managed by scripts/apply-nginx.sh. A vhost name is also its canonical upstream Host.
+readonly NGINX_VHOST_FILES=(
+  goat-it.fr
+  staging.goat-it.fr
+  admin.goat-it.fr
+  admin.staging.goat-it.fr
+  api.goat-it.fr
+  api.staging.goat-it.fr
+)
+# Shared snippets live in the repository and are installed before the vhosts. They are always
+# applied, including with --only: a vhost and its snippets must not drift apart.
+readonly NGINX_SNIPPET_FILES=(
+  goat-it-tls.conf
+  goat-it-security-headers.conf
+  goat-it-proxy.conf
+)
+readonly NGINX_SNIPPET_DIR="/etc/nginx/snippets"
+
 # Set by migrate_api: 0 when no migration was pending, N when N migrations were applied, -1 when
 # the status output could not be parsed (an automatic rollback must then be skipped).
 MIGRATIONS_APPLIED=0
