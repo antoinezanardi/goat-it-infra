@@ -1,0 +1,9 @@
+/home/debian/backups/goat-it/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 debian debian
+}

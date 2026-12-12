@@ -11,12 +11,18 @@ directory overrides it to add `maxsize 100M` and `notifempty`. Keep the override
 reports a modified conffile during an upgrade; the package rule still rotates monthly but loses the
 size cap and the empty-file guard.
 
+The backup cron wrapper appends to `/home/debian/backups/goat-it/<environment>.log`. `goat-it-backups`
+rotates those logs weekly, keeps eight generations, compresses each one at the next rotation
+(`delaycompress` leaves the most recent rotated log uncompressed) and creates them
+`0600 debian:debian`.
+
 ## Install
 
 ```bash
 sudo apt-get install -y logrotate
 sudo systemctl enable --now logrotate.timer
 sudo install -m 0644 host/logrotate/btmp /etc/logrotate.d/btmp
+sudo install -m 0644 host/logrotate/goat-it-backups /etc/logrotate.d/goat-it-backups
 ```
 
 `logrotate` refuses configuration files that are group- or world-writable.
@@ -61,5 +67,7 @@ If `invoke-rc.d nginx rotate` fails, reload nginx with `sudo systemctl reload ng
 
 - nginx: package default, daily, 14 rotations, compressed after the first rotation.
 - btmp: monthly, one rotation, `maxsize 100M` to bound failed-login floods between monthly runs.
+- backup logs: weekly, eight rotations, compressed after the first rotation (`delaycompress`);
+  `create 0600 debian debian` keeps them private.
 - `create 0660 root utmp` keeps the file readable by `lastb` and the `utmp` group.
 - `notifempty` avoids a rotate/create cycle on an empty file.

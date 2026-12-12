@@ -6,7 +6,7 @@ applied automatically by this repository.
 | Path | Purpose |
 |---|---|
 | `fail2ban/jail.local` | Goat It admin authentication jail |
-| `fail2ban/filter.d/nginx-admin-auth.conf` | Goat It admin authentication filter, captured from the VPS |
+| `fail2ban/filter.d/nginx-admin-auth.conf` | Goat It admin authentication filter, maintained here and installed from `fail2ban/README.md` |
 | `fail2ban/sshd-hardening.local` | SSH jail (journal backend, `ssh.service` match override) |
 | `fail2ban/README.md` | Status of the custom filter and the SSH jail |
 | `ssh/sshd_config.d/00-hardening.conf` | SSH hardening drop-in (no passwords, no root login, no X11) |

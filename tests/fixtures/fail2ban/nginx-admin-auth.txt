@@ -1,0 +1,8 @@
+2026/12/11 12:00:00 [error] 1#1: *1 user "admin": password mismatch, client: 192.0.2.1, server: admin.goat-it.fr, request: "GET / HTTP/2.0", host: "admin.goat-it.fr"
+2026/12/11 12:00:01 [error] 2#2: *2 user "admin" was not found in "/etc/nginx/.htpasswd_admin", client: 198.51.100.7, server: admin.goat-it.fr, request: "GET / HTTP/2.0", host: "admin.goat-it.fr"
+2026/12/11 12:00:02 [info] 3#3: *3 no user/password was provided for basic authentication, client: 203.0.113.9, server: admin.goat-it.fr, request: "GET / HTTP/2.0", host: "admin.goat-it.fr"
+# A Referer header is logged as a trailing ", referrer:" field after the real client; the filter
+# must extract 192.0.2.2, never the client-like text inside the referrer.
+2026/12/11 12:00:03 [error] 4#4: *4 user "admin": password mismatch, client: 192.0.2.2, server: admin.goat-it.fr, request: "GET / HTTP/2.0", host: "admin.goat-it.fr", referrer: "http://a client: 203.0.113.9"
+# An HTTP/1.0 request without a Host header has no ", host:" field at all.
+2026/12/11 12:00:04 [error] 5#5: *5 user "admin": password mismatch, client: 198.51.100.20, server: admin.goat-it.fr, request: "GET / HTTP/1.0"

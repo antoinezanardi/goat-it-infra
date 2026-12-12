@@ -3,8 +3,11 @@ enabled  = true
 port     = http,https
 filter   = nginx-admin-auth
 logpath  = /var/log/nginx/admin_goat_error.log
-maxretry = 1
-findtime = 600
-bantime  = 360000
 backend  = auto
-allowipv6 = auto
+maxretry = 3
+findtime = 10m
+bantime  = 1h
+bantime.increment = true
+bantime.maxtime   = 1w
+# Add the maintainer's own address here if a false positive ever matters; loopback never needs a ban.
+ignoreip = 127.0.0.1/8 ::1

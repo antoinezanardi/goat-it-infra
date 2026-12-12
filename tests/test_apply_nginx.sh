@@ -44,6 +44,42 @@ echo "OLD" > "${AVAILABLE}/api.goat-it.fr"
 run "${SCRIPT}" --dry-run
 assert_status 1 "${STATUS}" "dry-run exits 1 when files differ (like diff)"
 
+echo "- staged apply with --only"
+reset_host
+run "${SCRIPT}" --only admin.staging.goat-it.fr
+assert_status 0 "${STATUS}" "installs only the selected vhost"
+assert_symlink "${ENABLED}/admin.staging.goat-it.fr" "enables the selected vhost"
+assert_no_file "${AVAILABLE}/admin.goat-it.fr" "does not install the other vhosts"
+assert_no_file "${ENABLED}/goat-it.fr" "does not enable the other vhosts"
+run "${SCRIPT}" --only unknown.vhost
+assert_status 2 "${STATUS}" "rejects an unknown vhost"
+assert_contains "${OUT}" "Unknown vhost: unknown.vhost" "names the unknown vhost"
+echo "OLD" > "${AVAILABLE}/admin.goat-it.fr"
+run "${SCRIPT}" --dry-run --only admin.goat-it.fr
+assert_status 1 "${STATUS}" "dry-run with --only reports a selected difference"
+
+echo "- a failed --only apply restores only the selected vhost"
+reset_host
+echo "OLD-CONTENT" > "${AVAILABLE}/admin.goat-it.fr"
+ln -s "${AVAILABLE}/admin.goat-it.fr" "${ENABLED}/admin.goat-it.fr"
+touch /fake/fail
+run "${SCRIPT}" --only admin.goat-it.fr
+assert_nonzero "${STATUS}" "reports the failure"
+assert_status "OLD-CONTENT" "$(cat "${AVAILABLE}/admin.goat-it.fr")" "restores the selected vhost"
+assert_no_file "${AVAILABLE}/admin.staging.goat-it.fr" "leaves other vhosts untouched"
+rm -f /fake/fail
+
+echo "- nginx backup retention"
+reset_host
+mkdir -p /var/backups/goat-it-nginx
+for i in $(seq -w 1 12); do
+  mkdir -p "/var/backups/goat-it-nginx/20260101T0000${i}Z"
+done
+run "${SCRIPT}"
+assert_status 0 "${STATUS}" "applies with old snapshots present"
+COUNT="$(find /var/backups/goat-it-nginx -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+assert_status 10 "${COUNT}" "keeps the ten newest snapshots"
+
 echo "- failed nginx -t restores the previous state (regression test)"
 reset_host
 echo "OLD-CONTENT" > "${AVAILABLE}/api.goat-it.fr"

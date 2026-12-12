@@ -193,7 +193,7 @@ else
 fi
 
 if [[ "${SERVICE}" == "api" ]]; then
-  migrate_api
+  migrate_api --service
 fi
 
 if ! "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${WAIT_TIMEOUT}" "${SERVICE}"; then

@@ -72,8 +72,9 @@ you roll back (see section 5). `deploy-stack.sh`:
 - refuses a Compose change to the MongoDB image in either environment unless
   `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set; a planned change follows section 7;
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
-  pending API migrations before any container is recreated — a failed backup or migration stops
-  the deploy and leaves the previous API running;
+  pending API migrations before the API is created — on a first boot MongoDB is started first and
+  the same backup/migration runs before the rest of the stack (see Database migrations); a failed
+  backup or migration stops the deploy and leaves the previous API running;
 - runs `docker compose up -d --remove-orphans --wait --wait-timeout 180`;
 - prints the container status and runs the health checks;
 - records who/when/which commit and the image references before and after in
@@ -200,6 +201,14 @@ or incompatible changes, restore the verified backup (the live restore remains m
 that predates the bundled migration runner cannot be deployed through these scripts; use a forward
 fix or the verified backup instead.
 
+A first boot has no MongoDB container. `deploy-stack.sh` audits
+`migrate skipped env=<environment> reason=no-mongodb-container`, starts only MongoDB, calls the
+migration helper again (which takes the first backup and applies the initial migrations against the
+now-healthy database), and only then starts the rest of the stack. An existing but unhealthy
+container still stops it. An `api` service deploy refuses the same situation
+(`migrate refused ... reason=no-mongodb-container`) because the API needs MongoDB: run
+`deploy-stack.sh` first.
+
 ## 3. Health checks
 
 ```bash
@@ -238,15 +247,30 @@ sudo ./scripts/apply-nginx.sh
 A dry-run exits `1` when it finds differences, matching `diff` behavior; use the diff output to
 review the change before applying it.
 
+For a staged rollout, `--only` applies a subset of the managed files:
+
+```bash
+sudo ./scripts/apply-nginx.sh --dry-run --only admin.staging.goat-it.fr
+sudo ./scripts/apply-nginx.sh --only admin.staging.goat-it.fr
+# validate the staging admin (see "Admin rate limiting and the fail2ban jail" below)
+sudo ./scripts/apply-nginx.sh --only admin.goat-it.fr
+```
+
+An unknown `--only` name exits `2`; the source-file validation still checks all six sources, the
+lock stays global, and the backup and rollback cover the selected files. `nginx -t` still parses the
+full loaded configuration, so a broken unselected vhost fails the test and rolls the selected files
+back. A `--only` snapshot under `/var/backups/goat-it-nginx/` contains only the selected files.
+
 The script:
 
 - validates that all six source files exist and takes a lock;
-- backs up the current `sites-available` files under `/var/backups/goat-it-nginx/`;
+- backs up the selected current `sites-available` files under `/var/backups/goat-it-nginx/`;
 - installs the repository versions;
 - recreates the `sites-enabled` symlinks;
 - runs `nginx -t`;
 - reloads Nginx only if the test passes;
 - restores the previous files and reloads on failure (a regression test covers this);
+- keeps the ten most recent snapshots;
 - refuses to replace a non-symlink in `sites-enabled`;
 - never touches vhosts outside the Goat It list.
 
@@ -255,6 +279,43 @@ can differ from the CI image: check `nginx -v` on the VPS when bumping the CI im
 
 `admin.goat-it.fr` needs `/etc/nginx/.htpasswd_admin`, which is **not** in Git. Without it the
 vhost answers 500. Create it with `htpasswd -B` (bcrypt) and keep it `root:www-data`, mode `640`.
+
+### Admin rate limiting and the fail2ban jail
+
+Both admin vhosts apply a per-IP request limit and the production admin logs Basic Auth failures for
+the `nginx-admin-goat` jail. The filter and jail live in `host/fail2ban/`; `make fail2ban` validates
+the filter against captured-style lines in the pinned Debian 12 image.
+
+A cold admin page load makes 43 same-origin requests (53 with retries); `burst=80` leaves headroom,
+and the sustained `1r/s` is the bot limit. Verify the staging vhost first with a normal browser load
+(all assets 200) and then a burst:
+
+```bash
+seq 1 120 | xargs -P 20 -I {} curl -sS -o /dev/null -w '%{http_code}\n' \
+  https://admin.staging.goat-it.fr/ | sort | uniq -c
+```
+
+The production admin needs credentials; after applying its vhost, load it once in a browser and,
+from a throwaway address, run the same burst. The staging admin has no Basic Auth by design, so it
+validates the rate limit, not the auth filter.
+
+For the filter, test it against the repository fixture without touching the jail, then install and
+reload:
+
+```bash
+sudo fail2ban-regex tests/fixtures/fail2ban/nginx-admin-auth.txt \
+  host/fail2ban/filter.d/nginx-admin-auth.conf
+sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
+sudo install -m 0644 host/fail2ban/jail.local /etc/fail2ban/jail.d/
+sudo fail2ban-client -t
+sudo systemctl reload fail2ban
+sudo fail2ban-client status nginx-admin-goat
+```
+
+A wrong password for a real username from a throwaway address increments "Currently failed"; three
+failures in 10 minutes ban it for an hour (`bantime.increment` doubles repeats up to a week). Keep the
+probe below three failures to avoid banning the address, or unban it with
+`sudo fail2ban-client set nginx-admin-goat unbanip <address>`.
 
 ### Certbot
 
@@ -417,8 +478,11 @@ Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpas
 
 Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`, files `600`),
 verified with `gzip -t`, then pruned by age and count after the new backup is verified:
-production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. Override with
-`GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT`.
+production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. `GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT` are process environment
+variables (for example in the cron wrapper); `backup.env` accepts only the off-site keys listed
+below. Each archive has a sidecar
+(`<archive>.json`) with the environment, database, size, sha256 and creation time; the sidecar is
+pruned with its archive.
 
 Backups on the same disk do not survive losing the VPS. The encrypted off-site copy and the
 dead-man's switch are described below. A backup is not real until a restore has been rehearsed.
@@ -427,8 +491,9 @@ dead-man's switch are described below. A backup is not real until a restore has 
 
 The `debian` crontab runs `/home/debian/goat-it-secrets/backup-alert.sh` at 03:15 UTC for
 production and 03:20 UTC for preproduction. The wrapper appends to
-`/home/debian/backups/goat-it/<environment>.log` and also mails failures to the local `debian`
-mailbox. External alerting is handled by healthchecks.io; the local mailbox is a secondary record
+`/home/debian/backups/goat-it/<environment>.log`, rotates that log weekly, and also mails failures to
+the local `debian` mailbox. It refuses to run while its `ALERT_EMAIL` is still the `CHANGE_ME`
+placeholder. External alerting is handled by healthchecks.io; the local mailbox is a secondary record
 and remote email would still need an SMTP relay.
 
 Local retention is production 14 days / 50 archives and preproduction 7 days / 14 archives.
@@ -440,7 +505,7 @@ Each verified backup is encrypted and uploaded before the dead-man's switch is p
 | Item | Value |
 | --- | --- |
 | Destination | Backblaze B2, private bucket in the EU region, `<bucket>/<environment>/` |
-| Object name | `goat-it-<timestamp>.archive.gz.age` |
+| Object name | `goat-it-<timestamp>.archive.gz.age` plus the plaintext `goat-it-<timestamp>.archive.gz.json` metadata sidecar |
 | Encryption | `age`, X25519; only the public key is on the VPS |
 | Uploader | `rclone`, bucket-scoped application key with read/write/list/delete |
 | Off-site retention | 14 days per environment |
@@ -454,16 +519,23 @@ sets `GOAT_IT_BACKUP_POST_HOOK` to `/home/debian/goat-it-secrets/offsite-backup.
 values and a mode other than `600`/`400` stop the backup before anything is uploaded.
 
 The hook encrypts into a private temporary directory, uploads with `rclone copyto`, verifies the
-remote object size, prunes objects older than 14 days, and exits non-zero on any failure. A failed
-encryption or upload fails the backup, so the dead-man's switch is not pinged and a deploy that
-needs the backup stops before touching the API.
+remote object size, uploads and verifies the plaintext metadata sidecar, and prunes objects older
+than 14 days. A failed encryption or upload (including the sidecar) fails the backup, so the
+dead-man's switch is not pinged and a deploy that needs the backup stops before touching the API. A
+failed prune is logged as a syslog note and does not fail the backup, because both copies are
+already verified.
+
+The sidecar holds only metadata, not data. It lets a disaster-recovery host verify the environment,
+size and sha256 of the decrypted archive before restoring it. A missing sidecar is tolerated for an
+old archive and reported as a warning by the restore script.
 
 The age identity is **not** on the VPS. It lives in the password manager and in an encrypted local
 backup; losing it makes every off-site copy unreadable. Keep the private key out of Git and off the
 server.
 
-Reference copies of the hook, the cron wrapper and the full setup and restore procedure are in
-[`host/backup/`](../host/backup/README.md). Never restore production data into preproduction.
+Reference copies of the hook, the cron wrapper, the logrotate rule and the full setup and restore
+procedure are in [`host/backup/`](../host/backup/README.md) and
+[`host/logrotate/`](../host/logrotate/README.md). Never restore production data into preproduction.
 
 Verify the latest objects:
 
@@ -489,9 +561,10 @@ Two healthchecks.io checks cover the daily backups:
 | `goat-it preproduction backup` | 1 day | 2 hours | Email to the maintainer |
 
 `backup-mongodb.sh` pings the environment's URL only after the local archive is verified and the
-off-site hook returns success. A failed dump, encryption or upload fails the backup before the ping,
-so healthchecks.io alerts when the ping is late or missing. Deploy-triggered and manual backups
-also ping, so a successful deploy backup resets the timer.
+off-site hook (archive and sidecar upload) returns success. A local-only backup with no hook does not
+ping. A failed dump, encryption or upload fails the backup before the ping, so healthchecks.io alerts
+when the ping is late or missing; a failed ping is a syslog note and does not fail the backup.
+Deploy-triggered and manual backups also ping, so a successful deploy backup resets the timer.
 
 The ping URLs live only in `/home/debian/goat-it-secrets/backup.env` (mode `600`, variables
 `GOAT_IT_BACKUP_PING_URL_PRODUCTION` and `GOAT_IT_BACKUP_PING_URL_PREPRODUCTION`). They are not in
@@ -516,7 +589,13 @@ backup to confirm the new URL.
 
 ```bash
 gzip -t /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
+sha256sum /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
+jq '{environment, database, size, sha256}' \
+  /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz.json
 ```
+
+The `sha256sum` output must equal the sidecar's `sha256`; its `size` must equal `stat -c '%s'` on the
+archive.
 
 ### Restore into a scratch database
 
@@ -525,9 +604,12 @@ gzip -t /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
 docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.getCollectionNames()'
 ```
 
-The script refuses to target the live `goat-it` database. This is deliberate. Do not restore
-production data into preproduction: `admin.staging.goat-it.fr` is intentionally open for
-contributor testing and is not an access boundary; see
+The script refuses to target the live `goat-it` database and the MongoDB system databases (`admin`,
+`config`, `local`). When a sidecar is present it verifies the sidecar's `environment`, `size` and
+`sha256`, and it warns when an archive has no sidecar or is not mode `600`. A cross-environment
+restore is refused unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` is set; use that only for a verified
+drill. Do not restore production data into preproduction: `admin.staging.goat-it.fr` is intentionally
+open for contributor testing and is not an access boundary; see
 [accepted risks](security-model.md#accepted-risks).
 
 ### Live restore (destructive)
@@ -544,7 +626,8 @@ docker exec -i goat-it-mongodb-production mongorestore \
   < /home/debian/backups/goat-it/production/<backup>.archive.gz
 ```
 
-`--drop` removes the existing collections in the target database before restoring them.
+`--drop` drops, before restoring, only the collections that are present in the archive; collections
+absent from the archive are left untouched.
 
 ### Major version upgrades and FCV
 
@@ -648,27 +731,124 @@ section.
 
 ## 9. Disaster recovery
 
-For a new VPS:
+The sequence matters: start only MongoDB, restore the backup, then let `deploy-stack.sh` back up and
+migrate the restored database before it creates the rest of the stack. Starting the whole stack
+first would migrate an empty database and then restore an older migration changelog under a newer
+API image.
 
-1. Install Docker Engine and the Compose plugin.
-2. Install Nginx, Certbot, fail2ban, logrotate and UFW, then apply the SSH hardening and the
-   `sshd` jail from `host/ssh/` and `host/fail2ban/`.
-3. Restore DNS and issue/reuse TLS certificates under `/etc/letsencrypt`.
+### 9.1 Host prerequisites
+
+1. Install Docker Engine and the Compose plugin; create the `debian` user, add it to the `docker`
+   group, and install `git ca-certificates curl jq openssl python3 age rclone logrotate fail2ban ufw`
+   plus a `mail` transport (`bsd-mailx` or `mailutils`) for the backup wrapper.
+2. Install Nginx, Certbot and the host maintenance references (journald, swap, logrotate, Docker
+   pruning) from `host/`; apply the SSH hardening and both fail2ban jails from `host/ssh/` and
+   `host/fail2ban/`.
+3. Point DNS at the new host and either restore `/etc/letsencrypt` from the off-server backup or
+   issue the certificate **before** applying the vhosts. `certbot certonly --standalone` works on a
+   fresh host; the webroot flow needs the vhosts, so reuse the existing lineage when possible.
 4. Clone this repository to `/home/debian/goat-it-infra` with the deploy key.
-5. Recreate `/home/debian/goat-it-secrets/*.env` from the off-server secret backup (mode `600`,
-   directory `700`) and `/etc/nginx/.htpasswd_admin`.
-6. Create `/home/debian/goat-it-state/` (`700`) and set the image tags that were running (the
-   history log or password-manager notes) with `deploy-service.sh`; pin them, do not rely on `latest`.
-7. Create the MongoDB volumes (their names are fixed and must not be renamed: renaming creates
-   an empty database) and start the stack: `./scripts/deploy-stack.sh --pull production`.
-8. Apply the vhosts: `sudo ./scripts/apply-nginx.sh`.
-9. Restore the latest off-site MongoDB backup.
-10. Apply the host maintenance references for log rotation, journald, swap and Docker pruning.
-11. Enable the firewall and verify that only 22, 80 and 443 are reachable.
-12. Run the health checks and verify all six domains.
+5. Create the private directories:
+   ```bash
+   install -d -m 700 /home/debian/goat-it-state /home/debian/goat-it-secrets /home/debian/backups/goat-it
+   install -d -m 700 /home/debian/backups/goat-it/restore
+   sudo install -d -m 755 /var/www/certbot/.well-known/acme-challenge
+   ```
+6. Restore the secrets from the off-server backup: `/home/debian/goat-it-secrets/*.env`,
+   `backup.env`, `rclone.conf` (all mode `600`, directory `700`) and
+   `/etc/nginx/.htpasswd_admin` (`root:www-data`, mode `640`). Keep the age identity off the VPS.
+7. Write the last known-good image state directly, **before** any deploy; do not use
+   `deploy-service.sh` on a host with no stack:
+   ```bash
+   cat > /home/debian/goat-it-state/production.images.env <<'EOF'
+   API_TAG=vX.Y.Z
+   API_DIGEST=sha256:<digest>
+   WEB_ADMIN_TAG=vX.Y.Z
+   WEB_ADMIN_DIGEST=sha256:<digest>
+   WEB_GAME_TAG=vX.Y.Z
+   WEB_GAME_DIGEST=sha256:<digest>
+   EOF
+   chmod 600 /home/debian/goat-it-state/production.images.env
+   ```
+   The tag/digest pairs come from the history log or the password-manager record. Production only
+   accepts `vX.Y.Z`; the recorded digests keep a later config deploy from following a moved tag.
 
-Never recreate MongoDB data from memory; use the backup and verify it before declaring recovery
-complete.
+### 9.2 Start MongoDB and restore the data
+
+8. Start only MongoDB. The Compose file creates the fixed volume names; do not rename them:
+   ```bash
+   cd /home/debian/goat-it-infra
+   source scripts/lib/common.sh
+   load_environment production
+   build_compose_command
+   "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout 120 mongodb
+   ```
+9. On a trusted machine, download the newest off-site pair from B2: the encrypted archive and its
+   plaintext sidecar (`<archive>.json`). Verify the sidecar's `environment`, `size` and `sha256`
+   against the decrypted archive, then transfer the plaintext copy with mode `600`:
+   ```bash
+   install -d -m 700 "$HOME/goat-it-restore"
+   rclone copyto b2:goat-it-backups/production/<archive>.archive.gz.age "$HOME/goat-it-restore/<archive>.archive.gz.age"
+   rclone copyto b2:goat-it-backups/production/<archive>.archive.gz.json "$HOME/goat-it-restore/<archive>.archive.gz.json"
+   age --decrypt --identity goat-it-backup-age.key \
+     --output "$HOME/goat-it-restore/<archive>.archive.gz" "$HOME/goat-it-restore/<archive>.archive.gz.age"
+   sha256sum "$HOME/goat-it-restore/<archive>.archive.gz"   # compare with the sidecar (macOS: shasum -a 256)
+   wc -c < "$HOME/goat-it-restore/<archive>.archive.gz"     # compare with the sidecar
+   scp -p "$HOME/goat-it-restore/<archive>.archive.gz" "$HOME/goat-it-restore/<archive>.archive.gz.json" \
+     <vps-alias>:/home/debian/backups/goat-it/restore/
+   ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<archive>.archive.gz*'
+   ```
+   Remove the plaintext archive and sidecar from the trusted machine after the restore. An archive
+   without a sidecar has no `<archive>.json`: download and decrypt the `.age` object to
+   `<archive>.archive.gz`, skip the `.json` download and its `scp` path, transfer only the decrypted
+   `<archive>.archive.gz`, and skip the sidecar comparisons.
+10. Live-restore the archive into the empty database. This is the documented DR exception to
+    `restore-mongodb.sh`, which refuses the live `goat-it` database; get explicit approval first:
+    ```bash
+    docker exec -i goat-it-mongodb-production mongorestore \
+      --archive \
+      --gzip \
+      --drop \
+      --nsFrom='goat-it.*' \
+      --nsTo='goat-it.*' \
+      < /home/debian/backups/goat-it/restore/<archive>.archive.gz
+    ```
+11. Verify the restore before creating the API: compare the `questions`, `question_themes` and
+    `migration_changelog` counts with the source state, check the indexes, run
+    `db.runCommand({validate: "<collection>"})` for each collection, and `db.version()`.
+
+### 9.3 Finish the stack
+
+12. Deploy the stack so the API migrations roll forward from the restored changelog. This takes a
+    fresh backup of the restored database first:
+    ```bash
+    ./scripts/deploy-stack.sh --pull production
+    ```
+13. Apply the vhosts and confirm the certificate:
+    ```bash
+    sudo ./scripts/apply-nginx.sh --dry-run
+    sudo ./scripts/apply-nginx.sh
+    sudo certbot renew --dry-run
+    ```
+14. Install the cron wrapper and the crontab from `host/crontab.example`; verify
+    `/home/debian/backups/goat-it/production.log` and the healthchecks.io checks.
+15. Enable UFW and confirm only 22, 80 and 443 are reachable; verify `docker ps` shows only
+    loopback-published ports.
+16. Exercise the alert path and then run a green audit:
+    ```bash
+    ./scripts/operations-audit.sh --simulate-failure
+    ./scripts/operations-audit.sh
+    ./scripts/health-check.sh production all
+    ```
+17. Verify all six domains and the production admin Basic Auth.
+
+Never recreate MongoDB data from memory; use the verified backup. A failed backup in step 12 stops
+the deploy before any migration runs. A failed migration stops the deploy before the API container
+is created or recreated, but migrations that already finished stay applied. Restoring the verified
+backup rewinds `migration_changelog` but replaces only the collections present in the archive, so
+collections that completed migrations created stay in the database: review and drop them before
+replaying the migration.
+
 
 ## 10. Troubleshooting
 
@@ -740,8 +920,10 @@ mode remain available; `sudo ufw disable` is the manual recovery.
 
 The Debian nginx package owns `/etc/logrotate.d/nginx`. The `logrotate` package also ships a
 `/etc/logrotate.d/btmp`; `host/logrotate/btmp` overrides it with `maxsize 100M` and `notifempty`.
-Keep the override when the package reports a modified conffile. The daily `logrotate.timer` runs
-both.
+Keep the override when the package reports a modified conffile. The daily `logrotate.timer` runs all
+rules. `host/logrotate/goat-it-backups` rotates the backup wrapper logs weekly and keeps eight
+generations, compressing each one at the next rotation (`delaycompress` leaves the most recent
+rotated log uncompressed).
 
 ```bash
 systemctl is-active logrotate.timer

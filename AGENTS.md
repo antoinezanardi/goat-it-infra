@@ -22,7 +22,7 @@
 
 ```bash
 make hooks   # once per clone: installs pre-commit secret scan + pre-push guards
-make check   # local checks: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
+make check   # local checks: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
 make guards  # repository guards + Compose validation
 make lint    # ShellCheck + actionlint
 make nginx   # parse the six vhosts with nginx -t
@@ -31,8 +31,9 @@ make secrets # gitleaks working tree + history
 ```
 
 - Needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and `git`.
-  ShellCheck, actionlint, gitleaks and nginx run from versions declared in the Makefile/scripts;
-  don't rely on local installs. `make check` does not run `zizmor` — that check exists only in CI.
+  ShellCheck, actionlint, gitleaks, fail2ban and nginx run from versions pinned in
+  `scripts/lib/images.sh` and `scripts/check-nginx.sh`; don't rely on local installs. `make check`
+  does not run `zizmor` — that check exists only in CI.
 - Tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
   container. `tests/lib.sh` refuses to run outside it; never execute `tests/test_*.sh` directly
   on the host.
@@ -83,11 +84,16 @@ make secrets # gitleaks working tree + history
 - Only the six Goat It files in `nginx/sites-available/` are managed. Host Nginx is shared with
   another project; never replace or delete other vhosts. Vhost files intentionally have no
   `.conf` suffix (CI copies them with one), and `apply-nginx.sh` has a hardcoded `FILES` list:
-  adding or renaming a vhost means updating that list and `scripts/lib/common.sh` too.
+  adding or renaming a vhost means updating that list and `scripts/lib/common.sh` too. `--only`
+  selects a subset of that list; it never adds a file.
 - `env/*.env.example` must contain exactly the union of variables referenced by
   `compose/*/docker-compose.yml`, with placeholders only; real env files are never tracked. Adding
   a variable means updating both examples, the Compose files and `scripts/check-env-examples.sh`
   for a new secret placeholder.
+- The Gitleaks CLI version and its image tag are pinned in `scripts/lib/images.sh`, and the CLI
+  version is pinned again in `.github/workflows/validate.yml`. Renovate can advance one pin without
+  the other; `scripts/check-consistency.sh` fails when the image tag is not `v${GITLEAKS_VERSION}`
+  or the CI pin differs.
 
 ## Deploy model
 
@@ -127,7 +133,9 @@ make secrets # gitleaks working tree + history
   `REJECTED reason=...` without the rejected value.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
-  deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate.
+  deploy and leaves the old API running; `web-admin`/`web-game` deploys never migrate. A stack
+  deploy with no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up
+  and migrates it before the rest of the stack; an API service deploy refuses that situation.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`; the broker requires
   `--require-tip` for production and refuses each guard with an audited reason. Don't bypass them.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly
@@ -140,10 +148,13 @@ make secrets # gitleaks working tree + history
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`. Preserve those checks.
-- `scripts/apply-nginx.sh` is root-only (`--dry-run` works without sudo), backs up the current
-  files, runs `nginx -t`, reloads only on success and restores the previous files on failure.
-- `scripts/restore-mongodb.sh` refuses the live `goat-it` database. `admin.staging.goat-it.fr` is
-  intentionally public for contributor testing: never restore production data into preproduction.
+- `scripts/apply-nginx.sh` is root-only (`--dry-run` works without sudo; `--only` applies a subset),
+  backs up the current files, runs `nginx -t`, reloads only on success and restores the previous
+  files on failure.
+- `scripts/restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and
+  an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
+  verifies the archive size and sha256. `admin.staging.goat-it.fr` is intentionally public for
+  contributor testing: never restore production data into preproduction.
 
 ## CI and workflow rules
 
@@ -232,5 +243,5 @@ source of the protocol; agent files reference it instead of restating the tools.
 - A PR must not touch the VPS itself; VPS-touching steps stay in the runbook. Update
   `README.md`, `docs/runbook.md` and `scripts/README.md` when behavior changes.
 - `host/` files are references only; no script or workflow applies them. Don't install them
-  speculatively. The fail2ban jails and filter are captured under `host/fail2ban/`; tuning the
-  `nginx-admin-goat` jail is a hardening item.
+  speculatively. The fail2ban jails and filter live under `host/fail2ban/`; `make fail2ban` validates
+  the admin filter and the jail bans after 3 failures in 10 minutes.

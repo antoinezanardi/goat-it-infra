@@ -133,12 +133,14 @@ opencode.json             Shared model, permission guardrails and compaction for
 
 ```bash
 make hooks     # once per clone: installs the pre-commit secret scan and pre-push guards
-make check     # everything CI runs: guards, ShellCheck, actionlint, nginx -t, tests, gitleaks
+make check     # local gate: guards, ShellCheck, actionlint, nginx -t, tests, fail2ban, gitleaks
 ```
 
 `make check` needs a running Docker daemon with Compose v2, plus `jq`, `openssl`, `python3` and
-`git`. ShellCheck, actionlint, gitleaks and nginx run from the versions declared in the Makefile and
-scripts, so you do not need local installs. See `make help` for single targets.
+`git`. ShellCheck, actionlint, gitleaks and the fail2ban check run from the versions pinned in
+`scripts/lib/images.sh`; the Nginx parser is pinned in `scripts/check-nginx.sh`, so you do not need
+local installs. CI calls the same ShellCheck, actionlint, Nginx, fail2ban and gitleaks versions. The
+CI-only checks are zizmor and CodeQL. See `make help` for single targets.
 
 The Bash tests need root and a fake `/etc/nginx`, so `tests/run.sh` runs them in a disposable Debian
 container; never run `tests/test_*.sh` directly on the host. The [scripts guide](scripts/README.md)
@@ -203,7 +205,9 @@ secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 pending API migrations, runs `docker compose up -d --remove-orphans`, and checks health. It does
 **not** pull images (unless you pass `--pull`, which pulls only `api`, `web-admin` and `web-game`,
 never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
-failed backup or migration stops the deploy before the API is recreated.
+failed backup or migration stops the deploy before the API is recreated. On a host with no MongoDB
+container, the script audits the first-boot probe, starts MongoDB alone, then takes the first backup
+and applies the initial migrations before starting the rest of the stack.
 
 In production, the script also refuses an app tag that is not `vX.Y.Z` and a recorded image digest
 that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check).
@@ -267,11 +271,14 @@ sudo ./scripts/apply-nginx.sh --dry-run
 sudo ./scripts/apply-nginx.sh
 ```
 
-The script backs up the current files, installs the repository versions, runs `nginx -t`, reloads
-Nginx only if the test passes, and restores the previous files on failure (covered by a test). It
-only manages the six Goat It vhosts; vhosts owned by other projects on the shared host are untouched.
-Do not run `certbot --nginx` against these files: Certbot uses `certonly --webroot`, as documented in
-the [runbook](docs/runbook.md#certbot).
+`--only <vhost>` applies a subset of the six managed files for a staged rollout, for example
+`admin.staging.goat-it.fr` before the production admin. The script backs up the current files,
+installs the repository versions, runs `nginx -t`, reloads Nginx only if the test passes, and
+restores the previous files on failure (covered by a test). It only manages the six Goat It vhosts;
+vhosts owned by other projects on the shared host are untouched. Both admin vhosts apply a per-IP
+`limit_req` (1 request/second, burst 80, `429`) and the production admin feeds the `nginx-admin-goat`
+fail2ban jail. Do not run `certbot --nginx` against these files: Certbot uses `certonly --webroot`,
+as documented in the [runbook](docs/runbook.md#certbot).
 
 ## <a name="backups">💾 Backups</a>
 
@@ -280,13 +287,16 @@ the [runbook](docs/runbook.md#certbot).
 ./scripts/restore-mongodb.sh production /home/debian/backups/goat-it/production/backup.archive.gz goat-it-restore
 ```
 
-Backups are private (`600`), verified with `gzip -t`, pruned by age and count after the new backup
-is verified. A VPS-only `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted
-off-site copy: the post hook encrypts the archive with `age` using a public key only and uploads it
-to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only after a verified
-upload, and it emails the maintainer when a backup stops. The daily cron at 03:15/03:20 UTC writes
-both environments through `backup-alert.sh`; failures are also logged and mailed to the local
-`debian` mailbox. The restore script refuses to target the live `goat-it` database.
+Backups are private (`600`), verified with `gzip -t`, and paired with a sidecar (`environment`,
+`database`, `size`, `sha256`, creation time) before pruning by age and count. A VPS-only
+`/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted off-site copy: the post
+hook encrypts the archive with `age` using a public key only and uploads it and the plaintext
+metadata sidecar to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only
+after a verified upload, and it emails the maintainer when a backup stops. A failed ping or off-site
+prune is logged and does not fail the verified backup. The daily cron at 03:15/03:20 UTC writes both
+environments through `backup-alert.sh`; failures are also logged and mailed to the local `debian`
+mailbox, and the wrapper refuses to run while its alert address is still a placeholder. The restore
+script verifies the sidecar, refuses the live `goat-it` database and the MongoDB system databases.
 
 See the [runbook](docs/runbook.md#7-mongodb-backups) for the off-site layout and the
 [backup reference](host/backup/README.md) for key handling and the restore drill.
@@ -308,10 +318,11 @@ security model:
 The full threat model, the controls and the accepted risks are in
 [docs/security-model.md](docs/security-model.md). In particular:
 
-- `admin.goat-it.fr` is protected by Basic Auth.
+- `admin.goat-it.fr` is protected by Basic Auth and a per-IP rate limit.
 - `admin.staging.goat-it.fr` is **intentionally unauthenticated** so contributors can explore the
   preproduction admin. It holds no production data; never restore production data into
-  preproduction. See [accepted risks](docs/security-model.md#accepted-risks).
+  preproduction. It is rate-limited at the Nginx edge. See
+  [accepted risks](docs/security-model.md#accepted-risks).
 - MongoDB has no authentication and is reachable only from its Compose network; this remains a
   tracked hardening item, not an internet-facing service.
 

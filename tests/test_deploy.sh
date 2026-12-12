@@ -6,6 +6,23 @@ new_sandbox
 STACK="${REPO}/scripts/deploy-stack.sh"
 SERVICE="${REPO}/scripts/deploy-service.sh"
 
+# The backup stamp has one-second resolution and the deploy tests run several backups in a row.
+# Use an incrementing clock for the stamp so a collision test cannot make a deploy flaky.
+cat > "${SANDBOX}/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then
+  counter="${SANDBOX}/date.count"
+  n=0
+  [[ -f "${counter}" ]] && n="$(cat "${counter}")"
+  n=$((n + 1))
+  echo "${n}" > "${counter}"
+  printf '20260101T%06dZ\n' "${n}"
+else
+  /bin/date "$@"
+fi
+FAKE
+chmod +x "${SANDBOX}/bin/date"
+
 echo "- secret file guards"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a missing secrets file"
@@ -230,12 +247,42 @@ FAKE_COMPOSE_MONGO_IMAGE="${CHANGED_MONGO}" GOAT_IT_ALLOW_MONGODB_CHANGE=1 run "
 assert_status 0 "${STATUS}" "allows a planned MongoDB image change with the override"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change allowed env=production" "audits the MongoDB override"
 
-echo "- MongoDB absent skips the image guard and stops at the health check"
+echo "- MongoDB absent starts MongoDB alone, then backs up and migrates before the stack"
+rm -f "${SANDBOX}/mongo-started"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
 FAKE_NO_MONGO_CONTAINER=1 run "${STACK}" production
-assert_nonzero "${STATUS}" "stops before migrating when MongoDB is absent"
+assert_status 0 "${STATUS}" "reaches the health gate on a fresh host"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change skipped env=production reason=no-mongodb-container" "audits the absent MongoDB container"
-assert_contains "${OUT}" "not healthy" "the existing MongoDB health check stops the first-boot path"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate skipped env=production reason=no-mongodb-container" "audits the first-boot probe"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps --wait --wait-timeout 120 mongodb" "starts MongoDB alone first"
+assert_before "up -d --no-deps" "mongodump" "starts MongoDB before the first backup"
+assert_before "mongodump" "run --rm --no-deps api" "backs up before migrating"
+assert_before "run --rm --no-deps api" "up -d --remove-orphans" "migrates before the full stack"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate ok env=production" "applies the initial migrations"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "runs migrate-mongo up"
+
+echo "- a failed first backup stops the first boot"
+rm -f "${SANDBOX}/mongo-started"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_NO_MONGO_CONTAINER=1 FAKE_MONGODUMP_MODE=corrupt run "${STACK}" production
+assert_nonzero "${STATUS}" "stops when the first backup is corrupt"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the failed first backup"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=backup" "names the backup step"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --remove-orphans" "does not start the full stack"
+rm -f "${SANDBOX}/mongo-started"
+
+echo "- an API service deploy refuses a first boot"
+rm -f "${SANDBOX}/mongo-started"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_NO_MONGO_CONTAINER=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses an API deploy without MongoDB"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate refused env=production reason=no-mongodb-container" "audits the refused first boot"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo" "does not migrate without MongoDB"
+rm -f "${SANDBOX}/mongo-started"
 
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"

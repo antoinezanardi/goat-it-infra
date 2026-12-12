@@ -1,5 +1,13 @@
+# Distinct zone name: defining the same zone twice in the http context is an nginx error.
+# The staging admin is intentionally unauthenticated; the same measured burst as production keeps a
+# cold page load working while the 1r/s sustained rate throttles bots.
+limit_req_zone $binary_remote_addr zone=admin_staging_limit:10m rate=1r/s;
+
 server {
     server_name admin.staging.goat-it.fr www.admin.staging.goat-it.fr;
+
+    limit_req zone=admin_staging_limit burst=80 nodelay;
+    limit_req_status 429;
 
     if ($host = www.admin.staging.goat-it.fr) {
         return 301 https://admin.staging.goat-it.fr$request_uri;

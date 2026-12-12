@@ -11,8 +11,10 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A secret is used while still a placeholder | The deploy scripts refuse `CHANGE_ME`-style values and report only variable names (VPS) |
 | A secrets file is readable by others | Deploy scripts require mode 600/400, owner = caller, non-writable directory; they stop otherwise (VPS) |
 | A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values; public Actions logs and artifacts contain no secret values by design |
-| Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline (VPS) |
+| Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline; the plaintext sidecar holds metadata only (VPS) |
+| A restore crosses environments or targets a system database | `restore-mongodb.sh` always refuses the live `goat-it` database and `admin`/`config`/`local`; when a sidecar is present it refuses an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` and verifies size and sha256, and it warns for an archive without a sidecar (VPS) |
 | A service is exposed by mistake | CI fails unless every published port is bound to `127.0.0.1`, MongoDB publishes nothing, and no service is privileged, uses host namespaces, or mounts `/` or the Docker socket |
+| Admin brute force or a single-source request flood | The production admin is behind Basic Auth; the `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for 1 hour and doubles repeats up to a week; both admin vhosts apply `limit_req` at 1 request/second per IP with an 80-request burst and `429` (VPS) |
 | A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
@@ -70,7 +72,8 @@ preproduction admin is a public sandbox so contributors and curious visitors can
 The safeguards are:
 
 - it is **preproduction only** and must never hold production data;
-- the production admin is protected by Basic Auth (`/etc/nginx/.htpasswd_admin`);
+- the production admin is protected by Basic Auth (`/etc/nginx/.htpasswd_admin`) and an Nginx rate
+  limit; the staging admin is intentionally unauthenticated and rate-limited at the Nginx edge;
 - the web-admin BFF holds the preproduction admin API key, not the production one;
 - `restore-mongodb.sh` refuses the live `goat-it` database, and the runbook forbids restoring
   production data into preproduction.
@@ -97,8 +100,10 @@ remain.
   forced-command key restricted to the deploy entrypoints would limit a stolen key.
 - MongoDB has no authentication and the API has no variable to authenticate; the databases share one
   Compose network with the internet-facing applications.
-- The vhosts have no security headers, HSTS or request limiting; the `nginx-admin-goat` fail2ban jail
-  bans after a single failure for about four days (see `host/fail2ban/README.md`).
+- The vhosts have no security headers or HSTS. Request limiting covers the two admin vhosts
+  (`1r/s`, burst 80, `429`); the game and API vhosts are not rate-limited yet. The
+  `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for an hour and doubles
+  repeats up to a week (see `host/fail2ban/README.md`).
 - Images: preproduction uses development tags; production only accepts `vX.Y.Z` release tags,
   enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
   tag with its registry digest. MongoDB is pinned by digest in the Compose files. Logs are bounded

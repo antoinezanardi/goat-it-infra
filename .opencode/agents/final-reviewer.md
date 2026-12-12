@@ -261,7 +261,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   `GET /` in both, and web-game uses `GET /healthz` in both; do not flag those against the API paths.
 - **Nginx scope:** only the six Goat It files in `nginx/sites-available/` are managed; they have no
   `.conf` suffix. Adding or renaming a vhost updates the hardcoded `FILES` list in
-  `scripts/apply-nginx.sh` and `scripts/lib/common.sh`.
+  `scripts/apply-nginx.sh` and `scripts/lib/common.sh`. `--only` selects a subset of that list; it
+  never adds a file.
 - **Env examples:** `env/*.env.example` contains exactly the union of variables referenced by
   `compose/*/docker-compose.yml`, with placeholders only. A new variable updates both examples, the
   Compose files and `scripts/check-env-examples.sh` for a new secret placeholder.
@@ -291,14 +292,18 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - `sync-checkout.sh` accepts only commits on `origin/main`; production requires `--require-tip`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the deploy
-  and leaves the old API running. `web-admin`/`web-game` deploys never migrate.
+  and leaves the old API running. `web-admin`/`web-game` deploys never migrate. A stack deploy with
+  no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up and migrates
+  it before the rest of the stack; an API service deploy refuses that situation.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`.
-- `apply-nginx.sh` is root-only (`--dry-run` works without sudo), backs up the current files, runs
-  `nginx -t`, reloads only on success and restores the previous files on failure.
-- `restore-mongodb.sh` refuses the live `goat-it` database; production data never goes into
-  preproduction.
+- `apply-nginx.sh` is root-only (`--dry-run` works without sudo; `--only` applies a subset), backs up
+  the current files, runs `nginx -t`, reloads only on success and restores the previous files on
+  failure.
+- `restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and an
+  environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
+  verifies the archive size and sha256. Production data never goes into preproduction.
 
 ### 4. CI and workflows
 
