@@ -87,7 +87,7 @@ flowchart LR
 
 | Thing | Location | In Git? |
 |---|---|---|
-| Compose stacks, Nginx vhosts, scripts, workflows | this repository | yes |
+| Compose stacks, Nginx vhosts and shared snippets, scripts, workflows | this repository | yes |
 | Secrets (`production.env`, `preproduction.env`) | `/home/debian/goat-it-secrets/` | never |
 | Deployed image tags, deployment history, lock | `/home/debian/goat-it-state/` | never |
 | TLS certificates and keys | `/etc/letsencrypt/` | never |

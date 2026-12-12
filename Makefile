@@ -20,7 +20,7 @@ lint: ## ShellCheck and actionlint, with the versions CI uses
 	set -euo pipefail; scripts/check-shellcheck.sh
 	set -euo pipefail; scripts/check-actionlint.sh
 
-nginx: ## Parse the six Nginx vhosts with nginx -t
+nginx: ## Check the edge policy and parse the Nginx vhosts and snippets
 	set -euo pipefail; scripts/check-nginx.sh
 
 test: ## Script test suite (disposable container)

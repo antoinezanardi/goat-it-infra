@@ -5,12 +5,19 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 SCRIPT="${REPO}/scripts/apply-nginx.sh"
 AVAILABLE=/etc/nginx/sites-available
 ENABLED=/etc/nginx/sites-enabled
+SNIPPETS=/etc/nginx/snippets
+SNIPPET_NAMES=(goat-it-tls.conf goat-it-security-headers.conf goat-it-proxy.conf)
 mkdir -p "${AVAILABLE}" "${ENABLED}" /fake /var/backups
 
 cat > /fake/nginx <<'FAKE'
 #!/bin/sh
 echo "nginx $*" >> /fake/calls
 if [ "$1" = "-t" ] && [ -e /fake/fail ]; then echo "nginx: [emerg] simulated syntax error"; exit 1; fi
+if [ "$1" = "-t" ] && [ -e /fake/fail-first ]; then
+  rm -f /fake/fail-first
+  echo "nginx: [emerg] simulated first-test failure"
+  exit 1
+fi
 exit 0
 FAKE
 cat > /fake/systemctl <<'FAKE'
@@ -21,7 +28,7 @@ chmod +x /fake/nginx /fake/systemctl
 export GOAT_IT_TESTING=1 NGINX_BIN=/fake/nginx SYSTEMCTL_BIN=/fake/systemctl
 
 reset_host() {
-  rm -rf "${AVAILABLE:?}"/* "${ENABLED:?}"/* /fake/calls /fake/fail /var/backups/goat-it-nginx
+  rm -rf "${AVAILABLE:?}"/* "${ENABLED:?}"/* "${SNIPPETS:?}" /fake/calls /fake/fail /fake/fail-first /var/backups/goat-it-nginx
 }
 
 echo "- first install"
@@ -30,6 +37,9 @@ run "${SCRIPT}"
 assert_status 0 "${STATUS}" "installs the six vhosts"
 for vhost in goat-it.fr staging.goat-it.fr admin.goat-it.fr admin.staging.goat-it.fr api.goat-it.fr api.staging.goat-it.fr; do
   assert_symlink "${ENABLED}/${vhost}" "enabled symlink for ${vhost}"
+done
+for snippet in "${SNIPPET_NAMES[@]}"; do
+  assert_file "${SNIPPETS}/${snippet}" "installs shared snippet ${snippet}"
 done
 assert_contains "$(cat /fake/calls)" "systemctl reload nginx" "reloads nginx after a passing test"
 
@@ -51,6 +61,9 @@ assert_status 0 "${STATUS}" "installs only the selected vhost"
 assert_symlink "${ENABLED}/admin.staging.goat-it.fr" "enables the selected vhost"
 assert_no_file "${AVAILABLE}/admin.goat-it.fr" "does not install the other vhosts"
 assert_no_file "${ENABLED}/goat-it.fr" "does not enable the other vhosts"
+for snippet in "${SNIPPET_NAMES[@]}"; do
+  assert_file "${SNIPPETS}/${snippet}" "always installs shared snippet ${snippet} with --only"
+done
 run "${SCRIPT}" --only unknown.vhost
 assert_status 2 "${STATUS}" "rejects an unknown vhost"
 assert_contains "${OUT}" "Unknown vhost: unknown.vhost" "names the unknown vhost"
@@ -67,6 +80,7 @@ run "${SCRIPT}" --only admin.goat-it.fr
 assert_nonzero "${STATUS}" "reports the failure"
 assert_status "OLD-CONTENT" "$(cat "${AVAILABLE}/admin.goat-it.fr")" "restores the selected vhost"
 assert_no_file "${AVAILABLE}/admin.staging.goat-it.fr" "leaves other vhosts untouched"
+assert_no_file "${SNIPPETS}/goat-it-tls.conf" "removes snippets that did not exist before"
 rm -f /fake/fail
 
 echo "- nginx backup retention"
@@ -83,15 +97,31 @@ assert_status 10 "${COUNT}" "keeps the ten newest snapshots"
 echo "- failed nginx -t restores the previous state (regression test)"
 reset_host
 echo "OLD-CONTENT" > "${AVAILABLE}/api.goat-it.fr"
+chmod 600 "${AVAILABLE}/api.goat-it.fr"
 ln -s "${AVAILABLE}/api.goat-it.fr" "${ENABLED}/api.goat-it.fr"
 touch /fake/fail
 run "${SCRIPT}"
 assert_nonzero "${STATUS}" "reports the failure"
 assert_contains "${OUT}" "restoring previous files" "announces the rollback"
 assert_status "OLD-CONTENT" "$(cat "${AVAILABLE}/api.goat-it.fr")" "restores the previous vhost content"
+assert_status "600" "$(stat -c '%a' "${AVAILABLE}/api.goat-it.fr")" "restores the previous vhost mode"
 assert_no_file "${AVAILABLE}/goat-it.fr" "removes vhosts that did not exist before"
 assert_no_file "${ENABLED}/goat-it.fr" "removes symlinks that did not exist before"
 assert_symlink "${ENABLED}/api.goat-it.fr" "keeps the previous symlink"
+assert_no_file "${SNIPPETS}/goat-it-tls.conf" "removes snippets that did not exist before"
+assert_not_contains "$(cat /fake/calls)" "systemctl reload nginx" "does not reload when the restored config still fails nginx -t"
+
+echo "- a failed apply reloads when the restored config passes nginx -t"
+reset_host
+echo "OLD-CONTENT" > "${AVAILABLE}/api.goat-it.fr"
+ln -s "${AVAILABLE}/api.goat-it.fr" "${ENABLED}/api.goat-it.fr"
+touch /fake/fail-first
+run "${SCRIPT}"
+assert_nonzero "${STATUS}" "reports the failure"
+assert_contains "${OUT}" "restoring previous files" "announces the rollback"
+assert_status "OLD-CONTENT" "$(cat "${AVAILABLE}/api.goat-it.fr")" "restores the previous vhost content"
+assert_contains "$(cat /fake/calls)" "systemctl reload nginx" "reloads after a passing restore"
+rm -f /fake/fail-first
 
 echo "- safety refusals"
 reset_host

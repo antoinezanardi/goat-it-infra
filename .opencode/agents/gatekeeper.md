@@ -187,7 +187,8 @@ Run one target at a time so a failure can be attributed and fixed:
 2. **Lint:** `make lint`
    - ShellCheck on `scripts/`, `tests/`, `.githooks/` and `host/backup/`, then actionlint.
 3. **Nginx:** `make nginx`
-   - Parses the six vhosts with `nginx -t` against dummy TLS material in a throwaway container.
+   - Runs the edge-policy guard, then parses the six vhosts and the shared snippets with `nginx -t`
+     against dummy TLS material in a throwaway container.
 4. **Tests:** `make test`
    - Runs the Bash suite in a disposable Debian container. It needs root *inside* the container;
      never run `tests/test_*.sh` directly on the host.
