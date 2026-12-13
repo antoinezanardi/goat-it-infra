@@ -124,7 +124,7 @@ nginx/snippets/           Repository-owned TLS, security-header and proxy snippe
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (ssh, fail2ban, logrotate, journald, swap, firewall, Docker, cron, optional sudoers)
-docs/                     Architecture, security model, runbook and assets
+docs/                     Architecture, security model, DNS, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .opencode/                Agent definitions (docs-fetcher, gatekeeper, final-reviewer, receiving-code-review) and the context7 skill
 opencode.json             Shared model, permission guardrails and compaction for OpenCode
@@ -377,6 +377,7 @@ open a public issue with exploit details.
 
 - **[Architecture](docs/architecture.md)** — runtime and change-flow diagrams, glossary and what lives where.
 - **[Security model](docs/security-model.md)** — threats, controls, accepted risks and known gaps.
+- **[DNS](docs/dns.md)** — zone records, the nightly verifier and the VPS replacement procedure.
 - **[Runbook](docs/runbook.md)** — deploy, rollback, Nginx, secrets, backups, audit, disaster recovery and troubleshooting.
 - **[Scripts guide](scripts/README.md)** — every script, its guarantees and the common commands.
 - **[Host references](host/README.md)** — SSH, fail2ban, logrotate, journald, swap, firewall, Docker and cron references.
