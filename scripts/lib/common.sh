@@ -178,7 +178,8 @@ env_file_value() {
 }
 
 # Never prints values, only variable names. Handles quoted empty values, `export KEY=`, a value
-# followed by a comment, and quoted placeholders such as API_TAG="v0.0.0".
+# followed by a comment, and quoted placeholders such as API_TAG="v0.0.0". Pass `allow-empty` for
+# the optional backup settings file, where a blank optional URL is legitimate.
 refuse_placeholders() {
   local file="$1" allow_empty="${2:-}" line key value keys="" empty_keys="" pattern_lower="${PLACEHOLDER_PATTERN,,}"
   while IFS= read -r line || [[ -n "${line}" ]]; do
