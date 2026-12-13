@@ -124,7 +124,8 @@ check_caa() {
     # ;parameters, so it is optional in the match: a critical property must be caught either way.
     if [[ "${line}" =~ has[[:space:]]+CAA[[:space:]]+record[[:space:]]+([0-9]+)[[:space:]]+([A-Za-z0-9-]+)([[:space:]]+\"?([^\"[:space:]]*))? ]]; then
       flags="${BASH_REMATCH[1]}"
-      tag="${BASH_REMATCH[2]}"
+      # RFC 8659 4.1: matching of tags is case insensitive and host preserves the stored case.
+      tag="$(printf '%s' "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]')"
       issuer="${BASH_REMATCH[4]:-}"
       issuer="${issuer%%;*}"
       # RFC 8659 4.1: a critical property the verifier does not implement blocks issuance.

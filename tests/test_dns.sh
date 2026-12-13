@@ -93,6 +93,9 @@ case "${type}" in
     elif [[ "${FAKE_DNS_CAA_CRITICAL_EMPTY:-0}" == "1" ]]; then
       echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
       echo 'goat-it.fr has CAA record 128 tbs ""'
+    elif [[ "${FAKE_DNS_CAA_UPPERCASE:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 ISSUE "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 128 IODEF "mailto:security@goat-it.fr"'
     else
       echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
     fi
@@ -191,6 +194,9 @@ assert_contains "${OUT}" "fail CAA goat-it.fr: a critical property is not unders
 FAKE_DNS_CAA_CRITICAL_EMPTY=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails on a critical CAA property with an empty value"
 assert_contains "${OUT}" "fail CAA goat-it.fr: a critical property is not understood (tbs)" "reports the empty critical property"
+FAKE_DNS_CAA_UPPERCASE=1 run "${DNS}"
+assert_status 0 "${STATUS}" "matches CAA tags case-insensitively"
+assert_contains "${OUT}" "ok CAA goat-it.fr allows letsencrypt.org only" "accepts uppercase issue and critical iodef tags"
 FAKE_DNS_CAA_NO_ISSUE=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails when CAA has no issue record"
 assert_contains "${OUT}" "fail CAA goat-it.fr: no issue record names letsencrypt.org" "reports the missing issue record"
