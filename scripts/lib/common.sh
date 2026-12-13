@@ -15,6 +15,9 @@ STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
 
 readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid|(^|=)v0\.0\.0[[:space:]]*$'
 readonly PRODUCTION_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+# Mirrors the API's APP_ENV_SCHEMA (goat-it-api src/infrastructure/api/auth/constants).
+readonly API_KEY_HMAC_SECRET_MIN_LENGTH=32
+readonly API_KEY_MIN_LENGTH=24
 readonly APP_SERVICES=(api web-admin web-game)
 
 # Nginx files managed by scripts/apply-nginx.sh. A vhost name is also its canonical upstream Host.
@@ -74,6 +77,7 @@ load_environment() {
       API_PORT=9696
       WEB_ADMIN_PORT=3006
       WEB_GAME_PORT=3007
+      CORS_ORIGIN="https://goat-it.fr"
       VHOST_API="api.goat-it.fr"
       VHOST_WEB_ADMIN="admin.goat-it.fr"
       VHOST_WEB_GAME="goat-it.fr"
@@ -89,6 +93,7 @@ load_environment() {
       API_PORT=9494
       WEB_ADMIN_PORT=3004
       WEB_GAME_PORT=3005
+      CORS_ORIGIN="https://staging.goat-it.fr"
       VHOST_API="api.staging.goat-it.fr"
       VHOST_WEB_ADMIN="admin.staging.goat-it.fr"
       VHOST_WEB_GAME="staging.goat-it.fr"
@@ -140,18 +145,100 @@ require_secret_file() {
   fi
 }
 
-# Never prints values, only variable names.
+# Trims an env-file value, drops an inline comment and strips one pair of matching quotes.
+# Never used to execute the file.
+env_value_clean() {
+  local value="$1"
+  value="${value%$'\r'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ "${value}" == \#* ]]; then
+    value=""
+  else
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
+  if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  fi
+  printf '%s' "${value}"
+}
+
+# Reads the last KEY=value line of an env file without sourcing it. Supports `export KEY=value`;
+# the value is cleaned but never printed by the callers.
+env_file_value() {
+  local file="$1" key="$2" line value=""
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    if [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?${key}=(.*)$ ]]; then
+      value="${BASH_REMATCH[2]}"
+    fi
+  done < "${file}"
+  env_value_clean "${value}"
+}
+
+# Never prints values, only variable names. Handles quoted empty values, `export KEY=`, a value
+# followed by a comment, and quoted placeholders such as API_TAG="v0.0.0".
 refuse_placeholders() {
-  local file="$1" keys
-  keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -i -E "${PLACEHOLDER_PATTERN}" | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
-  if [[ -n "${keys}" ]]; then
+  local file="$1" line key value keys="" empty_keys="" pattern_lower="${PLACEHOLDER_PATTERN,,}"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+    [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[2]}"
+    value="$(env_value_clean "${BASH_REMATCH[3]}")"
+    if [[ -z "${value}" ]]; then
+      empty_keys+="${key}"$'\n'
+    elif [[ "${value,,}" =~ ${pattern_lower} ]]; then
+      keys+="${key}"$'\n'
+    fi
+  done < "${file}"
+
+  keys="$(printf '%s' "${keys}" | sort -u | tr '\n' ' ')"
+  if [[ -n "${keys// /}" ]]; then
     reject_audit "placeholder" "keys=${keys% }"
     die "${file} still contains example placeholder values for: ${keys}"
   fi
-  keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*$' | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
-  if [[ -n "${keys}" ]]; then
-    reject_audit "empty-value" "keys=${keys% }"
-    die "${file} has empty values for: ${keys}"
+  empty_keys="$(printf '%s' "${empty_keys}" | sort -u | tr '\n' ' ')"
+  if [[ -n "${empty_keys// /}" ]]; then
+    reject_audit "empty-value" "keys=${empty_keys% }"
+    die "${file} has empty values for: ${empty_keys}"
+  fi
+}
+
+# Fail early instead of letting the API reject a weak or shared key at boot. The values never
+# reach the audit log or the terminal.
+validate_api_keys() {
+  local file="$1" hmac admin game
+  hmac="$(env_file_value "${file}" API_KEY_HMAC_SECRET)"
+  admin="$(env_file_value "${file}" ADMIN_API_KEY)"
+  game="$(env_file_value "${file}" GAME_API_KEY)"
+
+  if (( ${#hmac} < API_KEY_HMAC_SECRET_MIN_LENGTH )); then
+    reject_audit "weak-api-key" "key=API_KEY_HMAC_SECRET"
+    die "API_KEY_HMAC_SECRET must be at least ${API_KEY_HMAC_SECRET_MIN_LENGTH} characters (README.md)"
+  fi
+  if (( ${#admin} < API_KEY_MIN_LENGTH )); then
+    reject_audit "weak-api-key" "key=ADMIN_API_KEY"
+    die "ADMIN_API_KEY must be at least ${API_KEY_MIN_LENGTH} characters (README.md)"
+  fi
+  if (( ${#game} < API_KEY_MIN_LENGTH )); then
+    reject_audit "weak-api-key" "key=GAME_API_KEY"
+    die "GAME_API_KEY must be at least ${API_KEY_MIN_LENGTH} characters (README.md)"
+  fi
+  if [[ "${admin}" == "${game}" ]]; then
+    reject_audit "equal-api-keys" "keys=ADMIN_API_KEY,GAME_API_KEY"
+    die "ADMIN_API_KEY and GAME_API_KEY must differ (README.md)"
+  fi
+}
+
+# The API accepts one origin or "*"; this stack uses the public website origin, never "*".
+validate_cors_origin() {
+  local file="$1" origin
+  origin="$(env_file_value "${file}" CORS_ORIGIN)"
+  if [[ ! "${origin}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+    reject_audit "invalid-cors-origin" "key=CORS_ORIGIN"
+    die "CORS_ORIGIN must be the environment's https origin, for example https://goat-it.fr (README.md)"
   fi
 }
 

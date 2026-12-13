@@ -21,14 +21,20 @@ secret_placeholder() {
   esac
 }
 
-# Variables the Compose files reference: required secrets (${VAR:?}) and image tags (${VAR:-default}).
+# Variables the Compose files reference in any interpolation form: ${VAR}, ${VAR:?},
+# ${VAR:-...}, ${VAR:+...}. Commented lines are ignored.
 required_variables() {
-  grep -h -o -E '\$\{[A-Z_]+:[?-]' "${REPO_ROOT}"/compose/*/docker-compose.yml | sed -E 's/^\$\{([A-Z_]+):.*/\1/' | sort -u
+  sed -E 's/[[:space:]]+#.*$//' "${REPO_ROOT}"/compose/*/docker-compose.yml \
+    | grep -v '^[[:space:]]*#' \
+    | grep -o -E '\$\{[A-Z_][A-Z0-9_]*[^}]*\}' \
+    | sed -E 's/^\$\{([A-Z_][A-Z0-9_]*).*/\1/' \
+    | sort -u
 }
 
 for environment in production preproduction; do
   example="env/${environment}.env.example"
   [[ -f "${REPO_ROOT}/${example}" ]] || { fail "${example}" "Missing example file."; continue; }
+  load_environment "${environment}"
 
   keys=""
   while IFS= read -r line; do
@@ -46,6 +52,8 @@ for environment in production preproduction; do
       else
         [[ "${value}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || fail "${example}" "${key} must be an image tag."
       fi
+    elif [[ "${key}" == "CORS_ORIGIN" ]]; then
+      [[ "${value}" == "${CORS_ORIGIN}" ]] || fail "${example}" "${key} must be ${CORS_ORIGIN}."
     elif expected="$(secret_placeholder "${key}")"; then
       [[ "${value}" == "${expected}" ]] || fail "${example}" "${key} must be the placeholder ${expected} (never a real value)."
     else

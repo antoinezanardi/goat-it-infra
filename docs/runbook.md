@@ -556,8 +556,14 @@ Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpas
 1. Add it to the Compose file with `${VAR:?VAR is required}`.
 2. Add it to both `env/*.env.example` files with a placeholder, and to
    `scripts/check-env-examples.sh` (it fails CI until you do).
-3. Add the real value to both server env files.
-4. Deploy and verify.
+3. If it is a deploy setting, add its validation to `scripts/lib/common.sh` and call it from both
+   deploy scripts; never print the value.
+4. Add the real value to both server env files before the deploy that requires it.
+5. Deploy and verify.
+
+`CORS_ORIGIN` is an env-driven, non-secret setting: `https://goat-it.fr` in production and
+`https://staging.goat-it.fr` in preproduction. The deploy scripts refuse `*`. A missing value stops
+`docker compose config` before any container is touched.
 
 ## 7. MongoDB backups
 
@@ -981,6 +987,13 @@ replaying the migration.
 | `Missing or unreadable environment file` | The secret file path |
 | `has mode 644; expected 600` | `chmod 600` the file; `chmod 700` its directory |
 | `still contains example placeholder values for: ...` | Replace those variables in the server env file |
+| `REJECTED ... reason=weak-api-key` / `reason=equal-api-keys` | Generate a long enough key; `ADMIN_API_KEY` and `GAME_API_KEY` must differ. The audit line names only the variables |
+| `REJECTED ... reason=empty-value` / `reason=placeholder` | A quoted empty value or a placeholder is still in the env file; replace it |
+| `REJECTED ... reason=invalid-cors-origin` | Set `CORS_ORIGIN` to the environment's `https://` origin, never `*` |
+| `CORS_ORIGIN is required` | Add the variable to the server env file; Compose stops before touching a container |
+| `read-only file system` / `EACCES` in an app log | The process writes outside `/tmp`; add a tmpfs for that path in both Compose files instead of disabling `read_only` |
+| MongoDB restarts or exits after the runtime change | Check that `/data/db` is owned by `999:999`; a fresh named volume must inherit it from the image |
+| A container was OOM-killed | Check `docker inspect --format '{{.State.OOMKilled}}' <container>`; raise the limit in both Compose files, update the runtime table and the guard, then re-validate |
 | `required variable is missing` | Add the variable to the server env file |
 | `Timed out after 600s waiting for ...deploy.lock` | A deploy is holding the lock; inspect `deploy-history.log` for `lock waiting`/`lock acquired`, wait, or re-dispatch. Raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` only if the wait is expected |
 | `Deploy rejected: production-tag-policy` | Use a `vX.Y.Z` release tag for production (section 2) |
@@ -1103,6 +1116,35 @@ cat /proc/pressure/memory
 A non-zero `full avg10` means all tasks stalled on memory reclaim. The nightly audit warns at
 `some avg10` 10% or `full avg10` 1%, and fails at 50% or 10%. Swap does not replace container
 memory limits.
+
+### Container runtime limits
+
+Both Compose stacks declare the profile documented in
+[security-model.md](security-model.md#container-runtime-limits): memory, CPU and PID limits, `init`,
+a stop grace period, and for the app containers `read_only`, uid 1000, `cap_drop: [ALL]` and a 64 MiB
+`/tmp` tmpfs. MongoDB runs as uid 999 with `cap_drop: [ALL]` and `--wiredTigerCacheSizeGB 0.6`.
+`scripts/check-consistency.sh` refuses a stack that drops the profile.
+
+Verify after a deploy:
+
+```bash
+docker inspect --format '{{.Name}} mem={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}}' \
+  goat-it-api-production goat-it-web-admin-production goat-it-web-game-production goat-it-mongodb-production
+docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}} {{.PIDs}}'
+docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.adminCommand({hostInfo:1}).system.memLimitMB'
+docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.serverStatus().wiredTiger.cache["maximum bytes configured"]'
+```
+
+A read-only app container that exits with `EACCES` or `ENOENT` is writing outside `/tmp`: identify
+the path in `docker logs` and add a tmpfs for it in both Compose files; do not remove `read_only`.
+A fresh MongoDB volume must be owned by `999:999`; if it is not, the container refuses to start.
+Stop and inspect the volume ownership before deciding whether to chown it or fall back to the
+root-entrypoint capability set.
+
+Validate preproduction for at least a day before a production config deploy: watch `docker stats`,
+`cat /proc/pressure/memory`, the host's OOM messages and the container restart counts. If a limit is
+too tight, raise it in both Compose files, update the runtime table and the guard together, and
+repeat the validation.
 
 ### Docker, containerd and Compose updates
 

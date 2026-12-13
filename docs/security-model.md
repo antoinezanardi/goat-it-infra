@@ -17,8 +17,10 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | Admin brute force or a single-source request flood | The production admin is behind Basic Auth; the `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for 1 hour and doubles repeats up to a week; both admin vhosts apply `limit_req` at 1 request/second per IP with an 80-request burst and `429` (VPS) |
 | A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
+| A third-party site calls the API from a browser | `CORS_ORIGIN` is the environment's public website origin; the API accepts one origin, and the deploy scripts refuse `*` |
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
-| The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; the nightly audit reports memory-pressure stalls. Container memory limits are not configured |
+| The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; each service has a memory limit, the WiredTiger cache is capped below its container limit, and the nightly audit reports memory-pressure stalls |
+| A container process is compromised | App processes run as `1000:1000` on a read-only root with `cap_drop: [ALL]`, `no-new-privileges` and only a `/tmp` tmpfs; MongoDB runs as `999:999` with `cap_drop: [ALL]` |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts and shared snippets in CI; `apply-nginx.sh` installs the snippets before the vhosts, tests before reload, restores with `cp -a` and reloads only if the restored configuration passes `nginx -t` (covered by a regression test) |
 | A client spoofs its address or Host, or an nginx-generated response lacks security headers | Every managed vhost overwrites `X-Forwarded-For` with `$remote_addr`, pins the upstream `Host` and includes the shared header snippet with `always`; `Permissions-Policy` is set per vhost so the applications keep their capabilities; `server_tokens off` removes the version; `goat-it.fr` is the explicit `:443` default server, enforced by the guard |
 | TLS policy drifts or is silently weakened | `nginx/snippets/goat-it-tls.conf` owns TLS 1.2/1.3, the ECDSA cipher list, session tickets off and no OCSP/DHE; CI parses the real snippet and the nightly audit probes TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance |
@@ -29,6 +31,28 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A compromised workflow token | Workflows run with `contents: read`; credentials are not persisted by checkout; the App token is short-lived and scoped per job |
 | A supply-chain change | Actions pinned by SHA (repository setting `sha_pinning_required` is on), nginx image pinned by digest, Renovate keeps pins current, zizmor audits workflows, CodeQL analyses the workflows and the Python helper |
 | Public Actions logs or artifacts leak data | Logs never echo secret values (registered secrets are masked), the deploy summary holds tags/digests/health only, and the SSH address is a registered secret that the composite action never prints |
+
+## Container runtime limits
+
+Every service declares `mem_limit`, `cpus`, `pids_limit`, `init: true` and a `stop_grace_period`.
+The app containers also run as `1000:1000` with `read_only: true`, `cap_drop: [ALL]`,
+`no-new-privileges` and one 64 MiB `/tmp` tmpfs. MongoDB runs as `999:999` with `cap_drop: [ALL]`,
+no `cap_add`, the named `/data/db` volume and `--wiredTigerCacheSizeGB 0.6`.
+`scripts/check-consistency.sh` refuses a stack that drops the profile, and
+`scripts/check-guards-negative.sh` proves the guard fails on each mutation.
+
+| Service | Memory limit | CPU limit | PID limit | Other |
+|---|---|---|---|---|
+| `api` | 1 GiB | 1.0 | 256 | `NODE_OPTIONS=--max-old-space-size=768` |
+| `web-admin` | 512 MiB | 0.5 | 256 | read-only root, uid 1000 |
+| `web-game` | 768 MiB | 0.5 | 256 | read-only root, uid 1000 |
+| `mongodb` | 1.5 GiB | 1.0 | 512 | uid 999, 0.6 GB WiredTiger cache |
+
+The defaults would be unsafe on this host: WiredTiger sizes its cache as the larger of 50% of
+(RAM − 1 GB) or 256 MB, which is about 1.37 GiB per MongoDB instance, and Node sizes its default
+heap from host RAM rather than the cgroup limit. The limits are ceilings, not reservations: actual
+usage is well below them. Their sum is above the host's 3.83 GiB, so the 2 GB swap and the nightly
+memory-pressure check remain the backstop.
 
 ## GitHub controls (public repository)
 
@@ -107,8 +131,9 @@ remain.
 - Images: preproduction uses development tags; production only accepts `vX.Y.Z` release tags,
   enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
   tag with its registry digest. MongoDB is pinned by tag and digest in both Compose files, which are
-  the source of truth for the intended patch version. Logs are bounded and `no-new-privileges` is
-  on. No resource limits, read-only root filesystems or network segmentation yet.
+  the source of truth for the intended patch version. Logs are bounded, `no-new-privileges` is on,
+  and the runtime profile is enforced. Network segmentation and MongoDB authentication are not
+  implemented yet.
 - Docker Engine, containerd, Compose and Buildx are host packages updated manually in the monthly
   maintenance window; `unattended-upgrades` does not cover the Docker apt origin because a package
   upgrade restarts the daemon.
@@ -123,6 +148,10 @@ Read-only checks:
 ss -tlnp                                   # only 22, 80, 443 (and Docker's 127.0.0.1 ports) listen
 ss -lunp | grep -E ':5355\b'               # no LLMNR listener
 docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
+docker inspect --format '{{.Name}} mem={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}}' goat-it-api-production goat-it-web-admin-production goat-it-web-game-production goat-it-mongodb-production
+docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}} {{.PIDs}}'
+docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.adminCommand({hostInfo:1}).system.memLimitMB'
+docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.serverStatus().wiredTiger.cache["maximum bytes configured"]'
 sudo ufw status verbose                    # default deny incoming; 22, 80, 443 allowed
 sudo sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'     # both "no"; -C applies Match blocks
 sudo sshd -T -C user=debian,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'   # both "no"

@@ -17,8 +17,9 @@ All scripts assume the server layout described in the [repository README](../REA
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
 | `fetch-pr-review-threads.sh` | Developer helper: read one pull request's review threads (resolved and unresolved) through a fixed read-only GraphQL query, with pagination for a thread's comments |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
-| `check-env-examples.sh` | CI guard: env examples hold placeholders only and match the variables Compose requires |
-| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, no privileged settings, vhost/snippet lists); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match |
+| `check-env-examples.sh` | CI guard: env examples hold placeholders only, carry the environment's CORS origin, and match the variables Compose requires in any interpolation form |
+| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, the runtime limits/user/capabilities/read-only profile, CORS, no mutable production tag, vhost/snippet lists); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match |
+| `check-guards-negative.sh` | Negative test for the two guards: mutates a temporary copy (limits, read-only, capabilities, tmpfs, Mongo user/cache, CORS, tag fallback, env forms) and fails when a guard stops rejecting its invariant |
 | `check-nginx-security.sh` | CI guard: the shared snippets enforce the TLS/header/proxy policy, every vhost includes them, `goat-it.fr` is the only 443 default and no vhost or shared snippet matches the nginx 1.22.1 compatibility deny-list |
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, and the `migrate_api` helper (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
@@ -35,7 +36,8 @@ and is used by the `receiving-code-review` agent.
 ## Guarantees shared by the deploy scripts
 
 - The secrets file must be mode `600`/`400`, owned by the caller, in a directory others cannot write; otherwise the script stops. Security refusals append a `REJECTED reason=...` line to the deploy history without the rejected value.
-- Example placeholder values (`CHANGE_ME`, ...) are refused; variable names are reported, never values.
+- Example placeholder values (`CHANGE_ME`, ...) are refused, including quoted values, quoted empty values, `export KEY=` and `KEY= # comment`; variable names are reported, never values.
+- The API keys are validated before the deploy: `API_KEY_HMAC_SECRET` is at least 32 characters, `ADMIN_API_KEY` and `GAME_API_KEY` at least 24, and the two keys differ. `CORS_ORIGIN` must be the environment's `https://` origin, never `*`.
 - A global lock (`$STATE_DIR/deploy.lock`) serialises deploys. A second caller waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) instead of failing at once; `lock waiting`, `lock acquired … waited=Ns` and `lock timeout` are audited. `deploy-broker.sh` holds the lock across `sync-checkout.sh` and the deploy, so the shared checkout cannot change mid-deploy; the inner scripts skip it through `GOAT_IT_DEPLOY_LOCK_HELD=1`. Only the deploy lock is bypassed: the per-environment backup lock is always taken, and the broker passes the descriptor to its direct workers so the lock survives a broker exit.
 - Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image references before/after, refusals and correlation).
 - `deploy-service.sh` records a healthy deployed tag and its registry digest in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep them instead of reverting to the tag in the secrets file. A production config deploy refuses a recorded digest that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides it), and a production service deploy refuses to run when the target digest cannot be resolved.

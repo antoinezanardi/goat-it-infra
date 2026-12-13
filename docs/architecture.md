@@ -24,6 +24,11 @@ flowchart LR
   publishes nothing. `scripts/check-consistency.sh` enforces this in CI.
 - `web-admin` and `web-game` run server-side (Nuxt/Nitro) and call the API over the internal
   network; their API keys never reach a browser.
+- Every service has explicit memory, CPU and PID limits, `init: true` and a stop grace period. The
+  app containers run as `1000:1000` with a read-only root, `cap_drop: [ALL]` and a 64 MiB `/tmp`
+  tmpfs; MongoDB runs as `999:999` with `cap_drop: [ALL]` and a 0.6 GB WiredTiger cache.
+  `scripts/check-consistency.sh` enforces the profile. See
+  [container runtime limits](security-model.md#container-runtime-limits).
 - `admin.staging.goat-it.fr` is intentionally unauthenticated for contributor testing; it is
   preproduction only and must never hold production data. See
   [accepted risks](security-model.md#accepted-risks).

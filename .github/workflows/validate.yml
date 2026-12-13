@@ -136,6 +136,10 @@ jobs:
         shell: bash
         run: scripts/check-consistency.sh
 
+      - name: Prove the guards reject unsafe mutations 🔗
+        shell: bash
+        run: scripts/check-guards-negative.sh
+
   script-tests:
     name: Script Tests 🧪
     runs-on: ubuntu-24.04

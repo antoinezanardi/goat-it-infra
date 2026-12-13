@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016  # literal ${...} strings are Compose interpolation, not shell expansion
+set -euo pipefail
+
+# Negative tests for the repository guards. Each case mutates a temporary copy and proves the
+# matching guard fails for the right reason; a guard that stops catching its invariant is a bug.
+# Needs docker compose and jq, so it runs in the local gate and in the validate-compose CI job.
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "${TMP}"' EXIT
+
+STATUS=0
+FAILURES=0
+OUT=""
+ok() { echo "ok - $1"; }
+fail() {
+  echo "::error::$*"
+  FAILURES=$((FAILURES + 1))
+}
+
+# Copies only the files the guards read, so a guard cannot accidentally use the real repository.
+make_tree() { # destination
+  local dest="$1"
+  mkdir -p "${dest}/scripts/lib" "${dest}/compose/production" "${dest}/compose/preproduction" \
+    "${dest}/env" "${dest}/nginx/sites-available" "${dest}/nginx/snippets" "${dest}/.github/workflows"
+  cp "${ROOT}"/scripts/check-consistency.sh "${ROOT}"/scripts/check-env-examples.sh "${dest}/scripts/"
+  cp "${ROOT}"/scripts/lib/common.sh "${ROOT}"/scripts/lib/images.sh "${dest}/scripts/lib/"
+  cp "${ROOT}"/compose/production/docker-compose.yml "${dest}/compose/production/"
+  cp "${ROOT}"/compose/preproduction/docker-compose.yml "${dest}/compose/preproduction/"
+  cp "${ROOT}"/env/*.env.example "${dest}/env/"
+  cp "${ROOT}"/nginx/sites-available/* "${dest}/nginx/sites-available/"
+  cp "${ROOT}"/nginx/snippets/* "${dest}/nginx/snippets/"
+  cp "${ROOT}/.github/workflows/validate.yml" "${dest}/.github/workflows/"
+}
+
+# Literal replacements without sed -i, so the test works on both GNU and BSD userlands.
+replace_literal() { # file old new
+  local file="$1" old="$2" new="$3" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v old="${old}" -v new="${new}" '
+    { pos = index($0, old); if (pos) { $0 = substr($0, 1, pos - 1) new substr($0, pos + length(old)) } print }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
+replace_literal_all() { # file old new
+  local file="$1" old="$2" new="$3" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v old="${old}" -v new="${new}" '
+    {
+      while ((pos = index($0, old)) > 0) { $0 = substr($0, 1, pos - 1) new substr($0, pos + length(old)) }
+      print
+    }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
+replace_first_line() { # file old new
+  local file="$1" old="$2" new="$3" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v old="${old}" -v new="${new}" '
+    BEGIN { done = 0 }
+    !done && index($0, old) { pos = index($0, old); $0 = substr($0, 1, pos - 1) new substr($0, pos + length(old)); done = 1 }
+    { print }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
+run_guard() { # tree script
+  set +e
+  OUT="$("${TMP}/$1/scripts/$2" 2>&1)"
+  STATUS=$?
+  set -e
+}
+
+expect_success() { # description tree script
+  run_guard "$2" "$3"
+  if (( STATUS == 0 )); then
+    ok "$1"
+  else
+    fail "$1: guard failed unexpectedly"
+    printf '%s\n' "${OUT}" >&2
+  fi
+}
+
+expect_failure() { # description needle tree script
+  local needle="$2"
+  run_guard "$3" "$4"
+  if (( STATUS == 0 )); then
+    fail "$1: guard unexpectedly passed"
+  elif [[ "${OUT}" != *"${needle}"* ]]; then
+    fail "$1: guard failed without '${needle}'"
+    printf '%s\n' "${OUT}" >&2
+  else
+    ok "$1"
+  fi
+}
+
+# Replaces `    key: value` inside one service block.
+replace_service_key() { # file service key replacement
+  local file="$1" service="$2" key="$3" replacement="$4" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v svc="${service}" -v key="${key}" -v repl="${replacement}" '
+    $0 ~ "^  " svc ":" { inside = 1 }
+    inside && $0 ~ "^  [A-Za-z0-9_-]+:" && $0 !~ "^  " svc ":" { inside = 0 }
+    inside && $0 ~ ("^    " key ":") { print "    " key ": " repl; next }
+    { print }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
+case_tree() { # name
+  mkdir -p "${TMP}/$1"
+  cp -a "${TMP}/base/." "${TMP}/$1/"
+}
+
+make_tree "${TMP}/base"
+
+echo "- positive controls"
+case_tree positive
+expect_success "consistency guard accepts a clean tree" positive check-consistency.sh
+expect_success "env-example guard accepts a clean tree" positive check-env-examples.sh
+
+echo "- strict runtime profile"
+case_tree no-mem
+replace_service_key "${TMP}/no-mem/compose/production/docker-compose.yml" api mem_limit 0
+expect_failure "consistency guard rejects a missing memory limit" "memory/cpu/pid limits" no-mem check-consistency.sh
+
+case_tree not-read-only
+replace_service_key "${TMP}/not-read-only/compose/preproduction/docker-compose.yml" web-admin read_only false
+expect_failure "consistency guard rejects a writable app root" "read-only" not-read-only check-consistency.sh
+
+case_tree no-init
+replace_service_key "${TMP}/no-init/compose/production/docker-compose.yml" web-game init false
+expect_failure "consistency guard rejects a missing init" "init" no-init check-consistency.sh
+
+case_tree not-tmpfs
+replace_literal_all "${TMP}/not-tmpfs/compose/production/docker-compose.yml" 'target: /tmp' 'target: /var/tmp'
+expect_failure "consistency guard rejects a non-tmpfs app volume" "one sized /tmp tmpfs" not-tmpfs check-consistency.sh
+
+case_tree cap-add
+replace_first_line "${TMP}/cap-add/compose/production/docker-compose.yml" '      - ALL' '      - CHOWN'
+expect_failure "consistency guard rejects a capability on an app" "cap_drop ALL" cap-add check-consistency.sh
+
+echo "- MongoDB and CORS"
+case_tree mongo-root
+replace_literal "${TMP}/mongo-root/compose/production/docker-compose.yml" 'user: "999:999"' 'user: "0:0"'
+expect_failure "consistency guard rejects a root MongoDB" "mongodb must run as 999:999" mongo-root check-consistency.sh
+
+case_tree mongo-cache
+replace_literal "${TMP}/mongo-cache/compose/production/docker-compose.yml" '--wiredTigerCacheSizeGB' '--cache-disabled'
+expect_failure "consistency guard rejects a missing WiredTiger cache cap" "wiredTigerCacheSizeGB" mongo-cache check-consistency.sh
+
+case_tree wildcard-cors
+replace_literal "${TMP}/wildcard-cors/compose/production/docker-compose.yml" \
+  'CORS_ORIGIN: "${CORS_ORIGIN:?CORS_ORIGIN is required}"' 'CORS_ORIGIN: "*"'
+expect_failure "consistency guard rejects wildcard CORS" "CORS_ORIGIN=https://goat-it.fr" wildcard-cors check-consistency.sh
+
+case_tree latest-tag
+printf '\n# ${API_TAG:-latest}\n' >> "${TMP}/latest-tag/compose/production/docker-compose.yml"
+expect_failure "consistency guard rejects a latest fallback" "must not fall back to latest" latest-tag check-consistency.sh
+
+echo "- env-example guard"
+case_tree env-comment
+printf '\n# ${COMMENTED_VARIABLE:?}\n' >> "${TMP}/env-comment/compose/preproduction/docker-compose.yml"
+expect_success "env-example guard ignores commented variables" env-comment check-env-examples.sh
+
+case_tree env-braced
+replace_literal "${TMP}/env-braced/compose/production/docker-compose.yml" \
+  'CORS_ORIGIN: "${CORS_ORIGIN:?CORS_ORIGIN is required}"' 'CORS_ORIGIN: "${CORS_ORIGIN}"'
+expect_success "env-example guard recognises \${VAR}" env-braced check-env-examples.sh
+
+case_tree env-alternate
+replace_literal "${TMP}/env-alternate/compose/production/docker-compose.yml" \
+  'CORS_ORIGIN: "${CORS_ORIGIN:?CORS_ORIGIN is required}"' 'CORS_ORIGIN: "${CORS_ORIGIN:+https://example.invalid}"'
+expect_success "env-example guard recognises \${VAR:+...}" env-alternate check-env-examples.sh
+
+case_tree env-missing
+printf '\nx-probe: "${UNKNOWN_VARIABLE}"\n' >> "${TMP}/env-missing/compose/preproduction/docker-compose.yml"
+expect_failure "env-example guard rejects an undocumented variable" "Variables differ from those required" env-missing check-env-examples.sh
+
+if (( FAILURES != 0 )); then
+  echo "Negative guard tests failed." >&2
+  exit 1
+fi
+echo "All negative guard tests passed."

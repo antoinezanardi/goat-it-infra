@@ -55,6 +55,54 @@ assert_nonzero "${STATUS}" "refuses a group/other-writable secrets directory"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=insecure-secrets file=production.env detail=directory-mode" "audits an unsafe secrets directory"
 chmod 700 "${GOAT_IT_SECRETS_DIR}"
 
+echo "- API key and CORS validation"
+write_secrets production 600
+sed -i "s/^GAME_API_KEY=.*/GAME_API_KEY=$(printf 'x%.0s' {1..30})a/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses identical admin and game keys"
+assert_contains "${OUT}" "must differ" "explains that the keys must differ"
+assert_not_contains "${OUT}" "$(printf 'x%.0s' {1..30})a" "never prints the shared key"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=equal-api-keys keys=ADMIN_API_KEY,GAME_API_KEY" "audits equal keys without their values"
+
+write_secrets production 600
+sed -i "s/^API_KEY_HMAC_SECRET=.*/API_KEY_HMAC_SECRET=$(printf 'x%.0s' {1..31})/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a short HMAC secret"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=weak-api-key key=API_KEY_HMAC_SECRET" "audits a short HMAC secret"
+
+write_secrets production 600
+sed -i "s/^ADMIN_API_KEY=.*/ADMIN_API_KEY=$(printf 'x%.0s' {1..23})/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a short admin key"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=weak-api-key key=ADMIN_API_KEY" "audits a short admin key"
+
+write_secrets production 600
+sed -i "s/^GAME_API_KEY=.*/GAME_API_KEY=$(printf 'y%.0s' {1..23})/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a short game key"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=weak-api-key key=GAME_API_KEY" "audits a short game key"
+
+for empty_form in 'ADMIN_API_KEY=' 'ADMIN_API_KEY=""' "ADMIN_API_KEY=''" 'export ADMIN_API_KEY=' 'ADMIN_API_KEY= # comment'; do
+  write_secrets production 600
+  sed -i "s|^ADMIN_API_KEY=.*|${empty_form}|" "${GOAT_IT_SECRETS_DIR}/production.env"
+  run "${STACK}" production
+  assert_nonzero "${STATUS}" "refuses ${empty_form}"
+  assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=empty-value keys=ADMIN_API_KEY" "audits ${empty_form} as an empty value"
+done
+
+write_secrets production 600
+sed -i 's/^ADMIN_API_KEY=.*/ADMIN_API_KEY="CHANGE_ME"/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a quoted placeholder"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=placeholder keys=ADMIN_API_KEY" "audits a quoted placeholder"
+
+write_secrets production 600
+sed -i 's|^CORS_ORIGIN=.*|CORS_ORIGIN=*|' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a wildcard CORS origin"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=invalid-cors-origin key=CORS_ORIGIN" "audits a wildcard CORS origin without its value"
+write_secrets production 600
+
 echo "- argument validation"
 run "${STACK}"
 assert_status 2 "${STATUS}" "deploy-stack requires an environment"

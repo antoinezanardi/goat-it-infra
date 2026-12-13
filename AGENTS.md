@@ -76,6 +76,15 @@ make secrets # gitleaks working tree + history
 - In both Compose stacks, every published port must bind `127.0.0.1`; MongoDB publishes none; no
   privileged, host-network or Docker-socket access. Both stacks pin the same MongoDB tag and digest.
   `check-consistency.sh` fails otherwise.
+- Every service declares `mem_limit`, `cpus`, `pids_limit`, `init` and a `stop_grace_period`. App
+  services are `read_only`, `user: "1000:1000"`, `cap_drop: [ALL]` and only mount one sized `/tmp`
+  tmpfs; MongoDB is `user: "999:999"`, `cap_drop: [ALL]`, has no `cap_add` and runs with
+  `--wiredTigerCacheSizeGB 0.6`. `check-consistency.sh` and `scripts/check-guards-negative.sh`
+  enforce the profile.
+- Production Compose requires the three image tag variables with `${VAR:?}`; it has no `latest`
+  fallback. `CORS_ORIGIN` is the public website origin of the environment (`https://goat-it.fr`
+  production, `https://staging.goat-it.fr` preproduction), never `*`; the deploy scripts validate the
+  key lengths, the key difference and the CORS origin before changing anything.
 - `TRUST_PROXY` must equal the Compose network gateway: `172.19.0.1` production, `172.18.0.1`
   preproduction. Changing a subnet requires updating the API value, and the two environments must
   keep different subnets.

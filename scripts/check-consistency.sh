@@ -57,9 +57,65 @@ for environment in production preproduction; do
   gateway="$(jq -r '[.networks[].ipam.config[0].gateway] | first' <<< "${rendered}")"
   [[ "${trust_proxy}" == "${gateway}" ]] || fail "${label}: TRUST_PROXY (${trust_proxy}) != network gateway (${gateway})"
 
-  # 5. Every service has bounded logs and cannot gain privileges.
-  unbounded="$(jq -r '.services | to_entries[] | select((.value.logging.options["max-size"] // "") == "" or ((.value.security_opt // []) | index("no-new-privileges:true")) == null) | .key' <<< "${rendered}")"
-  [[ -z "${unbounded}" ]] || fail "${label}: missing log limits or no-new-privileges on: ${unbounded}"
+  # 5. Every service has bounded logs, cannot gain privileges and declares the runtime profile.
+  profile_missing="$(jq -r '
+    .services | to_entries[] |
+    select(
+      ((.value.logging.options["max-size"] // "") == "") or
+      (((.value.security_opt // []) | index("no-new-privileges:true")) == null) or
+      ((((.value.mem_limit // "0") | tonumber) <= 0)) or
+      (((.value.cpus // 0) | tonumber) <= 0) or
+      (((.value.pids_limit // 0) | tonumber) <= 0) or
+      ((.value.init // false) != true) or
+      ((.value.stop_grace_period // "") == "")
+    ) | .key' <<< "${rendered}")"
+  [[ -z "${profile_missing}" ]] || fail "${label}: missing log limits, no-new-privileges, memory/cpu/pid limits, init or stop grace period on: ${profile_missing}"
+
+  # 5b. Application containers are unprivileged, read-only and only have a bounded /tmp tmpfs.
+  app_profile="$(jq -r '
+    .services | to_entries[] | select(.key != "mongodb") |
+    select(
+      (.value.read_only != true) or
+      (.value.user != "1000:1000") or
+      (((.value.cap_drop // []) | index("ALL")) == null) or
+      (((.value.cap_add // []) | length) > 0) or
+      (([.value.volumes[]? | select(.type != "tmpfs" or .target != "/tmp")] | length) > 0) or
+      (([.value.volumes[]? | select(.type == "tmpfs" and .target == "/tmp" and .tmpfs.mode == 1777 and ((.tmpfs.size // "0") | tonumber) > 0)] | length) != 1)
+    ) | .key' <<< "${rendered}")"
+  [[ -z "${app_profile}" ]] || fail "${label}: app containers must be read-only, user 1000:1000, cap_drop ALL, without bind/named volumes and with one sized /tmp tmpfs: ${app_profile}"
+
+  # 5c. MongoDB starts unprivileged, needs no capability and only mounts its named data volume.
+  mongo_profile="$(jq -r '
+    .services.mongodb |
+    select(
+      (.user != "999:999") or
+      (((.cap_drop // []) | index("ALL")) == null) or
+      (((.cap_add // []) | length) > 0) or
+      (([.volumes[]? | select(.type == "bind")] | length) > 0) or
+      (([.volumes[]? | select(.type == "volume" and .target == "/data/db")] | length) != 1) or
+      (([.command[]? | select(. == "--wiredTigerCacheSizeGB")] | length) != 1) or
+      (([.command[]? | select(. == "0.6")] | length) != 1)
+    ) | "mongodb"' <<< "${rendered}")"
+  [[ -z "${mongo_profile}" ]] || fail "${label}: mongodb must run as 999:999, cap_drop ALL, without cap_add or bind mounts, and with --wiredTigerCacheSizeGB 0.6"
+
+  # 5d. The API has an explicit heap cap and the environment's public CORS origin (never "*").
+  api_profile="$(jq -r --arg cors "${CORS_ORIGIN}" '
+    .services.api |
+    select(
+      (((.environment.NODE_OPTIONS // "") | contains("--max-old-space-size=768")) | not) or
+      (.environment.CORS_ORIGIN != $cors)
+    ) | "api"' <<< "${rendered}")"
+  [[ -z "${api_profile}" ]] || fail "${label}: api needs NODE_OPTIONS=--max-old-space-size=768 and CORS_ORIGIN=${CORS_ORIGIN}"
+
+  # 5e. Production must never fall back to a mutable tag.
+  if [[ "${environment}" == "production" ]]; then
+    for tag_key in API_TAG WEB_ADMIN_TAG WEB_GAME_TAG; do
+      grep -q -F "\${${tag_key}:?" "${REPO_ROOT}/compose/production/docker-compose.yml" \
+        || fail "${label}: ${tag_key} must be required with \${${tag_key}:?}"
+    done
+    ! grep -q -F ':-latest' "${REPO_ROOT}/compose/production/docker-compose.yml" \
+      || fail "${label}: production images must not fall back to latest"
+  fi
 
   # 6. Every Nginx vhost proxies to the matching Compose port.
   for pair in "${VHOST_API}:${API_PORT}" "${VHOST_WEB_ADMIN}:${WEB_ADMIN_PORT}" "${VHOST_WEB_GAME}:${WEB_GAME_PORT}"; do

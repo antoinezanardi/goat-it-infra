@@ -74,7 +74,10 @@ is introduced, add it here and to both Compose stacks.
 
 At a glance: only host Nginx is exposed; every container port is published on `127.0.0.1` and
 MongoDB publishes nothing. The two environments have separate Compose projects, networks and
-MongoDB volumes.
+MongoDB volumes. Every service has explicit memory, CPU and PID limits. The app containers run
+non-root with a read-only root filesystem, `cap_drop: [ALL]` and a bounded `/tmp` tmpfs; MongoDB runs
+as uid 999 with `cap_drop: [ALL]` and an explicit WiredTiger cache. See the
+[security model](docs/security-model.md#container-runtime-limits).
 
 ```mermaid
 flowchart LR
@@ -177,9 +180,10 @@ Real values live only on the VPS and in your password manager:
 
 | Variable | Purpose |
 |---|---|
-| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below). Production only accepts `vX.Y.Z` release tags |
-| `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters) |
-| `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ) |
+| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below). Production only accepts `vX.Y.Z` release tags and the production Compose file has no `latest` fallback |
+| `CORS_ORIGIN` | Public web origin allowed by the API CORS policy: `https://goat-it.fr` in production, `https://staging.goat-it.fr` in preproduction; `*` is refused |
+| `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters, checked before the deploy) |
+| `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ, checked before the deploy) |
 | `SENTRY_DSN` | API Sentry DSN |
 | `NUXT_PUBLIC_SENTRY_DSN` | Web-game Sentry DSN |
 
