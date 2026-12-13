@@ -48,8 +48,11 @@ CORRELATION_ID="unknown"
 print_audit_tail() {
   local tail_lines="${1:-${AUDIT_TAIL_LINES}}" log="${STATE_DIR}/deploy-history.log"
   [[ "${tail_lines}" =~ ^[1-9][0-9]*$ ]] || reject "invalid-arguments"
-  if [[ -f "${log}.1" ]]; then
+  if [[ -f "${log}.1" && -f "${log}" ]]; then
     cat -- "${log}.1" "${log}" 2>/dev/null | tail -n "${tail_lines}"
+  elif [[ -f "${log}.1" ]]; then
+    # A rotation can leave .1 without the current file; tail the rotated log alone.
+    tail -n "${tail_lines}" -- "${log}.1"
   elif [[ -f "${log}" ]]; then
     tail -n "${tail_lines}" -- "${log}"
   fi

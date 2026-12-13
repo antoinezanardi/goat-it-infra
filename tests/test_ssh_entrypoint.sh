@@ -93,6 +93,12 @@ run_entrypoint "tail -n 400 ${LOG}"
 assert_status 0 "${STATUS}" "runs the legacy audit tail"
 assert_contains "${OUT}" "current line" "reads the legacy tail"
 
+echo "- audit-tail tolerates a missing current log"
+rm -f "${LOG}"
+run_entrypoint "audit-tail"
+assert_status 0 "${STATUS}" "audit-tail succeeds while the current log is absent"
+assert_contains "${OUT}" "old rotation line" "reads the previous rotation"
+
 echo "- rejected commands"
 reject_case() { # command reason description
   run_entrypoint "$1"

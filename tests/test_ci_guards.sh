@@ -96,6 +96,147 @@ assert_nonzero "${STATUS}" "rejects an ungated expression-based structured deplo
 assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the expression-based ungated job"
 rm "${ROOT}/.github/workflows/structured-expression-bad.yml"
 
+echo "- the deploy gate checker rejects an ungated quoted structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-quoted-bad.yml" <<'YAML'
+name: StructuredQuotedBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: "deploy ${{ github.sha }} production stack --correlation test-1"
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated quoted structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the quoted ungated job"
+rm "${ROOT}/.github/workflows/structured-quoted-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated folded-and-split structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-folded-bad.yml" <<'YAML'
+name: StructuredFoldedBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: >-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated folded-and-split structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the folded ungated job"
+rm "${ROOT}/.github/workflows/structured-folded-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated indentation-indicator structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-indent-bad.yml" <<'YAML'
+name: StructuredIndentBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: >2-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated indentation-indicator structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the indentation-indicator job"
+rm "${ROOT}/.github/workflows/structured-indent-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated quoted-key structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-quoted-key-bad.yml" <<'YAML'
+name: StructuredQuotedKeyBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          "remote-command": >-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated quoted-key structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the quoted-key job"
+rm "${ROOT}/.github/workflows/structured-quoted-key-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated anchored structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-anchored-bad.yml" <<'YAML'
+name: StructuredAnchoredBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: &deploy_command >-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated anchored structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the anchored job"
+rm "${ROOT}/.github/workflows/structured-anchored-bad.yml"
+
+echo "- the deploy gate checker fails closed on an uninspectable remote-command form"
+cat > "${ROOT}/.github/workflows/structured-uninspectable-bad.yml" <<'YAML'
+name: StructuredUninspectableBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: "deploy ${{ github.sha }} production stack
+            --correlation test-1"
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "fails closed on an uninspectable remote-command form"
+assert_contains "${OUT}" "remote-command form this checker cannot inspect" "explains the unsupported form"
+rm "${ROOT}/.github/workflows/structured-uninspectable-bad.yml"
+
+echo "- the deploy gate checker accepts a gated quoted structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-quoted-good.yml" <<'YAML'
+name: StructuredQuotedGood
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: "deploy ${{ github.sha }} production stack --correlation test-1"
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_status 0 "${STATUS}" "accepts a gated quoted structured deploy job"
+rm "${ROOT}/.github/workflows/structured-quoted-good.yml"
+
 echo "- the deploy gate checker rejects an ungated broker job"
 cat > "${ROOT}/.github/workflows/bad.yml" <<'YAML'
 name: Bad
@@ -321,5 +462,27 @@ PY
 run python3 "${AGENT_GUARD}" "${AGENT_ROOT}"
 assert_nonzero "${STATUS}" "rejects an agent that drops a canonical deny"
 assert_contains "${OUT}" "receiving-code-review.md: missing permission rule action=shell resource=git *--output* effect=deny" "names the dropped rule"
+
+echo "- the read-only agent guard rejects an allow reordered after a canonical deny"
+REORDER_ROOT="${SANDBOX}/agents-reordered"
+mkdir -p "${REORDER_ROOT}/.opencode/agents" "${REORDER_ROOT}/scripts/lib"
+cp "${REPO}/.opencode/agents/"*.md "${REORDER_ROOT}/.opencode/agents/"
+cp "${REPO}/scripts/lib/agent-deny-list.txt" "${REORDER_ROOT}/scripts/lib/"
+python3 - "${REORDER_ROOT}/.opencode/agents/receiving-code-review.md" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines()
+start = next(index for index, line in enumerate(lines) if 'resource: "git diff*"' in line)
+block = lines[start - 1 : start + 2]
+del lines[start - 1 : start + 2]
+target = next(index for index, line in enumerate(lines) if 'resource: "git *--output*"' in line)
+lines[target + 2 : target + 2] = block
+path.write_text("\n".join(lines) + "\n")
+PY
+run python3 "${AGENT_GUARD}" "${REORDER_ROOT}"
+assert_nonzero "${STATUS}" "rejects an allow after a canonical deny"
+assert_contains "${OUT}" "overlaps the canonical deny" "names the overlapping allow"
 
 finish_tests

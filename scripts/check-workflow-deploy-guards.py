@@ -6,6 +6,8 @@ Every workflow job that invokes scripts/deploy-broker.sh, or that sends a struct
 repository-level switch in its job-level `if:`. The read-only nightly audit is intentionally exempt:
 it uses the VPS key but never the deploy dispatcher. Job headers and gate expressions the checker
 cannot inspect fail closed, so a quoted key, an anchor or an OR gate can never hide an ungated job.
+Remote-command values are decoded from plain, quoted and folded scalars; an unsupported form fails
+closed instead of being treated as a non-deploy job.
 Supported headers are plain or quoted job ids with an optional anchor; supported gates are a
 `${{ }}`-wrapped or plain conjunction of `&&` terms in the job-level `if:`. A trailing YAML comment
 on `if:` or a quoted `if:` scalar is reported as an unsupported form instead of being guessed. The
@@ -28,9 +30,10 @@ JOB_PATTERN = re.compile(
 IF_PATTERN = re.compile(r"^(\s+)if:\s*(.*)$")
 SWITCH_PATTERN = re.compile(r"^vars\.INFRA_DEPLOY_ENABLED\s*==\s*'true'$")
 BROKER = "deploy-broker.sh"
+REMOTE_COMMAND_PATTERN = re.compile(r"^(\s*)[\"']?remote-command[\"']?\s*:\s*(.*)$")
+BLOCK_SCALAR_PATTERN = re.compile(r"^[>|](?:[+-][1-9]?|[1-9][+-]?)?\s*(?:#.*)?$")
 STRUCTURED_DEPLOY = re.compile(
-    r"^(?:remote-command:\s*)?(?:>-\s*)?deploy\s+.*\s+"
-    r"(?:production|preproduction|\$\{\{[^}]*\}\})\s+(?:stack|service)(?:\s|$)"
+    r"^deploy\s+.*\s+(?:production|preproduction|\$\{\{[^}]*\}\})\s+(?:stack|service)(?:\s|$)"
 )
 
 
@@ -104,6 +107,41 @@ def gate_is_necessary(condition: str) -> bool:
     return any(SWITCH_PATTERN.match(strip_outer_parentheses(term)) for term in terms)
 
 
+def structured_deploy_in_value(lines: list[str], index: int, match: re.Match) -> bool | None:
+    """Decode one remote-command value.
+
+    Returns True for a structured deploy command, False for anything else, and None when the YAML
+    form cannot be read safely (an unterminated quote or an empty block scalar), so the caller fails
+    closed instead of silently treating the job as a non-deploy job.
+    """
+    key_indent = len(match.group(1))
+    value = match.group(2).strip()
+    if value.startswith(("&", "!")):
+        # An anchored or tagged value: inspect the scalar that follows the token.
+        parts = value.split(maxsplit=1)
+        value = parts[1].strip() if len(parts) == 2 else ""
+    if value.startswith(("'", '"')):
+        quote = value[0]
+        if len(value) < 2 or not value.endswith(quote):
+            return None
+        return STRUCTURED_DEPLOY.match(value[1:-1].strip()) is not None
+    if not value or BLOCK_SCALAR_PATTERN.match(value):
+        collected = []
+        for line in lines[index + 1 :]:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if len(line) - len(line.lstrip()) <= key_indent:
+                break
+            collected.append(stripped)
+        if not collected:
+            return None
+        # YAML folding joins these lines with spaces, so a command split across physical lines is
+        # still one structured command.
+        return STRUCTURED_DEPLOY.match(" ".join(collected)) is not None
+    return STRUCTURED_DEPLOY.match(value) is not None
+
+
 def check_file(path: Path, root: Path) -> list[str]:
     failures: list[str] = []
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -117,9 +155,32 @@ def check_file(path: Path, root: Path) -> list[str]:
     def check_job() -> None:
         if job_name is None:
             return
-        if not any(
-            BROKER in line or STRUCTURED_DEPLOY.match(line.strip()) for line in job_lines
-        ):
+        deploy_like = False
+        uninspectable = False
+        for index, line in enumerate(job_lines):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if BROKER in line:
+                deploy_like = True
+                continue
+            remote = REMOTE_COMMAND_PATTERN.match(line)
+            if remote:
+                result = structured_deploy_in_value(job_lines, index, remote)
+                if result is None:
+                    uninspectable = True
+                elif result:
+                    deploy_like = True
+                continue
+            if STRUCTURED_DEPLOY.match(stripped):
+                deploy_like = True
+        if uninspectable:
+            failures.append(
+                f"{path.relative_to(root)}:{job_line}: job '{job_name}' has a remote-command "
+                "form this checker cannot inspect (use a plain or folded scalar)"
+            )
+            return
+        if not deploy_like:
             return
         condition = None
         for line in job_lines:

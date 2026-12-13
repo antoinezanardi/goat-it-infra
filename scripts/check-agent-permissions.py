@@ -6,6 +6,12 @@ canonical list lives in scripts/lib/agent-deny-list.txt and this guard verifies 
 agent still carries every rule and that a later `allow` did not undo a canonical `deny` (the last
 matching rule wins). Agent-specific rules stay in the agent files.
 
+Resources are whole-value wildcards (`*`, `?`), so a later allow with a different pattern can still
+overlap a canonical deny (for example `git diff*` after `git *--output*`). The guard builds a small
+NFA for each pattern and rejects any later allow whose language intersects a canonical deny. The
+baseline `shell *` deny (whose specific allows follow it on purpose) and the `read *.env.example`
+exception are intentional and stay allowed.
+
 The guard is dependency-free and runs in CI and `make guards`.
 """
 
@@ -79,6 +85,59 @@ def load_canonical(path: Path) -> list:
     return rules
 
 
+def epsilon_closure(pattern: str, states: set) -> set:
+    """Follow the zero-width transitions of `*` states."""
+    pending = list(states)
+    while pending:
+        state = pending.pop()
+        if state < len(pattern) and pattern[state] == "*" and state + 1 not in states:
+            states.add(state + 1)
+            pending.append(state + 1)
+    return states
+
+
+def step(pattern: str, state: int, symbol: str) -> set:
+    """Consume one character in the glob automaton."""
+    if state >= len(pattern):
+        return set()
+    char = pattern[state]
+    if char == "*":
+        return {state}
+    if char == "?" or char == symbol:
+        return {state + 1}
+    return set()
+
+
+def glob_overlap(first: str, second: str) -> bool:
+    """True when one command string matches both whole-value patterns.
+
+    OpenCode matches `*` (zero or more characters, including `/`), `?` (exactly one) and treats every
+    other character literally. The patterns are therefore small NFAs; a product search decides
+    whether their intersection is empty, without guessing a sample string. The shell-only exception
+    where a pattern ending in ` *` also matches the bare command is not modelled; the canonical
+    patterns all contain wildcards, so it does not change the checked-in verdicts.
+    """
+    alphabet = sorted(set(first) | set(second) | {"\x00"})
+    first_starts = epsilon_closure(first, {0})
+    second_starts = epsilon_closure(second, {0})
+    pending = [(one, two) for one in first_starts for two in second_starts]
+    seen = set(pending)
+    while pending:
+        first_state, second_state = pending.pop()
+        if first_state == len(first) and second_state == len(second):
+            return True
+        for symbol in alphabet:
+            first_next = epsilon_closure(first, step(first, first_state, symbol))
+            second_next = epsilon_closure(second, step(second, second_state, symbol))
+            for next_first in first_next:
+                for next_second in second_next:
+                    state = (next_first, next_second)
+                    if state not in seen:
+                        seen.add(state)
+                        pending.append(state)
+    return False
+
+
 def check() -> int:
     root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT
     canonical_path = root / CANONICAL_RELATIVE
@@ -105,19 +164,40 @@ def check() -> int:
             failures.append(str(error))
             continue
         present = {tuple(rule) for rule in rules}
-        last_effect = {}
-        for action, resource, effect in rules:
-            last_effect[(action, resource)] = effect
+        positions = {}
+        for index, (action, resource, effect) in enumerate(rules):
+            positions[(action, resource)] = (index, effect)
         for action, resource, effect in canonical:
             if (action, resource, effect) not in present:
                 failures.append(
                     f"{relative}: missing permission rule action={action} "
                     f"resource={resource} effect={effect}"
                 )
-            elif last_effect.get((action, resource)) != effect:
+                continue
+            index, last = positions[(action, resource)]
+            if last != effect:
                 failures.append(
                     f"{relative}: permission rule action={action} resource={resource} is "
-                    f"{last_effect.get((action, resource))} after an allow (expected {effect})"
+                    f"{last} after an allow (expected {effect})"
+                )
+            # Under last-match ordering a later allow with an overlapping pattern undoes this deny.
+            # The canonical list is a deny-only baseline; a later allow is a drift risk only when
+            # its whole-value pattern can match a command this deny also matches.
+            for later_action, later_resource, later_effect in rules[index + 1 :]:
+                if later_effect != "allow" or later_action not in {action, "*"}:
+                    continue
+                if (action, resource) == ("shell", "*"):
+                    # Baseline catch-all: specific allows follow it on purpose.
+                    continue
+                if (later_action, later_resource) == ("read", "*.env.example"):
+                    # Example files stay readable on purpose.
+                    continue
+                if not glob_overlap(resource, later_resource):
+                    continue
+                failures.append(
+                    f"{relative}: allow permission rule action={later_action} "
+                    f"resource={later_resource} overlaps the canonical deny "
+                    f"action={action} resource={resource} and appears after it"
                 )
 
     if failures:

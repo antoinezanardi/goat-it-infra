@@ -16,7 +16,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `check-dns.sh` | Read-only DNS verifier for the managed names: one address, no AAAA, the staging CNAME, DS, CAA (Let's Encrypt only), MX, SPF and DMARC; used by the nightly audit and `make dns` |
 | `operations-audit.sh` | Nightly read-only audit: public endpoints, loopback health, certificate expiry, TLS protocol versions, DNS, off-site archives, disks, secret-file modes, deploy-history size, fail2ban, UFW, public listeners, swap, memory pressure, reboot age, nginx updates, timezone, large logs, journald, logrotate, Docker disk/prune/updates and recent restarts; prints a markdown report and exits 1 on failure (`--simulate-failure`, `--simulate-warning` and `--simulate-abort` test the issue and early-abort paths) |
 | `report-operations-audit.sh` | CI helper: maintain the `ops audit` and `ops warning` issues from one audit run (markers, reopen/close, maintainer comment and retry); called by `.github/workflows/operations-audit.yml` |
-| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh`; refuses an unexpected `origin`, disables credential prompts and bounds the fetch |
+| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh`; refuses an unexpected origin repository or SSH host, disables credential prompts and bounds the fetch |
 | `fetch-pr-review-threads.sh` | Developer helper: read one pull request's review threads (resolved and unresolved) through a fixed read-only GraphQL query, with pagination for a thread's comments |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold no secrets, carry the environment's public CORS origin, and match the variables Compose requires in any interpolation form |
@@ -26,7 +26,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, the `migrate_api` helper, the deploy-history rotation, the path-override guard and the strict secret-file checks (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
 | `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` or sends a structured `deploy` command is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
-| `check-agent-permissions.py` | CI guard: the read-only OpenCode agents carry every rule in the canonical `lib/agent-deny-list.txt` and no later allow undoes a canonical deny |
+| `check-agent-permissions.py` | CI guard: the read-only OpenCode agents carry every rule in the canonical `lib/agent-deny-list.txt` and no later allow (including an overlapping pattern) undoes a canonical deny |
 | `check-shellcheck.sh` | Local and CI ShellCheck run with the pinned image and one shared file list |
 | `check-actionlint.sh` | Local and CI actionlint run with the pinned image |
 | `check-fail2ban.sh` | Validate the nginx admin filter with the host fail2ban 1.0.2 in a pinned Debian 12 container |

@@ -204,6 +204,18 @@ replace_literal "${TMP}/latest-inline-comment/compose/production/docker-compose.
   'image: "antoinezanardi/goat-it-web-admin:latest" # ${WEB_ADMIN_TAG:?WEB_ADMIN_TAG is required}'
 expect_failure "consistency guard reads the image line, not an inline comment" "WEB_ADMIN_TAG must be required" latest-inline-comment check-consistency.sh
 
+case_tree hardcoded-test-image
+replace_literal "${TMP}/hardcoded-test-image/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
+  '"debian:12@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image/tests/run.sh"
+expect_failure "consistency guard rejects a numeric hardcoded Debian image" "must not hardcode a Debian image" hardcoded-test-image check-consistency.sh
+
+case_tree hardcoded-test-image-digest
+replace_literal "${TMP}/hardcoded-test-image-digest/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
+  '"debian@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image-digest/tests/run.sh"
+expect_failure "consistency guard rejects a digest-only hardcoded Debian image" "must not hardcode a Debian image" hardcoded-test-image-digest check-consistency.sh
+
 echo "- env-example guard"
 case_tree env-comment
 printf '\n# ${COMMENTED_VARIABLE:?}\n' >> "${TMP}/env-comment/compose/preproduction/docker-compose.yml"

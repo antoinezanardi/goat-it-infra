@@ -107,6 +107,19 @@ deploy lock. A non-default `GOAT_IT_{STATE,SECRETS,INFRA,BACKUP}_*` path is refu
 `GOAT_IT_ALLOW_PATH_OVERRIDES=1` (the test harness sets it): a split state directory would split the
 lock and the deployment history.
 
+The checkout's SSH origin host is also pinned, by
+`/home/debian/goat-it-secrets/infra-origin.host` (mode 600, one line): write the GitHub SSH alias used
+by the checkout's `origin`. The alias stays host-local and is never committed; an
+`https://github.com/...` origin is accepted without the file. `sync-checkout.sh` refuses an SSH origin
+whose host does not match the file, so update the file before changing the alias. Create or update it
+as `debian`:
+
+```bash
+install -m 600 /dev/null /home/debian/goat-it-secrets/infra-origin.host
+printf '%s\n' '<github-ssh-alias>' > /home/debian/goat-it-secrets/infra-origin.host
+stat -c '%a %U %n' /home/debian/goat-it-secrets/infra-origin.host
+```
+
 ## 2. Deploy one application image
 
 From an application release, the app workflow triggers `deploy-service.yml` in this repository
@@ -1008,6 +1021,9 @@ API image.
 6. Restore the secrets from the off-server backup: `/home/debian/goat-it-secrets/*.env`,
    `backup.env`, `rclone.conf` (all mode `600`, directory `700`) and
    `/etc/nginx/.htpasswd_admin` (`root:www-data`, mode `640`). Keep the age identity off the VPS.
+   Also recreate `/home/debian/goat-it-secrets/infra-origin.host` (mode `600`, one line: the GitHub
+   SSH alias used by the checkout's `origin`, section 1). It is host-local, not part of the
+   off-server backup, and an SSH `origin` cannot be fetched until it exists.
 7. Write the last known-good image state directly, **before** any deploy; do not use
    `deploy-service.sh` on a host with no stack:
    ```bash
@@ -1126,6 +1142,7 @@ replaying the migration.
 | `Cannot resolve the registry digest` / `REJECTED reason=digest-unresolved` | The local image has no registry digest or Docker inspection failed; the deploy stopped before migrating or recreating the service. Pull the image again and re-run |
 | `REJECTED reason=...` in `deploy-history.log` | A security guard refused the run; the reason names the guard and the line never contains the rejected value |
 | `is not on origin/main` / `is not the tip` | Merge the commit to `main`; for production, re-dispatch from the current tip |
+| `The origin remote host is not the approved Goat It host` / `REJECTED reason=unexpected-origin-host` | Check `/home/debian/goat-it-secrets/infra-origin.host`: mode `600`, one line, the GitHub SSH alias used by the checkout's `origin` (section 1) |
 | `permission denied` on Docker | The deploy user is in the `docker` group |
 | API unhealthy | `docker logs --tail 200 goat-it-api-production`; `curl http://127.0.0.1:9696/health` |
 | Nginx test fails | The script restores the previous files; inspect `/var/backups/goat-it-nginx/` |

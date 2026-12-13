@@ -523,6 +523,14 @@ rotate_audit_log() {
     exec 8>&-
     return 0
   fi
+  # Re-read the size under the lock: a second writer can see an oversized log, wait for the first
+  # rotator and then rotate the freshly recreated small log again, which pushes the old evidence
+  # from .1 to .2 that audit_tail does not read.
+  size="$(file_size "${log}" 2>/dev/null || printf '0')"
+  if ! [[ "${size}" =~ ^[0-9]+$ ]] || (( size < max )); then
+    exec 8>&-
+    return 0
+  fi
   for ((generation = AUDIT_LOG_GENERATIONS - 1; generation >= 1; generation--)); do
     [[ -e "${log}.${generation}" ]] || continue
     if ! mv -f "${log}.${generation}" "${log}.$((generation + 1))"; then
@@ -556,8 +564,11 @@ audit() {
 audit_tail() {
   local tail_lines="${1:-400}" log="${STATE_DIR}/deploy-history.log"
   [[ "${tail_lines}" =~ ^[1-9][0-9]*$ ]] || die "audit_tail: invalid line count"
-  if [[ -f "${log}.1" ]]; then
+  if [[ -f "${log}.1" && -f "${log}" ]]; then
     cat -- "${log}.1" "${log}" 2>/dev/null | tail -n "${tail_lines}"
+  elif [[ -f "${log}.1" ]]; then
+    # A rotation can leave .1 without the current file; tail the rotated log alone.
+    tail -n "${tail_lines}" -- "${log}.1"
   elif [[ -f "${log}" ]]; then
     tail -n "${tail_lines}" -- "${log}"
   fi

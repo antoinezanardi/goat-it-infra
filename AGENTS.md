@@ -66,7 +66,8 @@ make secrets # gitleaks working tree + history
 - Permission rules are a best-effort guardrail, not a sandbox: OpenCode has no cross-file include,
   so the read-only agents repeat their rules. `scripts/lib/agent-deny-list.txt` is the canonical
   list and `scripts/check-agent-permissions.py` (run by `make guards`) fails when an agent drops or
-  re-allows a canonical deny. Keep agent-specific rules in the agent file.
+  re-allows a canonical deny, including a later allow whose whole-value pattern overlaps it. Keep
+  agent-specific rules in the agent file and place an allow above the canonical deny it could match.
 - **Never answer a library, tool, CLI, directive or version question from training data.** Dispatch
   `docs-fetcher` for that one library/tool and cite its summary. If it could not fetch, mark the
   claim unverified. This rule applies to every agent except `docs-fetcher` itself, which fetches
@@ -133,9 +134,11 @@ make secrets # gitleaks working tree + history
   Non-default `GOAT_IT_{STATE,SECRETS,INFRA,BACKUP}_*` paths are refused unless
   `GOAT_IT_ALLOW_PATH_OVERRIDES=1` (the test harness sets it), because a split state directory
   splits the lock and the audit trail.
-- `scripts/sync-checkout.sh` fetches only the reviewed Goat It origin (SSH alias or GitHub URL),
-  with `GIT_TERMINAL_PROMPT=0`, `BatchMode` SSH and a 120-second `timeout`, while it holds the deploy
-  lock. `scripts/check-consistency.sh` covers the Renovate-owned test image and the agent guard runs
+- `scripts/sync-checkout.sh` fetches only the reviewed Goat It origin: the repository path, and for an
+  SSH origin the host recorded in `/home/debian/goat-it-secrets/infra-origin.host` (host-local, never
+  committed; an `https://github.com/...` origin needs no file), with `GIT_TERMINAL_PROMPT=0`,
+  `BatchMode` SSH and a 120-second `timeout`, while it holds the deploy lock.
+  `scripts/check-consistency.sh` covers the Renovate-owned test image and the agent guard runs
   from `make guards`.
 - `env/*.env.example` must contain exactly the union of variables referenced by
   `compose/*/docker-compose.yml`; secret variables are placeholders only, and `CORS_ORIGIN` carries

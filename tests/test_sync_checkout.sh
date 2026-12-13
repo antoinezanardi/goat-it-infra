@@ -61,6 +61,46 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "sync-checkou
 run "${SYNC}" "$(printf 'a%.0s' {1..40})"
 assert_nonzero "${STATUS}" "rejects an unknown SHA"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "sync-checkout REJECTED reason=unknown-commit commit=$(printf 'a%.0s' {1..40})" "audits the unknown commit"
+
+echo "- sync-checkout pins the SSH origin host"
+export GOAT_IT_EXPECTED_ORIGIN=""
+HOST_FILE="${GOAT_IT_SECRETS_DIR}/infra-origin.host"
+(cd "${GOAT_IT_INFRA_ROOT}" && git remote set-url origin git@allowed.example.invalid:antoinezanardi/goat-it-infra.git)
+rm -f "${HOST_FILE}"
+run "${SYNC}"
+assert_nonzero "${STATUS}" "refuses an SSH origin without the host allow-list file"
+assert_contains "${OUT}" "not the approved Goat It host" "explains the missing host allow-list"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "sync-checkout REJECTED reason=unexpected-origin-host" "audits the missing host allow-list"
+printf 'other.example.invalid\n' > "${HOST_FILE}"
+chmod 600 "${HOST_FILE}"
+run "${SYNC}"
+assert_nonzero "${STATUS}" "refuses an SSH host that is not allow-listed"
+assert_contains "${OUT}" "not the approved Goat It host" "explains the host mismatch"
+printf 'allowed.example.invalid\n' > "${HOST_FILE}"
+chmod 644 "${HOST_FILE}"
+run "${SYNC}"
+assert_nonzero "${STATUS}" "refuses an insecure host allow-list mode"
+assert_contains "${OUT}" "not the approved Goat It host" "explains the insecure host allow-list"
+chmod 600 "${HOST_FILE}"
+export GIT_SSH_COMMAND=/bin/false
+run "${SYNC}"
+unset GIT_SSH_COMMAND
+assert_nonzero "${STATUS}" "passes the host guard and fails at the fetch"
+assert_contains "${OUT}" "git fetch failed" "reports the fetch failure after the host guard"
+(cd "${GOAT_IT_INFRA_ROOT}" && git remote set-url origin ssh://git@allowed.example.invalid/antoinezanardi/goat-it-infra.git)
+export GIT_SSH_COMMAND=/bin/false
+run "${SYNC}"
+unset GIT_SSH_COMMAND
+assert_nonzero "${STATUS}" "passes the host guard for an ssh:// origin"
+assert_contains "${OUT}" "git fetch failed" "reports the fetch failure for an ssh:// origin"
+(cd "${GOAT_IT_INFRA_ROOT}" && git remote set-url origin git@allowed.example.invalid:antoinezanardi/goat-it-infra.git)
+printf 'allowed.example.invalid\r\n' > "${HOST_FILE}"
+chmod 600 "${HOST_FILE}"
+export GIT_SSH_COMMAND=/bin/false
+run "${SYNC}"
+unset GIT_SSH_COMMAND
+assert_nonzero "${STATUS}" "strips a CR from the host allow-list"
+assert_contains "${OUT}" "git fetch failed" "reports the fetch failure after the CR strip"
 : "${C1}"
 
 finish_tests

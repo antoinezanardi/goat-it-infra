@@ -518,6 +518,45 @@ else
   ok "a newline cannot forge a second audit line"
 fi
 
+echo "- deploy history rotation rechecks the size under the lock"
+recheck_state="${SANDBOX}/rotation-recheck"
+mkdir -m 700 "${recheck_state}"
+(
+  export GOAT_IT_STATE_DIR="${recheck_state}"
+  export GOAT_IT_AUDIT_LOG_MAX_BYTES=1
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  printf 'stale size line\n' > "${recheck_state}/deploy-history.log"
+  # file_size runs inside a command substitution, so a shell variable counter would reset in each
+  # subshell; a marker file makes the first (stale) call return an oversized value and the second
+  # (under the rotation lock) the real one.
+  size_marker="${recheck_state}/size-calls"
+  file_size() {
+    if [[ -e "${size_marker}" ]]; then
+      printf '0'
+    else
+      : > "${size_marker}"
+      printf '1'
+    fi
+  }
+  rotate_audit_log "${recheck_state}/deploy-history.log"
+)
+assert_no_file "${recheck_state}/deploy-history.log.1" "skips a rotation based on a stale pre-lock size"
+
+echo "- audit tail tolerates a missing current log"
+tail_state="${SANDBOX}/tail-state"
+mkdir -m 700 "${tail_state}"
+printf 'previous rotation line\n' > "${tail_state}/deploy-history.log.1"
+tail_output="$(
+  set -o pipefail
+  export GOAT_IT_STATE_DIR="${tail_state}"
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  audit_tail 5
+)" && tail_status=0 || tail_status=$?
+assert_status 0 "${tail_status}" "audit_tail succeeds while the current log is absent"
+assert_contains "${tail_output}" "previous rotation line" "reads the previous rotation"
+
 echo "- image reference parsing"
 image_repo_port="$(
   # shellcheck source=../scripts/lib/common.sh

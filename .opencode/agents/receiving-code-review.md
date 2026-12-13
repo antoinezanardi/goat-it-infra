@@ -50,9 +50,6 @@ permissions:
     resource: "git grep *--untracked*"
     effect: deny
   - action: shell
-    resource: "git *--output*"
-    effect: deny
-  - action: shell
     resource: "git ls-files *"
     effect: allow
   - action: shell
@@ -70,6 +67,9 @@ permissions:
   - action: shell
     resource: "git push *"
     effect: allow
+  - action: shell
+    resource: "git *--output*"
+    effect: deny
   - action: shell
     resource: "cat *"
     effect: allow
