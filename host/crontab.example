@@ -15,6 +15,8 @@
 # hook and the healthchecks.io dead-man's switch per environment. See host/backup/README.md and
 # keep the real ping URLs, keys and rclone configuration out of Git.
 
+# The host timezone is UTC; these entries are UTC.
+
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 MAILTO=""

@@ -8,14 +8,18 @@
 # `docker` group, which is already root-equivalent on this host. This rule therefore adds
 # convenience, not a security boundary: anyone who can change the checkout (including a
 # compromised deploy key or a bad commit on main) can obtain root through it. Install it only if
-# automated Nginx application is required, and keep the checks in CI and on the
-# VPS (commit must be on origin/main) in place.
+# automated Nginx application is required. `apply-nginx.sh` does not check `origin/main` on the
+# VPS; that provenance check lives in CI and the deploy workflow.
+#
+# The host grants `debian` `NOPASSWD: ALL` from cloud-init. This narrower rule is optional and is
+# not installed; removing the blanket rule is a separate decision.
 #
 # Validate and install this file:
 #   sudo visudo -cf host/sudoers/goat-it-nginx
 #   sudo install -m 0440 host/sudoers/goat-it-nginx /etc/sudoers.d/goat-it-nginx
 #
 # The trailing "" means the script may be run without arguments only; apply the vhosts with
-# `sudo ./scripts/apply-nginx.sh` and preview with --dry-run (no sudo needed).
+# `sudo ./scripts/apply-nginx.sh` and preview with --dry-run (no sudo needed). A `--only` staging
+# run uses the normal sudo path.
 
 debian ALL=(root) NOPASSWD: /home/debian/goat-it-infra/scripts/apply-nginx.sh ""

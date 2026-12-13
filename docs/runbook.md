@@ -378,7 +378,7 @@ reload:
 sudo fail2ban-regex tests/fixtures/fail2ban/nginx-admin-auth.txt \
   host/fail2ban/filter.d/nginx-admin-auth.conf
 sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
-sudo install -m 0644 host/fail2ban/jail.local /etc/fail2ban/jail.d/
+sudo install -m 0644 host/fail2ban/nginx-admin-goat.local /etc/fail2ban/jail.d/
 sudo fail2ban-client -t
 sudo systemctl reload fail2ban
 sudo fail2ban-client status nginx-admin-goat
