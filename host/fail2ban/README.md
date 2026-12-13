@@ -6,7 +6,7 @@ stock `sshd` jail. The admin jail is a reference copy in this directory; the SSH
 
 ## The admin jail
 
-`jail.local` references `filter.d/nginx-admin-auth.conf` and reads
+`nginx-admin-goat.local` references `filter.d/nginx-admin-auth.conf` and reads
 `/var/log/nginx/admin_goat_error.log`. The filter matches the two error-level Basic Auth messages
 nginx emits:
 
@@ -28,7 +28,7 @@ Install or compare the filter and the jail with:
 
 ```bash
 sudo install -m 0644 host/fail2ban/filter.d/nginx-admin-auth.conf /etc/fail2ban/filter.d/
-sudo install -m 0644 host/fail2ban/jail.local /etc/fail2ban/jail.d/
+sudo install -m 0644 host/fail2ban/nginx-admin-goat.local /etc/fail2ban/jail.d/
 sudo fail2ban-client -t
 sudo systemctl reload fail2ban
 sudo fail2ban-client status nginx-admin-goat

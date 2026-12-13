@@ -9,7 +9,9 @@ The Compose stacks also set the same limits per service, which overrides the dae
 
 Merge the file into an existing `/etc/docker/daemon.json`; do not replace a populated file. On a
 shared host, a daemon restart stops containers that do not use `live-restore`; containers using
-`restart: unless-stopped` return automatically.
+`restart: unless-stopped` return automatically. The host runs with `live-restore` off; the stacks
+rely on `restart: unless-stopped` to return after a daemon restart. `/etc/docker/daemon.json` on
+the host matches this example.
 
 ```bash
 if [[ -e /etc/docker/daemon.json ]]; then

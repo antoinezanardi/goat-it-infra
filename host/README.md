@@ -3,9 +3,11 @@
 These files document host-level configuration that belongs to the Goat It deployment but is not
 applied automatically by this repository.
 
+The host timezone is UTC; the cron entries in `crontab.example` use it.
+
 | Path | Purpose |
 |---|---|
-| `fail2ban/jail.local` | Goat It admin authentication jail |
+| `fail2ban/nginx-admin-goat.local` | Goat It admin authentication jail (dedicated filename) |
 | `fail2ban/filter.d/nginx-admin-auth.conf` | Goat It admin authentication filter, maintained here and installed from `fail2ban/README.md` |
 | `fail2ban/sshd-hardening.local` | SSH jail (journal backend, `ssh.service` match override) |
 | `fail2ban/README.md` | Status of the custom filter and the SSH jail |
