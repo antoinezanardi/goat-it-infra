@@ -25,7 +25,7 @@ TTL is the zone default, 3600 seconds. The "Verifier" column marks the records t
 | `@` | TXT | `google-site-verification=<token>` | Search-console verification | no |
 | `@` | TXT | `1\|www.goat-it.fr` | OVH web redirect marker | no |
 | `@` | CAA | `0 issue "letsencrypt.org"` | Only Let's Encrypt may issue certificates | yes |
-| `_dmarc` | TXT | `v=DMARC1; p=none; rua=mailto:dmarc@goat-it.fr` | DMARC policy and reports | yes (presence of `v=DMARC1`) |
+| `_dmarc` | TXT | `v=DMARC1; p=none; rua=mailto:dmarc@goat-it.fr; aspf=r` | DMARC policy and reports | yes (presence of `v=DMARC1`) |
 
 There is no AAAA record: the host has no IPv6 address. The verifier fails if any managed name
 publishes one.
