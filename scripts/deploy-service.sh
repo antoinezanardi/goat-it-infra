@@ -60,8 +60,10 @@ acquire_lock "${STATE_DIR}/deploy.lock" "deploy-service"
 
 if [[ -n "${TAG}" ]]; then
   export "${TAG_VARIABLE}=${TAG}"
+  build_compose_command "${TAG_VARIABLE}"
+else
+  build_compose_command
 fi
-build_compose_command
 if [[ "${ENVIRONMENT}" == "production" ]]; then
   validate_production_app_images "${SERVICE}"
 fi
@@ -150,6 +152,8 @@ rollback_or_skip() {
   audit "rollback start env=${ENVIRONMENT} service=${SERVICE} failed=${TARGET_REF} previous=${PREVIOUS_REF}"
 
   export "${TAG_VARIABLE}=${rollback_tag}"
+  # Rebuild the command so this rollback tag survives the env-file clearing in build_compose_command.
+  build_compose_command "${TAG_VARIABLE}"
   if ! "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${WAIT_TIMEOUT}" "${SERVICE}"; then
     echo "Rollback of ${SERVICE} FAILED (compose); manual intervention required." >&2
     audit "rollback FAILED env=${ENVIRONMENT} service=${SERVICE} previous=${PREVIOUS_REF} reason=compose"

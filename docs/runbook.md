@@ -990,10 +990,11 @@ replaying the migration.
 | `still contains example placeholder values for: ...` | Replace those variables in the server env file |
 | `REJECTED ... reason=weak-api-key` / `reason=equal-api-keys` | Generate a long enough key; `ADMIN_API_KEY` and `GAME_API_KEY` must differ. The audit line names only the variables |
 | `REJECTED ... reason=empty-value` / `reason=placeholder` | A quoted empty value or a placeholder is still in the env file; replace it |
+| `REJECTED ... reason=api-key-not-literal` | An API key is an interpolation expression such as `${GAME_API_KEY}`. Compose expands unquoted and double-quoted env-file values, so write the literal key the API should use |
 | `REJECTED ... reason=invalid-cors-origin` | Set `CORS_ORIGIN` to the environment's exact `https://` origin, never `*` or the other environment's origin |
 | `CORS_ORIGIN is required` | Add the variable to the server env file; Compose stops before touching a container |
-| `read-only file system` / `EACCES` in an app log | The process writes outside `/tmp`; add a tmpfs for that path in both Compose files instead of disabling `read_only` |
-| MongoDB restarts or exits with the unprivileged user | Check that `/data/db` is owned by `999:999`; a fresh named volume must inherit it from the image |
+| `read-only file system` / `EACCES` in an app log | The process writes outside `/tmp`; make it write into `/tmp`, which is already the service's tmpfs. Do not disable `read_only` or add a second tmpfs: the stacks and `scripts/check-consistency.sh` allow exactly one sized `/tmp` tmpfs per app |
+| MongoDB restarts or exits with the unprivileged user | Check that `/data/db` is owned by `999:999`; repair the named volume as described under container runtime limits |
 | A container was OOM-killed | Check `docker inspect --format '{{.State.OOMKilled}}' <container>`; raise the limit in both Compose files, update the runtime table and the guard, then re-validate |
 | `required variable is missing` | Add the variable to the server env file |
 | `Timed out after 600s waiting for ...deploy.lock` | A deploy is holding the lock; inspect `deploy-history.log` for `lock waiting`/`lock acquired`, wait, or re-dispatch. Raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` only if the wait is expected |
@@ -1137,10 +1138,30 @@ docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.serverStatus()
 ```
 
 A read-only app container that exits with `EACCES` or `ENOENT` is writing outside `/tmp`: identify
-the path in `docker logs` and add a tmpfs for it in both Compose files; do not remove `read_only`.
+the path in `docker logs` and make the process write into `/tmp`, which is already the service's
+64 MiB tmpfs. Do not remove `read_only` and do not add a second tmpfs: both Compose stacks and
+`scripts/check-consistency.sh` allow exactly one sized `/tmp` tmpfs per app. A path that genuinely
+needs its own writable mount is a policy change: update both Compose files, the runtime table, the
+guard and its negative case together.
+
 The long-form tmpfs `mode: 0o1777` needs Compose 2.14 or newer; verify `docker compose version` on
-the host during the monthly window. A fresh MongoDB volume must be owned by `999:999`; if it is not,
-stop the container, run `chown -R 999:999 /data/db` and restart it. The old `root:root` files under
+the host during the monthly window.
+
+Verify that the environment's named volume is owned by `999:999`. If it is not, stop the container
+and repair it from a temporary root container that mounts the volume; `/data/db` is the in-container
+mount point, not a host path:
+
+```bash
+# production; preproduction uses goat-it-preproduction_goat_it_mongodb_data_container_preproduction
+docker stop goat-it-mongodb-production
+docker run --rm --user 0 --volume \
+  goat-it-production_goat_it_production_mongodb_data_container_production:/data/db \
+  --entrypoint chown mongo:<version>@sha256:<digest> -R 999:999 /data/db
+docker start goat-it-mongodb-production
+```
+
+Use the reference pinned in `compose/<environment>/docker-compose.yml`. The helper exits before
+MongoDB restarts. The old `root:root` files under
 `/data/db/.mongodb/mongosh` are harmless: the service sets `HOME=/tmp`, so new healthcheck logs stay
 in the container's writable layer.
 

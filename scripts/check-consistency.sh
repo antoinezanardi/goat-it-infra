@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # CI guard: turns the documented footguns into invariants across Compose, Nginx and the scripts.
-# Requires docker compose and jq. Uses the example env files, so it needs no secrets.
+# Requires docker compose, jq and awk. Uses the example env files, so it needs no secrets.
 
 # shellcheck source=lib/common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
@@ -104,21 +104,29 @@ for environment in production preproduction; do
   api_profile="$(jq -r --arg cors "${CORS_ORIGIN}" '
     .services.api |
     select(
-      (((.environment.NODE_OPTIONS // "") | contains("--max-old-space-size=768")) | not) or
+      ((((.environment.NODE_OPTIONS // "") | split(" ")) | index("--max-old-space-size=768")) == null) or
       (.environment.CORS_ORIGIN != $cors)
     ) | "api"' <<< "${rendered}")"
   [[ -z "${api_profile}" ]] || fail "${label}: api needs NODE_OPTIONS=--max-old-space-size=768 and CORS_ORIGIN=${CORS_ORIGIN}"
 
-  # 5e. Production must never fall back to a mutable tag. Comments are ignored so a commented
-  # directive cannot satisfy the guard or trip it.
+  # 5e. Production must never fall back to a mutable or literal tag. Each service's own image line
+  # is checked, so a token left in a comment or on another line cannot satisfy the guard.
   if [[ "${environment}" == "production" ]]; then
-    tag_source="$(grep -v '^[[:space:]]*#' "${REPO_ROOT}/compose/production/docker-compose.yml")"
-    for tag_key in API_TAG WEB_ADMIN_TAG WEB_GAME_TAG; do
-      grep -q -F "\${${tag_key}:?" <<< "${tag_source}" \
-        || fail "${label}: ${tag_key} must be required with \${${tag_key}:?}"
+    production_compose="${REPO_ROOT}/compose/production/docker-compose.yml"
+    for pair in "api:API_TAG" "web-admin:WEB_ADMIN_TAG" "web-game:WEB_GAME_TAG"; do
+      service="${pair%%:*}"
+      tag_key="${pair##*:}"
+      image_line="$(awk -v svc="  ${service}:" '
+        $0 == svc { inside = 1; next }
+        inside && /^  [A-Za-z0-9_-]+:/ { inside = 0 }
+        inside && /^    image:/ { sub(/[[:space:]]#.*/, ""); print; exit }
+      ' "${production_compose}")"
+      [[ -n "${image_line}" ]] || fail "${label}: missing image line for ${service}"
+      [[ "${image_line}" == *"\${${tag_key}:?"* ]] \
+        || fail "${label}: ${tag_key} must be required with \${${tag_key}:?} on the ${service} image"
+      [[ "${image_line}" != *":latest"* && "${image_line}" != *":-latest"* ]] \
+        || fail "${label}: ${service} images must not use latest"
     done
-    ! grep -q -F ':-latest' <<< "${tag_source}" \
-      || fail "${label}: production images must not fall back to latest"
   fi
 
   # 6. Every Nginx vhost proxies to the matching Compose port.

@@ -85,10 +85,28 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env
 for empty_form in 'ADMIN_API_KEY=' 'ADMIN_API_KEY=""' "ADMIN_API_KEY=''" 'export ADMIN_API_KEY=' 'ADMIN_API_KEY= # comment'; do
   write_secrets production 600
   sed -i "s|^ADMIN_API_KEY=.*|${empty_form}|" "${GOAT_IT_SECRETS_DIR}/production.env"
+  # Only the record from this attempt may satisfy the assertion below.
+  : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
   run "${STACK}" production
   assert_nonzero "${STATUS}" "refuses ${empty_form}"
   assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=empty-value keys=ADMIN_API_KEY" "audits ${empty_form} as an empty value"
 done
+
+write_secrets production 600
+prefix="$(printf 'p%.0s' {1..28})"
+sed -i "s|^ADMIN_API_KEY=.*|ADMIN_API_KEY=\"${prefix} # admin\"|" "${GOAT_IT_SECRETS_DIR}/production.env"
+sed -i "s|^GAME_API_KEY=.*|GAME_API_KEY=\"${prefix} # game\"|" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_status 0 "${STATUS}" "keeps a quoted # inside an API key"
+
+write_secrets production 600
+# The literal ${...} must reach the env file so validate_api_keys can refuse it.
+# shellcheck disable=SC2016
+sed -i 's|^ADMIN_API_KEY=.*|ADMIN_API_KEY=${GAME_API_KEY:-abcdefghijklmnopqrstuvwxyz}|' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses an interpolated API key"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=api-key-not-literal key=ADMIN_API_KEY" "audits an interpolated key by name"
+assert_not_contains "${OUT}" "abcdefghijklmnopqrstuvwxyz" "never prints the rejected expression"
 
 write_secrets production 600
 sed -i 's/^ADMIN_API_KEY=.*/ADMIN_API_KEY="CHANGE_ME"/' "${GOAT_IT_SECRETS_DIR}/production.env"
@@ -183,6 +201,13 @@ assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "v1.2.
 run "${SERVICE}" production api
 assert_status 0 "${STATUS}" "deploys without an explicit tag"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=v1.2.4" "records the effective tag without an argument"
+# An inherited tag must not override the recorded state when no explicit tag is passed.
+API_TAG=v9.9.9
+export API_TAG
+run "${SERVICE}" production api
+unset API_TAG
+assert_status 0 "${STATUS}" "deploys with an inherited tag and no argument"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/production.images.env")" "API_TAG=v1.2.4" "an inherited tag does not override the recorded state"
 
 echo "- recorded digests block a moved production image"
 sed -i 's/^API_DIGEST=.*/API_DIGEST=sha256:deadbeef/' "${GOAT_IT_STATE_DIR}/production.images.env"
@@ -400,5 +425,38 @@ assert_nonzero "${STATUS}" "times out while another deployment holds the lock"
 assert_contains "${OUT}" "Timed out after 1s" "explains the lock timeout"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "lock timeout context=deploy-stack" "audits the lock timeout"
 kill "${HOLDER}" 2> /dev/null || true
+
+echo "- env-file values follow Compose comment and quote rules"
+clean_env_value() {
+  (
+    # shellcheck source=../scripts/lib/common.sh
+    source "${REPO}/scripts/lib/common.sh"
+    env_value_clean "$1"
+  )
+}
+assert_status "A # B" "$(clean_env_value '"A # B"')" "keeps a # inside double quotes"
+assert_status "A # B" "$(clean_env_value "'A # B'")" "keeps a # inside single quotes"
+assert_status "A" "$(clean_env_value '"A" # comment')" "drops a comment after the closing quote"
+assert_status "A#B" "$(clean_env_value 'A#B')" "keeps a # without a preceding space"
+assert_status "A" "$(clean_env_value 'A # comment')" "drops an unquoted inline comment"
+assert_status "A" "$(clean_env_value '  A  ')" "trims surrounding spaces"
+
+echo "- the env file is the only source of environment values"
+compose_argv() { # [tag variable exported by an explicit service deploy]
+  (
+    ADMIN_API_KEY=short CORS_ORIGIN='*' API_TAG=v9.9.9
+    export ADMIN_API_KEY CORS_ORIGIN API_TAG
+    # shellcheck source=../scripts/lib/common.sh
+    source "${REPO}/scripts/lib/common.sh"
+    load_environment production
+    build_compose_command "${1:-}"
+    printf '%s\n' "${COMPOSE[*]}"
+  )
+}
+assert_contains "$(compose_argv)" "-u ADMIN_API_KEY" "unsets an inherited admin key before Compose"
+assert_contains "$(compose_argv)" "-u CORS_ORIGIN" "unsets an inherited CORS origin before Compose"
+assert_contains "$(compose_argv)" "-u API_TAG" "unsets an inherited tag so the state file wins"
+assert_not_contains "$(compose_argv API_TAG)" "-u API_TAG" "keeps the tag exported by an explicit service deploy"
+assert_contains "$(compose_argv API_TAG)" "-u WEB_ADMIN_TAG" "still unsets the other tag variables"
 
 finish_tests

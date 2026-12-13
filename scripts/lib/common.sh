@@ -145,21 +145,23 @@ require_secret_file() {
   fi
 }
 
-# Trims an env-file value, drops an inline comment and strips one pair of matching quotes.
-# Never used to execute the file.
+# Trims an env-file value, drops an inline comment and strips one pair of matching quotes. Compose
+# only starts an inline comment at a space before `#`, and in a quoted value the comment must follow
+# the closing quote, so a quoted `#` stays part of the value. Never used to execute the file.
 env_value_clean() {
   local value="$1"
   value="${value%$'\r'}"
   value="${value#"${value%%[![:space:]]*}"}"
   value="${value%"${value##*[![:space:]]}"}"
-  if [[ "${value}" == \#* ]]; then
+  if [[ "${value}" =~ ^\"([^\"]*)\" ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "${value}" =~ ^\'([^\']*)\' ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "${value}" == \#* ]]; then
     value=""
   else
     value="${value%%[[:space:]]#*}"
     value="${value%"${value##*[![:space:]]}"}"
-  fi
-  if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
-    value="${BASH_REMATCH[1]}"
   fi
   printf '%s' "${value}"
 }
@@ -209,13 +211,20 @@ refuse_placeholders() {
 }
 
 # Fail early instead of letting the API reject a weak or shared key at boot. The values never
-# reach the audit log or the terminal.
+# reach the audit log or the terminal. Compose interpolates unquoted and double-quoted env-file
+# values, so an expression like ${GAME_API_KEY} would expand after this check: refuse it.
 validate_api_keys() {
-  local file="$1" hmac admin game
+  local file="$1" hmac admin game entry
   hmac="$(env_file_value "${file}" API_KEY_HMAC_SECRET)"
   admin="$(env_file_value "${file}" ADMIN_API_KEY)"
   game="$(env_file_value "${file}" GAME_API_KEY)"
 
+  for entry in "API_KEY_HMAC_SECRET=${hmac}" "ADMIN_API_KEY=${admin}" "GAME_API_KEY=${game}"; do
+    if [[ "${entry#*=}" == *'$'* ]]; then
+      reject_audit "api-key-not-literal" "key=${entry%%=*}"
+      die "${entry%%=*} must be a literal value: Compose interpolates unquoted and double-quoted env-file values (docs/runbook.md)"
+    fi
+  done
   if (( ${#hmac} < API_KEY_HMAC_SECRET_MIN_LENGTH )); then
     reject_audit "weak-api-key" "key=API_KEY_HMAC_SECRET"
     die "API_KEY_HMAC_SECRET must be at least ${API_KEY_HMAC_SECRET_MIN_LENGTH} characters (README.md)"
@@ -359,9 +368,23 @@ audit() {
   syslog_note "$*"
 }
 
-# Builds the Compose command. The state file (deployed image tags) overrides the secrets file.
-build_compose_command() {
-  COMPOSE=(docker compose --env-file "${ENV_FILE}")
+# Builds the Compose command. The state file (deployed image tags) overrides the secrets file, and
+# the secrets file is the only source of the environment values: a variable exported by the caller
+# would win over --env-file during interpolation. The image tag of an explicit service deploy is
+# the single intended exception and is passed as the argument.
+build_compose_command() { # [tag variable exported by an explicit service deploy]
+  local preserve="${1:-}" key line
+  local -a unset_args=()
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    if [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+      key="${BASH_REMATCH[2]}"
+      if [[ "${key}" != "${preserve}" ]]; then
+        unset_args+=(-u "${key}")
+      fi
+    fi
+  done < "${ENV_FILE}"
+  COMPOSE=(env "${unset_args[@]}" docker compose --env-file "${ENV_FILE}")
   if [[ -f "${STATE_FILE}" ]]; then
     COMPOSE+=(--env-file "${STATE_FILE}")
   fi

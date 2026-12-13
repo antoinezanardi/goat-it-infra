@@ -141,6 +141,10 @@ case_tree not-read-only
 replace_service_key "${TMP}/not-read-only/compose/preproduction/docker-compose.yml" web-admin read_only false
 expect_failure "consistency guard rejects a writable app root" "read-only" not-read-only check-consistency.sh
 
+case_tree heap-7680
+replace_literal "${TMP}/heap-7680/compose/production/docker-compose.yml" '--max-old-space-size=768' '--max-old-space-size=7680'
+expect_failure "consistency guard rejects a different heap cap" "NODE_OPTIONS=--max-old-space-size=768" heap-7680 check-consistency.sh
+
 case_tree no-init
 replace_service_key "${TMP}/no-init/compose/production/docker-compose.yml" web-game init false
 expect_failure "consistency guard rejects a missing init" "init" no-init check-consistency.sh
@@ -191,6 +195,12 @@ expect_failure "consistency guard rejects a latest fallback" "API_TAG must be re
 case_tree commented-tag
 printf '\n# ${API_TAG:-latest}\n' >> "${TMP}/commented-tag/compose/production/docker-compose.yml"
 expect_success "consistency guard ignores a commented tag fallback" commented-tag check-consistency.sh
+
+case_tree latest-inline-comment
+replace_literal "${TMP}/latest-inline-comment/compose/production/docker-compose.yml" \
+  'image: "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:?WEB_ADMIN_TAG is required}"' \
+  'image: "antoinezanardi/goat-it-web-admin:latest" # ${WEB_ADMIN_TAG:?WEB_ADMIN_TAG is required}'
+expect_failure "consistency guard reads the image line, not an inline comment" "WEB_ADMIN_TAG must be required" latest-inline-comment check-consistency.sh
 
 echo "- env-example guard"
 case_tree env-comment

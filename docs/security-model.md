@@ -18,6 +18,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
 | A third-party site calls the API from a browser | `CORS_ORIGIN` is the environment's public website origin; the API accepts one origin, and the deploy scripts refuse `*` and the other environment's origin |
+| A deployed container receives an unintended environment value | The deploy scripts pass the secrets file with `--env-file` and clear every variable it defines from the caller's environment before Compose interpolates; API keys must not contain `$`, so a Compose expression cannot stand in for a key (VPS) |
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
 | The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; each service has a memory limit, the WiredTiger cache is capped below its container limit, and the nightly audit reports memory-pressure stalls |
 | A container process is compromised | App processes run as `1000:1000` on a read-only root with `cap_drop: [ALL]`, `no-new-privileges` and only a `/tmp` tmpfs; MongoDB runs as `999:999` with `cap_drop: [ALL]` |
