@@ -107,6 +107,9 @@ permissions:
     resource: "gh run view *"
     effect: allow
   - action: shell
+    resource: "gh pr edit *"
+    effect: allow
+  - action: shell
     resource: "gh api repos/*/pulls/*/comments*"
     effect: allow
   - action: shell
@@ -389,6 +392,9 @@ using the `receiving-code-review` procedure."
     history.
   - Stage only the reviewed change set: if `git status --short --untracked-files=all` shows an
     unrelated path, stop and ask before committing.
+  - Keep the PR body accurate after the push: update only the sections the reviewed change made
+    stale (description, prerequisites, checklist, test notes, known limitations, post-merge steps).
+    Leave correct text alone and never duplicate the runbook.
 
 - [ ] **Step 13: Write the end-of-session diary entry** defined in `AGENTS.md` § MemPalace.
 
@@ -420,6 +426,7 @@ Agreed: <n> | Partial: <n> | Disagreed: <n>
 - Close out every open issue with the user before running the gates.
 - Run the full local gate through the `gatekeeper` after the fixes.
 - Commit the reviewed change set with a conventional message and push it to the PR branch.
+- Keep the PR body accurate after the reviewed change: update only the sections the change made stale.
 - Write a MemPalace diary entry at the end of the cycle.
 
 ## Cost awareness

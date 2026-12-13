@@ -61,8 +61,10 @@ make secrets # gitleaks working tree + history
 - Only the `build` agent and the `receiving-code-review` agent (at the end of its review cycle)
   commit. `opencode.json` denies `git add`/`git commit`/`git push` for every agent and re-allows
   them for `build`; `receiving-code-review` re-allows them in its own definition to close its
-  cycle. Shell writes stay denied elsewhere; `receiving-code-review` may only add `chmod +x` to set
-  the mode bit before committing.
+  cycle. File writes stay denied elsewhere; `receiving-code-review` may only add `chmod +x` to set
+  the mode bit before committing. It owns the PR body's accuracy for the reviewed change —
+  description, prerequisites, checklist, test notes, known limitations and post-merge steps — and
+  updates it only when the change requires it.
 - Permission rules are a best-effort guardrail, not a sandbox: OpenCode has no cross-file include,
   so the read-only agents repeat their rules. `scripts/lib/agent-deny-list.txt` is the canonical
   list and `scripts/check-agent-permissions.py` (run by `make guards`) fails when an agent drops or
