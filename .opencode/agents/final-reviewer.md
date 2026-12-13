@@ -203,8 +203,8 @@ scripts or touch the VPS.
 1. **Query MemPalace** for prior decisions about this area (canonical wing
    `wing_project_goat-it-infra`), as defined in the Memory section below.
 2. **Read `AGENTS.md` in full** — it is the authoritative source for the invariants below. Then
-   read `README.md`, `docs/architecture.md`, `docs/security-model.md`, `docs/runbook.md` and
-   `scripts/README.md`.
+   read `README.md`, `docs/architecture.md`, `docs/security-model.md`, `docs/runbook.md`,
+   `docs/dns.md` and `scripts/README.md`.
 3. **Read the description** and, when supplied, the spec/plan section by section.
 4. **Inspect the history:** `git log --oneline BASE_SHA..HEAD_SHA`, then the diff
    `git diff BASE_SHA..HEAD_SHA`.
@@ -287,7 +287,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   `scripts/check-env-examples.sh` for a new secret placeholder.
 - **Host references:** `host/` files are references only; no script or workflow applies them.
 - **Audit thresholds:** thresholds at the top of `scripts/operations-audit.sh` and in
-  `docs/runbook.md` change together; `--simulate-failure` and `--simulate-warning` keep working,
+  `docs/runbook.md` change together; `--simulate-failure`, `--simulate-warning` and
+  `--simulate-abort` keep working,
   and the workflow keeps one failure issue and one assigned warning issue.
 
 ### 3. Deploy model
@@ -368,7 +369,7 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 
 - Behavior, configuration, script, route, environment-variable or workflow changes update every
   maintained guide that documents them: `README.md`, `docs/architecture.md`,
-  `docs/security-model.md`, `docs/runbook.md` and `scripts/README.md`.
+  `docs/security-model.md`, `docs/runbook.md`, `docs/dns.md` and `scripts/README.md`.
 - A new or changed agent capability that alters the gate, the review rules or the no-training-data
   rule updates `AGENTS.md` and the affected `.opencode/` file together.
 

@@ -839,6 +839,10 @@ issue with the `goat-it-shepherd` App token (issues only).
 The 26-hour off-site window covers the daily 03:15/03:20 UTC backup plus the two-hour healthchecks.io
 grace: a single missed backup fails the next audit instead of waiting for the dead-man's switch.
 
+A planned reboot gives every container a fresh `State.StartedAt`; a restart-policy restart in that
+window has a non-zero `RestartCount`, so the restart check fails for up to 24 hours after a reboot
+that restarted a container. A deploy recreates containers with a zero count and stays green.
+
 A failed run creates, updates or reopens one issue labeled `ops audit` (marker
 `<!-- goat-it-ops-audit -->`) with the report and the run URL. A failed run also closes an open
 warning issue as superseded. The next green run comments on the failure issue and closes it.

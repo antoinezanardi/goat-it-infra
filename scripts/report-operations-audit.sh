@@ -24,7 +24,6 @@ readonly WARNING_RECOVERY_MARKER='<!-- goat-it-ops-audit:warning:recovery -->'
 readonly WARNING_NOTIFY_MARKER='<!-- goat-it-ops-audit:warning:notified -->'
 readonly WARNING_LABEL='ops warning'
 readonly WARNING_TITLE='Nightly operations audit warnings'
-readonly WARNING_COUNT_REGEX='<!-- goat-it-audit-warnings:([0-9]+) -->'
 readonly MAINTAINER='antoinezanardi'
 
 for variable in GH_TOKEN GITHUB_REPOSITORY AUDIT_OUTCOME RUN_URL; do
@@ -46,13 +45,15 @@ if [[ -z "${report//[[:space:]]/}" ]]; then
   report='_The audit produced no report; check the workflow run log._'
 fi
 
-# The audit report ends with <!-- goat-it-audit-warnings:N -->. A missing marker means an older
+# The audit report ends with <!-- goat-it-audit-warnings:N -->. Read the last marker so a marker
+# embedded earlier in captured output cannot override the real count. A missing marker means an older
 # script produced the report; the ops warning issue must then be left unchanged.
 warnings=0
 warning_marker_present=0
-if [[ "${report}" =~ ${WARNING_COUNT_REGEX} ]]; then
+if marker_count="$(printf '%s\n' "${report}" | sed -n 's/.*<!-- goat-it-audit-warnings:\([0-9][0-9]*\) -->.*/\1/p' | tail -n 1)" \
+  && [[ -n "${marker_count}" ]]; then
   warning_marker_present=1
-  warnings="${BASH_REMATCH[1]}"
+  warnings="${marker_count}"
 fi
 
 has_warnings=0

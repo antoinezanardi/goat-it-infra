@@ -444,6 +444,9 @@ FAKE_DISK_PERCENT=85 run "${AUDIT}"
 assert_status 0 "${STATUS}" "warns between 80% and 90% disk usage"
 assert_contains "${OUT}" "85% used on /dev/fake (warn at 80%)" "reports the disk warning"
 assert_contains "${OUT}" "⚠️" "prints a warning marker"
+FAKE_DF_DISTINCT=1 FAKE_DISK_PERCENT_DOCKER=95 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a distinct full Docker filesystem"
+assert_contains "${OUT}" "**disk ${GOAT_IT_DOCKER_ROOT}** — 95% used on /dev/fake2" "reports the distinct device"
 
 echo "- public probes"
 FAKE_HTTP_ADMIN=500 run "${AUDIT}"
@@ -527,6 +530,16 @@ FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=9 \
   run "${AUDIT}"
 assert_status 0 "${STATUS}" "ignores a lifetime count outside the window"
 assert_contains "${OUT}" "outside the 24h window" "explains the ignored lifetime count"
+FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=1 \
+  FAKE_RESTART_STARTED_GOAT_IT_API_PRODUCTION="$(date -u '+%Y-%m-%dT%H:%M:%S').123456789Z" \
+  run "${AUDIT}"
+assert_status 1 "${STATUS}" "parses a nanosecond Docker start time"
+assert_contains "${OUT}" "1 restart(s), last start" "reports the nanosecond restart"
+FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=0 \
+  FAKE_RESTART_STARTED_GOAT_IT_API_PRODUCTION='0001-01-01T00:00:00Z' \
+  run "${AUDIT}"
+assert_status 0 "${STATUS}" "accepts Docker's zero start time with no restart"
+assert_contains "${OUT}" "**restarts goat-it-api-production** — no restart recorded" "ignores the zero start time when the count is zero"
 
 echo "- DNS check"
 FAKE_DNS_FAIL=1 run "${AUDIT}"

@@ -99,12 +99,12 @@ fail() { FAILED=$((FAILED + 1)); REPORT+=("- ❌ ${1}"); }
 # spoof the warning count the reporting script reads, and fence with four backticks.
 readonly DETAIL_FENCE='````'
 
-sanitize_detail() { # text
+sanitize_text() { # text
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
 detail() { # title text
-  DETAILS+=("#### ${1}"$'\n\n'"${DETAIL_FENCE}text"$'\n'"$(sanitize_detail "${2}")"$'\n'"${DETAIL_FENCE}")
+  DETAILS+=("#### ${1}"$'\n\n'"${DETAIL_FENCE}text"$'\n'"$(sanitize_text "${2}")"$'\n'"${DETAIL_FENCE}")
 }
 
 format_age() { # seconds -> "3h04m", or "2d" from two days
@@ -298,7 +298,7 @@ check_tls_protocols() {
 }
 
 check_offsite_backup() {
-  local environment="$1" list newest size timestamp object epoch seconds
+  local environment="$1" list newest size timestamp object safe_object epoch seconds
   local -a rclone_command=(rclone)
 
   if [[ -n "${RCLONE_CONFIG:-}" ]]; then
@@ -327,6 +327,8 @@ check_offsite_backup() {
   fi
 
   IFS=$'\t' read -r size timestamp object <<< "${newest}"
+  # The object name comes from the bucket; keep it printable in a public issue.
+  safe_object="$(sanitize_text "${object}")"
 
   if [[ ! "${size}" =~ ^[0-9]+$ ]]; then
     fail "**off-site backup ${environment}** — could not parse the newest object size"
@@ -334,7 +336,7 @@ check_offsite_backup() {
     return 0
   fi
   if (( size == 0 )); then
-    fail "**off-site backup ${environment}** — ${object} is empty (0 bytes)"
+    fail "**off-site backup ${environment}** — ${safe_object} is empty (0 bytes)"
     return 0
   fi
 
@@ -346,9 +348,9 @@ check_offsite_backup() {
 
   seconds=$(( $(date -u +%s) - epoch ))
   if (( seconds > OFFSITE_MAX_AGE_HOURS * 3600 )); then
-    fail "**off-site backup ${environment}** — ${object} is $(format_age "${seconds}") old (maximum ${OFFSITE_MAX_AGE_HOURS}h)"
+    fail "**off-site backup ${environment}** — ${safe_object} is $(format_age "${seconds}") old (maximum ${OFFSITE_MAX_AGE_HOURS}h)"
   else
-    pass "**off-site backup ${environment}** — ${object}, ${size} bytes, $(format_age "${seconds}") old"
+    pass "**off-site backup ${environment}** — ${safe_object}, ${size} bytes, $(format_age "${seconds}") old"
   fi
 }
 
@@ -448,7 +450,7 @@ check_fail2ban() {
     return 0
   fi
   for jail in "${FAIL2BAN_JAILS[@]}"; do
-    grep -qE "^\[${jail}\][[:space:]]*$" "${FAIL2BAN_CONFIG_DIR}/jail.d/"*.local 2>/dev/null || missing+="${jail} "
+    grep -qE "^\[${jail}\][[:space:]]*$" "${FAIL2BAN_CONFIG_DIR}/jail.d/"* 2>/dev/null || missing+="${jail} "
   done
   if [[ -n "${missing}" ]]; then
     fail "**fail2ban** — missing jail definition(s): ${missing% }"
@@ -645,7 +647,7 @@ check_logrotate() {
 
 check_nginx_package() {
   local output updates
-  if ! output="$(apt-get -s upgrade 2>/dev/null)"; then
+  if ! output="$(LC_ALL=C apt-get -s upgrade 2>/dev/null)"; then
     warn "**nginx package** — could not simulate an upgrade with apt-get -s"
     return 0
   fi
@@ -676,6 +678,9 @@ check_timezone() {
 check_large_logs() {
   local file size
   local -a files=("${BTMP_FILE}")
+  if [[ -d "${NGINX_LOG_DIR}" && ! -r "${NGINX_LOG_DIR}" ]]; then
+    fail "**log ${NGINX_LOG_DIR}** — directory is not readable"
+  fi
   for file in "${NGINX_LOG_DIR}"/*.log; do
     [[ -e "${file}" ]] && files+=("${file}")
   done

@@ -100,6 +100,35 @@ check_no_aaaa() {
   fi
 }
 
+check_caa() {
+  local output line value foreign="" has_letsencrypt=0
+  if ! output="$(host_query CAA "${BASE_DOMAIN}")"; then
+    dns_fail "CAA ${BASE_DOMAIN}: query failed"
+    return 0
+  fi
+  if [[ "${output}" == *"has no CAA record"* ]]; then
+    dns_fail "CAA ${BASE_DOMAIN}: no CAA record"
+    return 0
+  fi
+  while IFS= read -r line; do
+    if [[ "${line}" =~ (^|[[:space:]])issue[[:space:]]+\"?([^\"[:space:]]+) ]]; then
+      value="${BASH_REMATCH[2]}"
+      if [[ "${value%%;*}" == "letsencrypt.org" ]]; then
+        has_letsencrypt=1
+      else
+        foreign+="${value} "
+      fi
+    fi
+  done <<< "${output}"
+  if [[ -n "${foreign}" ]]; then
+    dns_fail "CAA ${BASE_DOMAIN}: an issue record names another CA (${foreign% })"
+  elif (( has_letsencrypt == 0 )); then
+    dns_fail "CAA ${BASE_DOMAIN}: no issue record names letsencrypt.org"
+  else
+    dns_ok "CAA ${BASE_DOMAIN} allows letsencrypt.org only"
+  fi
+}
+
 check_required_record() { # type name pattern label
   local type="$1" name="$2" pattern="$3" label="$4" output
   if ! output="$(host_query "${type}" "${name}")"; then
@@ -121,7 +150,7 @@ check_a_records
 check_cname
 check_no_aaaa
 check_required_record DS "${BASE_DOMAIN}" 'has DS record' DS
-check_required_record CAA "${BASE_DOMAIN}" 'has CAA record .*issue[[:space:]]+"?letsencrypt\.org"?' CAA
+check_caa
 check_required_record MX "${BASE_DOMAIN}" 'mail is handled by' MX
 check_required_record TXT "${BASE_DOMAIN}" 'v=spf1' SPF
 check_required_record TXT "_dmarc.${BASE_DOMAIN}" 'v=DMARC1' DMARC

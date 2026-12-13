@@ -26,6 +26,7 @@ make check   # local checks: guards, ShellCheck, actionlint, edge policy + nginx
 make guards  # repository guards + Compose validation
 make lint    # ShellCheck + actionlint
 make nginx   # check the edge policy and parse the vhosts and snippets with nginx -t
+make dns     # verify the public DNS records (read-only, needs network access)
 make test    # Bash test suite
 make secrets # gitleaks working tree + history
 ```
@@ -73,6 +74,9 @@ make secrets # gitleaks working tree + history
   API, `3006`/`3004` web-admin, `3007`/`3005` web-game), container/project names, vhosts, and the
   managed Nginx vhost/snippet file lists. `scripts/check-consistency.sh` cross-checks Compose,
   Nginx and this file; change all of them together.
+- `scripts/check-dns.sh` takes its A names from `NGINX_VHOST_FILES` plus `www.goat-it.fr`; a vhost
+  rename or addition must update `docs/dns.md` and the OVH zone. The verifier never prints a
+  resolved address, because the nightly audit posts failures to a public issue.
 - In both Compose stacks, every published port must bind `127.0.0.1`; MongoDB publishes none; no
   privileged, host-network or Docker-socket access. Both stacks pin the same MongoDB tag and digest.
   `check-consistency.sh` fails otherwise.

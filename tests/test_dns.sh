@@ -71,6 +71,11 @@ case "${type}" in
       echo "goat-it.fr has no CAA record"
     elif [[ "${FAKE_DNS_CAA_WRONG:-0}" == "1" ]]; then
       echo 'goat-it.fr has CAA record 0 issue "other.invalid"'
+    elif [[ "${FAKE_DNS_CAA_EXTRA:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 0 issue "other.invalid"'
+    elif [[ "${FAKE_DNS_CAA_NO_ISSUE:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 iodef "mailto:security@goat-it.fr"'
     else
       echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
     fi
@@ -111,7 +116,7 @@ assert_contains "${OUT}" "ok A records agree across 7 names" "checks every manag
 assert_contains "${OUT}" "ok CNAME www.staging.goat-it.fr -> staging.goat-it.fr" "checks the staging alias"
 assert_contains "${OUT}" "ok no unexpected AAAA record" "checks the absence of IPv6"
 assert_contains "${OUT}" "ok DS goat-it.fr" "checks DNSSEC"
-assert_contains "${OUT}" "ok CAA goat-it.fr" "checks the certificate authority list"
+assert_contains "${OUT}" "ok CAA goat-it.fr allows letsencrypt.org only" "checks the certificate authority list"
 assert_contains "${OUT}" "ok MX goat-it.fr" "checks mail routing"
 assert_contains "${OUT}" "ok SPF goat-it.fr" "checks SPF"
 assert_contains "${OUT}" "ok DMARC _dmarc.goat-it.fr" "checks DMARC"
@@ -148,8 +153,14 @@ FAKE_DNS_NO_CAA=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails when CAA is missing"
 assert_contains "${OUT}" "fail CAA goat-it.fr: no CAA record" "reports the missing CAA"
 FAKE_DNS_CAA_WRONG=1 run "${DNS}"
-assert_status 1 "${STATUS}" "fails when CAA does not allow Let's Encrypt"
-assert_contains "${OUT}" "fail CAA goat-it.fr: the answer does not match the expectation" "reports the wrong CAA"
+assert_status 1 "${STATUS}" "fails when CAA names another CA"
+assert_contains "${OUT}" "fail CAA goat-it.fr: an issue record names another CA (other.invalid)" "reports the foreign CA"
+FAKE_DNS_CAA_EXTRA=1 run "${DNS}"
+assert_status 1 "${STATUS}" "fails when a foreign CA is added next to Let's Encrypt"
+assert_contains "${OUT}" "fail CAA goat-it.fr: an issue record names another CA (other.invalid)" "reports the extra CA"
+FAKE_DNS_CAA_NO_ISSUE=1 run "${DNS}"
+assert_status 1 "${STATUS}" "fails when CAA has no issue record"
+assert_contains "${OUT}" "fail CAA goat-it.fr: no issue record names letsencrypt.org" "reports the missing issue record"
 FAKE_DNS_NO_MX=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails when MX is missing"
 assert_contains "${OUT}" "fail MX goat-it.fr: no MX record" "reports the missing MX"
