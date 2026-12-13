@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Fail when a deploy job bypasses the INFRA_DEPLOY_ENABLED kill switch.
 
-Every workflow job that invokes scripts/deploy-broker.sh must carry the repository-level switch in
-its job-level `if:`. The read-only nightly audit is intentionally exempt: it uses the VPS key but
-never the deploy broker. Job headers and gate expressions the checker cannot inspect fail closed, so
-a quoted key, an anchor or an OR gate can never hide an ungated job. Supported headers are plain or
-quoted job ids with an optional anchor; supported gates are a `${{ }}`-wrapped or plain conjunction
-of `&&` terms in the job-level `if:`. A trailing YAML comment on `if:` or a quoted `if:` scalar is
-reported as an unsupported form instead of being guessed. The check is dependency-free and runs in
-CI and `make guards`.
+Every workflow job that invokes scripts/deploy-broker.sh, or that sends a structured
+`deploy <sha> <environment> stack|service` command to the restricted SSH dispatcher, must carry the
+repository-level switch in its job-level `if:`. The read-only nightly audit is intentionally exempt:
+it uses the VPS key but never the deploy dispatcher. Job headers and gate expressions the checker
+cannot inspect fail closed, so a quoted key, an anchor or an OR gate can never hide an ungated job.
+Supported headers are plain or quoted job ids with an optional anchor; supported gates are a
+`${{ }}`-wrapped or plain conjunction of `&&` terms in the job-level `if:`. A trailing YAML comment
+on `if:` or a quoted `if:` scalar is reported as an unsupported form instead of being guessed. The
+check is dependency-free and runs in CI and `make guards`.
 """
 
 from __future__ import annotations
@@ -27,6 +28,10 @@ JOB_PATTERN = re.compile(
 IF_PATTERN = re.compile(r"^(\s+)if:\s*(.*)$")
 SWITCH_PATTERN = re.compile(r"^vars\.INFRA_DEPLOY_ENABLED\s*==\s*'true'$")
 BROKER = "deploy-broker.sh"
+STRUCTURED_DEPLOY = re.compile(
+    r"^(?:remote-command:\s*)?(?:>-\s*)?deploy\s+.*\s+"
+    r"(?:production|preproduction|\$\{\{[^}]*\}\})\s+(?:stack|service)(?:\s|$)"
+)
 
 
 def split_condition(expression: str) -> list[str] | None:
@@ -112,7 +117,9 @@ def check_file(path: Path, root: Path) -> list[str]:
     def check_job() -> None:
         if job_name is None:
             return
-        if not any(BROKER in line for line in job_lines):
+        if not any(
+            BROKER in line or STRUCTURED_DEPLOY.match(line.strip()) for line in job_lines
+        ):
             return
         condition = None
         for line in job_lines:
@@ -202,7 +209,7 @@ def main() -> int:
             print(f"::error::{failure}")
         return 1
 
-    print("Every deploy-broker job is gated on INFRA_DEPLOY_ENABLED.")
+    print("Every deploy job is gated on INFRA_DEPLOY_ENABLED.")
     return 0
 
 

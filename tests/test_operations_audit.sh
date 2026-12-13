@@ -372,6 +372,7 @@ printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "${SANDBOX}/swaps-
 printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
   > "${GOAT_IT_MEMORY_PRESSURE_FILE}"
 date -u +%Y-%m-%dT%H:%M:%SZ > "${GOAT_IT_STATE_DIR}/docker-prune.last"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 
 expiry_in_days() {
   date -u -d "+$1 days" '+%b %e %H:%M:%S %Y GMT'
@@ -398,6 +399,7 @@ assert_contains "${OUT}" "off-site backup production" "reports the production of
 assert_contains "${OUT}" "off-site backup preproduction" "reports the preproduction off-site backup"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--include *.archive.gz.age" "filters the off-site archives"
 assert_contains "${OUT}" "**secret files** — production.env preproduction.env backup.env rclone.conf validated" "reports the secret files"
+assert_contains "${OUT}" "**deploy history** — 0 MiB" "reports the deploy history size"
 assert_contains "${OUT}" "**fail2ban** — service active and jails loaded: nginx-admin-goat sshd" "reports fail2ban"
 assert_contains "${OUT}" "40% used on /dev/fake" "reports the disk usage per device"
 assert_contains "${OUT}" "**firewall** — ufw filtering is enabled" "reports the firewall"
@@ -476,6 +478,17 @@ mv "${SANDBOX}/nginx-admin-goat.local.saved" "${GOAT_IT_FAIL2BAN_CONFIG_DIR}/jai
 FAKE_FAIL2BAN_MISSING=1 run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails a missing runtime jail"
 assert_contains "${OUT}" "missing jail(s): nginx-admin-goat" "reports the missing runtime jail"
+
+echo "- deploy history size"
+truncate -s 11M "${GOAT_IT_STATE_DIR}/deploy-history.log"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns on a large deploy history"
+assert_contains "${OUT}" "**deploy history** — 11 MiB (warn at 10 MiB" "reports the deploy history warning"
+truncate -s 51M "${GOAT_IT_STATE_DIR}/deploy-history.log"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails an unbounded deploy history"
+assert_contains "${OUT}" "**deploy history** — 51 MiB (fail at 50 MiB)" "reports the deploy history failure"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 
 echo "- secret files"
 chmod 644 "${GOAT_IT_SECRETS_DIR}/production.env"

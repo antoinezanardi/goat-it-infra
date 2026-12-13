@@ -51,7 +51,7 @@ fi
 readonly WAIT_TIMEOUT
 
 [[ -f "${COMPOSE_FILE}" ]] || die "Missing Compose file: ${COMPOSE_FILE}"
-require_secret_file "${ENV_FILE}"
+require_secret_file "${ENV_FILE}" "${SECRETS_DIR}"
 refuse_placeholders "${ENV_FILE}"
 validate_api_keys "${ENV_FILE}"
 validate_cors_origin "${ENV_FILE}"
@@ -186,9 +186,9 @@ if [[ -n "${TARGET_IMAGE}" ]]; then
     TARGET_DIGEST="$(image_manifest_digest "${TARGET_IMAGE}")"
   fi
 fi
-if [[ "${ENVIRONMENT}" == "production" && -z "${TARGET_DIGEST}" ]]; then
+if [[ -z "${TARGET_DIGEST}" ]]; then
   reject_audit "digest-unresolved" "service=${SERVICE}"
-  die "Cannot resolve the registry digest of ${TARGET_IMAGE:-the ${SERVICE} image}; refusing a production deploy without it"
+  die "Cannot resolve the registry digest of ${TARGET_IMAGE:-the ${SERVICE} image}; refusing to deploy without it"
 fi
 if [[ -z "${TARGET_IMAGE}" ]]; then
   TARGET_REF="unknown"
@@ -221,4 +221,4 @@ if [[ -z "${RUNNING_TAG}" ]]; then
 fi
 record_image_state "${TAG_VARIABLE}" "${RUNNING_TAG}" "${TARGET_DIGEST}"
 record_running_images after
-audit "deploy-service ok env=${ENVIRONMENT} service=${SERVICE} tag=${RUNNING_TAG} digest=${TARGET_DIGEST:-unknown}"
+audit "deploy-service ok env=${ENVIRONMENT} service=${SERVICE} tag=${RUNNING_TAG} digest=${TARGET_DIGEST}"

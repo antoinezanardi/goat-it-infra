@@ -77,7 +77,13 @@ you roll back (see section 5). `deploy-stack.sh`:
   pending API migrations before the API is created — on a first boot MongoDB is started first and
   the same backup/migration runs before the rest of the stack (see Database migrations); a failed
   backup or migration stops the deploy and leaves the previous API running;
-- runs `docker compose up -d --remove-orphans --wait --wait-timeout 180`;
+- runs `docker compose up -d --remove-orphans --wait --wait-timeout "${GOAT_IT_DEPLOY_WAIT_TIMEOUT:-180}"`
+  (the first-boot MongoDB start uses `GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT`, default 120); both
+  timeouts must be positive integers;
+- a failed **stack** deploy has no automatic rollback: containers created before the failure stay,
+  an API migration may already be applied, and the broker records the failure. Recover with a
+  forward fix, a service deploy of the previous image, or a verified restore; a failed **service**
+  deploy rolls back to the previous image automatically when no migration was applied;
 - prints the container status and runs the health checks;
 - records who/when/which commit and the image references before and after in
   `/home/debian/goat-it-state/deploy-history.log`;
@@ -95,6 +101,11 @@ ssh <vps-alias> '
 ```
 
 `<vps-alias>` is your local SSH alias for the VPS; it is intentionally not stored in this repository.
+`sync-checkout.sh` refuses an `origin` remote outside the reviewed Goat It repository, sets
+`GIT_TERMINAL_PROMPT=0`, uses BatchMode SSH and bounds the fetch to 120 seconds while it holds the
+deploy lock. A non-default `GOAT_IT_{STATE,SECRETS,INFRA,BACKUP}_*` path is refused unless
+`GOAT_IT_ALLOW_PATH_OVERRIDES=1` (the test harness sets it): a split state directory would split the
+lock and the deployment history.
 
 ## 2. Deploy one application image
 
@@ -118,8 +129,8 @@ pending migrations before recreating the container; `web-admin` and `web-game` n
 migrations. When the service is healthy, the tag and its registry digest are recorded in
 `/home/debian/goat-it-state/<environment>.images.env`; later `deploy-stack.sh` runs load that file
 after the secrets file, so they keep your tag instead of reverting to the one in the secrets file.
-A failed deployment records nothing. In production the script also refuses to recreate the service
-when it cannot resolve the target registry digest, so the recorded state always pins an image.
+A failed deployment records nothing. The script refuses to recreate a service when it cannot resolve
+the target registry digest, in both environments, so the recorded state always pins an image.
 
 To see what ran before (and its image reference, for a rollback to a mutable tag):
 
@@ -153,12 +164,13 @@ A timeout fails before any pull or recreate, so containers and `<environment>.im
 untouched.
 
 The broker workflows call `scripts/deploy-broker.sh`, which holds the lock across
-`sync-checkout.sh` and the deploy. The wrapper copies itself to a temporary path before syncing,
-because the sync resets the checkout, and deletes only that temporary copy. The inner scripts skip
-the deploy lock through `GOAT_IT_DEPLOY_LOCK_HELD=1`; the per-environment backup lock is still
-taken. The broker passes the deploy-lock descriptor to its direct workers, which hold it until they
-exit, so the lock is not released if the broker is killed while a worker still runs; external hooks
-close the descriptor. Use the same wrapper for a manual synced deploy:
+`sync-checkout.sh` and the deploy. CI does not call the broker directly: the restricted dispatcher
+runs it after validating the `deploy` command (section 6). The wrapper copies itself to a temporary
+path before syncing, because the sync resets the checkout, and deletes only that temporary copy. The
+inner scripts skip the deploy lock through `GOAT_IT_DEPLOY_LOCK_HELD=1`; the per-environment backup
+lock is still taken. The broker passes the deploy-lock descriptor to its direct workers, which hold
+it until they exit, so the lock is not released if the broker is killed while a worker still runs;
+external hooks close the descriptor. Use the same wrapper for a manual synced deploy:
 
 ```bash
 ./scripts/deploy-broker.sh --require-tip <sha> production stack
@@ -166,8 +178,10 @@ close the descriptor. Use the same wrapper for a manual synced deploy:
 ```
 
 Production and preproduction serialize on the same lock. There is no strict priority: a production
-run can wait behind staging and fails loudly if the bounded wait expires. The broker per-service
-concurrency groups are unchanged; the host lock is the actual queue.
+run can wait behind staging and fails loudly if the bounded wait expires. The deploy workflows share
+one GitHub concurrency group per environment (`deploy-production`, `deploy-preproduction`) with
+`cancel-in-progress: false` and `queue: max`, so a stack and a service dispatch queue instead of
+replacing each other; the host lock remains the actual serialization and the final authority.
 
 ### Deployment visibility
 
@@ -551,6 +565,74 @@ so update the env file and recreate both services in the same deployment
 
 Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpasswd_admin`.
 
+### Restricted CI deploy key
+
+Both CI deploy keys are forced-command keys. They authenticate as `debian`, but sshd runs only the
+root-owned dispatcher `/home/debian/goat-it-bin/ssh-entrypoint.sh`; the client command is available
+as `SSH_ORIGINAL_COMMAND`, which the dispatcher parses as data and never evaluates. It accepts only:
+
+| Operation | Arguments |
+| --- | --- |
+| `deploy` | `<40-hex-sha> <production\|preproduction> stack --correlation <id>` |
+| `deploy` | `<40-hex-sha> <production\|preproduction> service <api\|web-admin\|web-game> [<tag>] --correlation <id>` |
+| `audit` | `[--simulate-failure\|--simulate-warning\|--simulate-abort]` |
+| `audit-tail` | none; the last 400 history lines across the current log and `.1` |
+
+Every other command is refused and recorded as `ssh-entrypoint REJECTED reason=...` (the rejected
+value is never recorded). A production `deploy` always adds `--require-tip`; the broker checks it
+again. The dispatcher source is `scripts/ssh-entrypoint.sh`; the key points at the stable copy
+outside the mutable checkout, not at the repository path.
+
+Install or update the stable copy after a dispatcher change:
+
+```bash
+sudo install -d -m 755 -o root -g root /home/debian/goat-it-bin
+sudo install -m 755 -o root -g root \
+  /home/debian/goat-it-infra/scripts/ssh-entrypoint.sh \
+  /home/debian/goat-it-bin/ssh-entrypoint.sh
+sha256sum /home/debian/goat-it-infra/scripts/ssh-entrypoint.sh /home/debian/goat-it-bin/ssh-entrypoint.sh
+```
+
+A pull request that changes the dispatcher or switches the workflows to the structured commands must
+have the stable copy installed and both CI keys restricted **before it merges**: the first
+preproduction deploy after the merge runs before `sync-checkout.sh`, so the checkout still holds the
+previous commit. The dispatcher is written to work with that previous `lib/common.sh` during the
+transition.
+
+The two CI keys end with `goat-it-infra-preproduction` and `goat-it-infra-production`. Keep a
+timestamped copy of `~/.ssh/authorized_keys`, then add
+`restrict,command="/home/debian/goat-it-bin/ssh-entrypoint.sh"` to each of those two lines. The
+maintainer key and the recovery key stay unrestricted. Verify the server policy and the dispatcher
+with a temporary test key:
+
+```bash
+sudo sshd -T -C user=debian,addr=127.0.0.1 \
+  | grep -Ei 'permitrootlogin|passwordauthentication|pubkeyauthentication'
+ssh-keygen -t ed25519 -f /tmp/goat-it-dispatcher-test -N ''
+# add: restrict,command="/home/debian/goat-it-bin/ssh-entrypoint.sh" <the test public key>
+ssh -i /tmp/goat-it-dispatcher-test -o IdentitiesOnly=yes debian@127.0.0.1 audit-tail
+ssh -i /tmp/goat-it-dispatcher-test -o IdentitiesOnly=yes debian@127.0.0.1 id   # refused, exit 2
+# remove the test line and the key files
+```
+
+After both CI keys are restricted and before merging, run a manual preproduction deploy from `main`
+and dispatch the nightly audit once:
+
+```bash
+gh workflow run deploy-preproduction.yml --ref main
+gh workflow run operations-audit.yml --ref main
+```
+
+That proves the current (legacy) action and the restricted production key still work through the
+dispatcher; the merge then exercises the structured form.
+
+The legacy exact commands are accepted only while the workflows move to the structured form; remove
+that branch after the first structured preproduction deploy and nightly audit pass. Roll back by
+restoring the `authorized_keys` copy; the stable copy can stay and is inert when no key points at it.
+Changing the dispatcher requires reinstalling the stable copy and repeating the test-key check.
+`debian` remains root-equivalent through the Docker group: the restriction limits a stolen CI key,
+not a compromised host account.
+
 ### Adding a new variable
 
 1. Add it to the Compose file with `${VAR:?VAR is required}`.
@@ -820,6 +902,7 @@ issue with the `goat-it-shepherd` App token (issues only).
 | Off-site backup | the newest B2 `*.archive.gz.age` object per environment is at most 26 hours old and non-empty | — | the directory is empty, listing fails, the newest archive is empty or older |
 | Disks | `/`, the backup root and `/var/lib/docker` are under 80% used, de-duplicated by device | 80-89% used | 90% or more used |
 | Secret files | `production.env`, `preproduction.env`, `backup.env` and `rclone.conf` are regular files, mode 600/400, owned by `debian`, in a non-group/world-writable directory | — | a file is missing, symlinked, has another mode or owner, its directory is writable, or its directory mode cannot be read |
+| Deploy history | `deploy-history.log` is under 10 MiB | 10-49 MiB | 50 MiB or more |
 | fail2ban | the service is active and `nginx-admin-goat` and `sshd` are loaded | the runtime state cannot be read without sudo, but the configuration and jail files are valid | the service is inactive, a jail is missing, or the configuration test fails |
 | Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
 | Public listeners | only 22/80/443 and loopback/DHCP sockets listen | — | any other public socket listens |
@@ -838,6 +921,10 @@ issue with the `goat-it-shepherd` App token (issues only).
 
 The 26-hour off-site window covers the daily 03:15/03:20 UTC backup plus the two-hour healthchecks.io
 grace: a single missed backup fails the next audit instead of waiting for the dead-man's switch.
+
+`deploy-history.log` rotates in `scripts/lib/common.sh` before an append at 5 MiB, keeping five
+generations; `audit-tail` reads the current file and `.1`. The audit row above is the backstop that
+catches a rotation that stopped working.
 
 A planned reboot gives every container a fresh `State.StartedAt`; a restart-policy restart in that
 window has a non-zero `RestartCount`, so the restart check fails for up to 24 hours after a reboot

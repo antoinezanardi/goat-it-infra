@@ -23,6 +23,15 @@ for snippet in "${NGINX_SNIPPET_FILES[@]}"; do
   [[ -f "${REPO_ROOT}/nginx/snippets/${snippet}" ]] || fail "missing shared Nginx snippet nginx/snippets/${snippet}"
 done
 
+# The test image lives in scripts/lib/images.sh so Renovate can own it while the preset ignores
+# tests/. A hardcoded image in tests/run.sh would silently escape the dependency updates.
+[[ -n "${TESTS_DEBIAN_IMAGE:-}" ]] || fail "scripts/lib/images.sh must define TESTS_DEBIAN_IMAGE"
+grep -q 'TESTS_DEBIAN_IMAGE' "${REPO_ROOT}/tests/run.sh" \
+  || fail "tests/run.sh must use TESTS_DEBIAN_IMAGE from scripts/lib/images.sh"
+if grep -Eq 'debian:[a-z]' "${REPO_ROOT}/tests/run.sh"; then
+  fail "tests/run.sh must not hardcode a Debian image"
+fi
+
 for environment in production preproduction; do
   load_environment "${environment}"
   rendered="$(render "${environment}")"

@@ -30,8 +30,9 @@ on:
         type: string
 
 concurrency:
-  group: deploy-service-${{ inputs.environment }}-${{ inputs.service }}
+  group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -55,11 +56,11 @@ jobs:
         run: |
           case "$ENVIRONMENT" in
             production | preproduction) ;;
-            *) echo "::error::Unsupported environment: $ENVIRONMENT"; exit 1 ;;
+            *) echo "::error::Unsupported environment."; exit 1 ;;
           esac
           case "$SERVICE" in
             api | web-admin | web-game) ;;
-            *) echo "::error::Unsupported service: $SERVICE"; exit 1 ;;
+            *) echo "::error::Unsupported service."; exit 1 ;;
           esac
           if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
             echo "::error::Invalid image tag."
@@ -103,7 +104,7 @@ jobs:
           ssh-server-address: ${{ secrets.PREPRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PREPRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           remote-command: >-
-            GOAT_IT_DEPLOY_CORRELATION_ID='${{ inputs.correlation_id }}' /home/debian/goat-it-infra/scripts/deploy-broker.sh ${{ github.sha }} preproduction service ${{ inputs.service }} ${{ inputs.tag }}
+            deploy ${{ github.sha }} ${{ inputs.environment }} service ${{ inputs.service }} ${{ inputs.tag }} --correlation ${{ inputs.correlation_id }}
 
       - name: Publish the deploy summary 📜
         if: always()
@@ -147,7 +148,7 @@ jobs:
           ssh-server-address: ${{ secrets.PRODUCTION_SERVER_SSH_ADDRESS }}
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           remote-command: >-
-            GOAT_IT_DEPLOY_CORRELATION_ID='${{ inputs.correlation_id }}' /home/debian/goat-it-infra/scripts/deploy-broker.sh --require-tip ${{ github.sha }} production service ${{ inputs.service }} ${{ inputs.tag }}
+            deploy ${{ github.sha }} ${{ inputs.environment }} service ${{ inputs.service }} ${{ inputs.tag }} --correlation ${{ inputs.correlation_id }}
 
       - name: Publish the deploy summary 📜
         if: always()

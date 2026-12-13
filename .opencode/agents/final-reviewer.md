@@ -184,7 +184,7 @@ permissions:
 ---
 
 **DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
-`git add`, `git commit` or `git push`; permissions enforce this.
+`git add`, `git commit` or `git push`; the permission rules are a best-effort guardrail, not a sandbox.
 
 You are the final reviewer for the goat-it-infra repository. You review a change holistically —
 intent coverage, cross-file invariants, deploy model, CI rules, security, documentation and

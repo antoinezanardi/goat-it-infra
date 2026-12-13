@@ -37,7 +37,64 @@ run python3 "${CHECKER}" "${ROOT}"
 assert_status 0 "${STATUS}" "accepts a gated deploy job"
 
 echo "- the deploy gate checker accepts a read-only job without the broker"
-assert_contains "${OUT}" "Every deploy-broker job is gated" "scans without a false positive"
+assert_contains "${OUT}" "Every deploy job is gated" "scans without a false positive"
+
+echo "- the deploy gate checker accepts a gated structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-good.yml" <<'YAML'
+name: StructuredGood
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: >-
+            deploy ${{ github.sha }} production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_status 0 "${STATUS}" "accepts a gated structured deploy job"
+rm "${ROOT}/.github/workflows/structured-good.yml"
+
+echo "- the deploy gate checker rejects an ungated structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-bad.yml" <<'YAML'
+name: StructuredBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: deploy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the ungated structured job"
+rm "${ROOT}/.github/workflows/structured-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated expression-based service deploy"
+cat > "${ROOT}/.github/workflows/structured-expression-bad.yml" <<'YAML'
+name: StructuredExpressionBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: deploy ${{ github.sha }} ${{ inputs.environment }} service api v1.0.0 --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated expression-based structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the expression-based ungated job"
+rm "${ROOT}/.github/workflows/structured-expression-bad.yml"
 
 echo "- the deploy gate checker rejects an ungated broker job"
 cat > "${ROOT}/.github/workflows/bad.yml" <<'YAML'
@@ -232,5 +289,37 @@ rm "${ROOT}/.github/workflows/flow.yml"
 echo "- the checked-in workflows satisfy the deploy gate"
 run python3 "${CHECKER}"
 assert_status 0 "${STATUS}" "the repository workflows pass the guard"
+
+echo "- the read-only agent permissions match the canonical deny list"
+AGENT_GUARD="${REPO}/scripts/check-agent-permissions.py"
+AGENT_ROOT="${SANDBOX}/agents"
+mkdir -p "${AGENT_ROOT}/.opencode/agents" "${AGENT_ROOT}/scripts/lib"
+cp "${REPO}/.opencode/agents/"*.md "${AGENT_ROOT}/.opencode/agents/"
+cp "${REPO}/scripts/lib/agent-deny-list.txt" "${AGENT_ROOT}/scripts/lib/"
+run python3 "${AGENT_GUARD}" "${AGENT_ROOT}"
+assert_status 0 "${STATUS}" "accepts the checked-in read-only agent permissions"
+python3 - "${AGENT_ROOT}/.opencode/agents/receiving-code-review.md" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines()
+output = []
+index = 0
+while index < len(lines):
+    if (
+        lines[index].strip() == "- action: shell"
+        and index + 2 < len(lines)
+        and "git *--output*" in lines[index + 1]
+        and lines[index + 2].strip() == "effect: deny"
+    ):
+        index += 3
+        continue
+    output.append(lines[index])
+    index += 1
+path.write_text("\n".join(output) + "\n")
+PY
+run python3 "${AGENT_GUARD}" "${AGENT_ROOT}"
+assert_nonzero "${STATUS}" "rejects an agent that drops a canonical deny"
+assert_contains "${OUT}" "receiving-code-review.md: missing permission rule action=shell resource=git *--output* effect=deny" "names the dropped rule"
 
 finish_tests

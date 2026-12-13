@@ -364,10 +364,17 @@ open a public issue with exploit details.
   the kill switch, `--require-tip` in the broker and the 10-minute wait timer.
 - Required secrets: `PREPRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}` and
   `PRODUCTION_SERVER_SSH_{PRIVATE_KEY,USER,ADDRESS,KNOWN_HOSTS}`. Use a dedicated key for this
-  repository.
-- Each application repository uses the `goat-it-shepherd` GitHub App to mint a short-lived
-  installation token for the broker dispatch. Only this repository holds the VPS SSH keys.
-  This repository also mints the same App token for the nightly operations audit, scoped to
+  repository. Both CI keys are forced-command keys: the VPS runs the root-owned dispatcher
+  `/home/debian/goat-it-bin/ssh-entrypoint.sh`, which accepts only `deploy`, `audit` and
+  `audit-tail` (see [docs/runbook.md](docs/runbook.md) § 6).
+- Deploy workflows share one concurrency group per environment (`deploy-production`,
+  `deploy-preproduction`) with `cancel-in-progress: false` and `queue: max`, so a stack and a
+  service dispatch queue instead of replacing each other; the VPS deploy lock is the final
+  serialization.
+- The `goat-it-shepherd` App secrets are `GOAT_IT_SHEPHERD_CLIENT_ID` (the App's **Client ID**, not
+  the App ID) and `GOAT_IT_SHEPHERD_PRIVATE_KEY`. Each application repository uses the App to mint
+  a short-lived installation token for the broker dispatch. Only this repository holds the VPS SSH
+  keys. This repository also mints the same App token for the nightly operations audit, scoped to
   `issues: write` only.
 - The public-repository controls and the production gate are documented in
   [docs/security-model.md](docs/security-model.md). The production wait timer is configured on the

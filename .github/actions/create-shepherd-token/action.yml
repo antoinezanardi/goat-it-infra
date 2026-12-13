@@ -3,8 +3,8 @@ description: Mints a short-lived goat-it-shepherd installation token scoped to o
 author: Antoine ZANARDI
 
 inputs:
-  app-id:
-    description: goat-it-shepherd App ID.
+  client-id:
+    description: goat-it-shepherd Client ID.
     required: true
   private-key:
     description: goat-it-shepherd private key.
@@ -45,7 +45,7 @@ runs:
       id: token
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
-        client-id: ${{ inputs.app-id }}
+        client-id: ${{ inputs.client-id }}
         private-key: ${{ inputs.private-key }}
         owner: antoinezanardi
         repositories: ${{ inputs.repositories }}

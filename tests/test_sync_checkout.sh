@@ -14,6 +14,8 @@ SYNC="${REPO}/scripts/sync-checkout.sh"
 ORIGIN="${SANDBOX}/origin.git"
 WORK="${SANDBOX}/work"
 export GOAT_IT_INFRA_ROOT="${SANDBOX}/checkout"
+# The test origin is a local bare repository; the deployment allow-list is for the VPS.
+export GOAT_IT_EXPECTED_ORIGIN="${ORIGIN}"
 
 git init -q --bare "${ORIGIN}"
 git clone -q "${ORIGIN}" "${WORK}" 2> /dev/null
@@ -29,6 +31,15 @@ C3="$(cd "${WORK}" && git checkout -q main && commit three)"
 head_of_checkout() { git -C "${GOAT_IT_INFRA_ROOT}" rev-parse HEAD; }
 
 echo "- sync-checkout"
+GOAT_IT_ALLOW_PATH_OVERRIDES=0 run "${SYNC}"
+assert_nonzero "${STATUS}" "refuses a path override without the explicit flag"
+assert_contains "${OUT}" "not allowed here" "explains the path override refusal"
+export GOAT_IT_EXPECTED_ORIGIN="${SANDBOX}/other.git"
+run "${SYNC}"
+assert_nonzero "${STATUS}" "refuses an unexpected origin"
+assert_contains "${OUT}" "not the expected Goat It repository" "explains the origin refusal"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "sync-checkout REJECTED reason=unexpected-origin" "audits the origin refusal"
+export GOAT_IT_EXPECTED_ORIGIN="${ORIGIN}"
 run "${SYNC}"
 assert_status 0 "${STATUS}" "syncs to the tip without arguments"
 assert_status "${C3}" "$(head_of_checkout)" "checkout is at the tip of main"

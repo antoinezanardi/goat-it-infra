@@ -51,6 +51,10 @@ jobs:
         shell: bash
         run: python3 scripts/check-workflow-deploy-guards.py
 
+      - name: Check the read-only agent permissions 🛡️
+        shell: bash
+        run: python3 scripts/check-agent-permissions.py
+
       - name: Audit workflows with zizmor 🌈
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:

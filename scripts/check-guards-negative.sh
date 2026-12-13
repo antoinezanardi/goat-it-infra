@@ -23,9 +23,11 @@ fail() {
 make_tree() { # destination
   local dest="$1"
   mkdir -p "${dest}/scripts/lib" "${dest}/compose/production" "${dest}/compose/preproduction" \
-    "${dest}/env" "${dest}/nginx/sites-available" "${dest}/nginx/snippets" "${dest}/.github/workflows"
+    "${dest}/env" "${dest}/nginx/sites-available" "${dest}/nginx/snippets" "${dest}/.github/workflows" \
+    "${dest}/tests"
   cp "${ROOT}"/scripts/check-consistency.sh "${ROOT}"/scripts/check-env-examples.sh "${dest}/scripts/"
   cp "${ROOT}"/scripts/lib/common.sh "${ROOT}"/scripts/lib/images.sh "${dest}/scripts/lib/"
+  cp "${ROOT}/tests/run.sh" "${dest}/tests/"
   cp "${ROOT}"/compose/production/docker-compose.yml "${dest}/compose/production/"
   cp "${ROOT}"/compose/preproduction/docker-compose.yml "${dest}/compose/preproduction/"
   cp "${ROOT}"/env/*.env.example "${dest}/env/"

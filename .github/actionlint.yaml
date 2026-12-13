@@ -1,0 +1,7 @@
+# actionlint 1.7.12 predates GitHub's `concurrency.queue` option (documented since 2026-05-07, see
+# docs.github.com "Control workflow concurrency"). The workflows use the documented syntax; ignore
+# only this stale schema message until the pinned actionlint image catches up.
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

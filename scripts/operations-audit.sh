@@ -43,6 +43,8 @@ readonly DOCKER_IMAGE_WARN=50
 readonly DOCKER_IMAGE_FAIL=150
 readonly DOCKER_VOLUME_WARN=200
 readonly DOCKER_VOLUME_FAIL=500
+readonly DEPLOY_HISTORY_WARN_BYTES=$((10 * 1024 * 1024))
+readonly DEPLOY_HISTORY_FAIL_BYTES=$((50 * 1024 * 1024))
 readonly DOCKER_PRUNE_MAX_AGE_HOURS=192
 readonly REBOOT_REQUIRED_FILE="${GOAT_IT_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
 readonly MEMORY_PRESSURE_FILE="${GOAT_IT_MEMORY_PRESSURE_FILE:-/proc/pressure/memory}"
@@ -405,17 +407,20 @@ check_secret_files() {
   local name file problem failed=0
   for name in "${SECRET_FILES[@]}"; do
     file="${SECRETS_DIR}/${name}"
-    if problem="$(secret_file_problem "${file}")"; then
+    if problem="$(secret_file_problem "${file}" "${SECRETS_DIR}")"; then
       continue
     fi
     failed=1
     case "${problem}" in
       missing-or-unreadable) fail "**secret ${name}** — missing or unreadable" ;;
       symlink) fail "**secret ${name}** — symlink refused" ;;
+      unresolvable | unresolvable-root) fail "**secret ${name}** — real path cannot be resolved" ;;
+      outside-root) fail "**secret ${name}** — resolves outside ${SECRETS_DIR}" ;;
       mode=*) fail "**secret ${name}** — mode ${problem#mode=} (expected 600 or 400)" ;;
       owner=*) fail "**secret ${name}** — owned by ${problem#owner=} (expected $(id -un))" ;;
       directory-mode=*) fail "**secret ${name}** — directory mode ${problem#directory-mode=} (group/other writable)" ;;
       directory-mode-unreadable) fail "**secret ${name}** — cannot read the directory mode" ;;
+      directory-owner=*) fail "**secret ${name}** — directory owned by ${problem#directory-owner=}" ;;
       *) fail "**secret ${name}** — ${problem}" ;;
     esac
   done
@@ -716,6 +721,25 @@ check_large_logs() {
   done
 }
 
+check_deploy_history() {
+  local log="${STATE_DIR}/deploy-history.log" size
+  if [[ ! -f "${log}" ]]; then
+    warn "**deploy history** — ${log} is missing"
+    return 0
+  fi
+  if ! size="$(file_size "${log}" 2>/dev/null)"; then
+    fail "**deploy history** — cannot read the size of ${log}"
+    return 0
+  fi
+  if (( size >= DEPLOY_HISTORY_FAIL_BYTES )); then
+    fail "**deploy history** — $(format_bytes "${size}") (fail at $(format_bytes "${DEPLOY_HISTORY_FAIL_BYTES}"))"
+  elif (( size >= DEPLOY_HISTORY_WARN_BYTES )); then
+    warn "**deploy history** — $(format_bytes "${size}") (warn at $(format_bytes "${DEPLOY_HISTORY_WARN_BYTES}"), fail at $(format_bytes "${DEPLOY_HISTORY_FAIL_BYTES}"))"
+  else
+    pass "**deploy history** — $(format_bytes "${size}")"
+  fi
+}
+
 check_docker_disk() {
   local images_output volumes_output images volumes
   if ! images_output="$(docker image ls --filter dangling=true -q 2>/dev/null)"; then
@@ -801,6 +825,7 @@ done
 
 check_disks
 check_secret_files
+check_deploy_history
 check_fail2ban
 check_firewall
 check_public_listeners

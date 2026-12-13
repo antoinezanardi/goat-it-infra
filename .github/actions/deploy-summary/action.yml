@@ -48,7 +48,7 @@ runs:
         ssh-server-address: ${{ inputs.ssh-server-address }}
         known-hosts: ${{ inputs.known-hosts }}
         capture-output: true
-        remote-command: tail -n 400 /home/debian/goat-it-state/deploy-history.log
+        remote-command: audit-tail
 
     - name: Build the deploy summary 🧾
       if: always()

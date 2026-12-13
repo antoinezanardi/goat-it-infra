@@ -3,17 +3,6 @@
   "extends": [
     "config:best-practices"
   ],
-  "ignorePaths": [
-    "**/node_modules/**",
-    "**/bower_components/**",
-    "**/vendor/**",
-    "**/examples/**",
-    "**/__tests__/**",
-    "**/test/**",
-    "**/__fixtures__/**",
-    "**/.mise/locks/**",
-    "**/.config/mise/locks/**"
-  ],
   "rangeStrategy": "bump",
   "pinDigests": true,
   "packageRules": [
@@ -67,7 +56,6 @@
       "description": "Container images referenced from scripts, the Makefile and hooks. Review Nginx bumps against the version running on the VPS.",
       "managerFilePatterns": [
         "/^scripts\\/.*\\.sh$/",
-        "/^tests/run\\.sh$/",
         "/^Makefile$/",
         "/^\\.githooks/"
       ],

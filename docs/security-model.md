@@ -90,9 +90,14 @@ limit.
 SSH accepts public keys only: password and keyboard-interactive authentication and root login are
 disabled by a drop-in that sorts before the cloud-init one (`host/ssh/`), and an `sshd` fail2ban jail
 bans repeated failures. The authorized keys are the maintainer key, a recovery key kept in the
-maintainer's password manager, and one deploy key per environment. If SSH is lost, the provider's web
-console accepts the `debian` password, and the provider's rescue mode is the last resort. cloud-init
-writes its drop-in once per instance, so re-check `sshd -T` after any VPS reinstall.
+maintainer's password manager, and two deploy keys restricted to the deploy dispatcher. The deploy
+keys carry `restrict,command="/home/debian/goat-it-bin/ssh-entrypoint.sh"`: no PTY, no agent, port
+or X11 forwarding, no `~/.ssh/rc`, and the root-owned dispatcher accepts only `deploy`, `audit` and
+`audit-tail`. A stolen CI key cannot run an arbitrary command. It remains a shell as `debian`, who
+is in the `docker` group (root-equivalent), so the key restriction limits a stolen key and does not
+contain a compromised host account. If SSH is lost, the provider's web console accepts the `debian`
+password, and the provider's rescue mode is the last resort. cloud-init writes its drop-in once per
+instance, so re-check `sshd -T` after any VPS reinstall.
 
 ## Accepted risks
 
@@ -127,8 +132,6 @@ remain.
 
 ## Not covered yet
 
-- The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent). A
-  forced-command key restricted to the deploy entrypoints would limit a stolen key.
 - MongoDB has no authentication and the API has no variable to authenticate; the databases share one
   Compose network with the internet-facing applications.
 - Request limiting covers the two admin vhosts (`1r/s`, burst 80, `429`); the game and API vhosts

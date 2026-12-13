@@ -9,27 +9,30 @@ All scripts assume the server layout described in the [repository README](../REA
 | `restore-mongodb.sh` | Restore an archive into a scratch database; verifies its sidecar, refuses the live `goat-it` database and MongoDB system databases |
 | `deploy-stack.sh` | Apply a Compose configuration; verifies MongoDB, takes a backup and applies API migrations before recreating the stack; validates `vX.Y.Z` tags and recorded digests in production; refuses an unplanned MongoDB image change in either environment; `--pull` also pulls the three application images (never MongoDB) |
 | `deploy-service.sh` | Pull and recreate one application service; production only accepts `vX.Y.Z`; API deploys also back up and migrate first; a failed post-deploy gate redeploys the previous digest-pinned image once; records the healthy tag and digest |
-| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; requires `--require-tip` for production; audits the caller correlation ID and every rejection; used by the broker workflows |
-| `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment; reports `unknown` when no segment exists |
+| `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; requires `--require-tip` for production; audits the caller correlation ID and every rejection; invoked by the restricted CI dispatcher |
+| `ssh-entrypoint.sh` | Forced-command dispatcher for the CI deploy keys: accepts only `deploy`, `audit` and `audit-tail`, validates every token, adds `--require-tip` for production and never evaluates `SSH_ORIGINAL_COMMAND`; installed as a root-owned stable copy outside the checkout |
+| `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment; reports `unknown` when no segment exists and escapes the markdown values |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
 | `check-dns.sh` | Read-only DNS verifier for the managed names: one address, no AAAA, the staging CNAME, DS, CAA (Let's Encrypt only), MX, SPF and DMARC; used by the nightly audit and `make dns` |
-| `operations-audit.sh` | Nightly read-only audit: public endpoints, loopback health, certificate expiry, TLS protocol versions, DNS, off-site archives, disks, secret-file modes, fail2ban, UFW, public listeners, swap, memory pressure, reboot age, nginx updates, timezone, large logs, journald, logrotate, Docker disk/prune/updates and recent restarts; prints a markdown report and exits 1 on failure (`--simulate-failure`, `--simulate-warning` and `--simulate-abort` test the issue and early-abort paths) |
+| `operations-audit.sh` | Nightly read-only audit: public endpoints, loopback health, certificate expiry, TLS protocol versions, DNS, off-site archives, disks, secret-file modes, deploy-history size, fail2ban, UFW, public listeners, swap, memory pressure, reboot age, nginx updates, timezone, large logs, journald, logrotate, Docker disk/prune/updates and recent restarts; prints a markdown report and exits 1 on failure (`--simulate-failure`, `--simulate-warning` and `--simulate-abort` test the issue and early-abort paths) |
 | `report-operations-audit.sh` | CI helper: maintain the `ops audit` and `ops warning` issues from one audit run (markers, reopen/close, maintainer comment and retry); called by `.github/workflows/operations-audit.yml` |
-| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
+| `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh`; refuses an unexpected `origin`, disables credential prompts and bounds the fetch |
 | `fetch-pr-review-threads.sh` | Developer helper: read one pull request's review threads (resolved and unresolved) through a fixed read-only GraphQL query, with pagination for a thread's comments |
 | `check-tracked-env-files.sh` | CI guard: no tracked env files, keys, password files, dumps or archives |
 | `check-env-examples.sh` | CI guard: env examples hold no secrets, carry the environment's public CORS origin, and match the variables Compose requires in any interpolation form |
-| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, the runtime limits/user/capabilities/read-only profile, CORS, no mutable production tag, vhost/snippet lists); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match |
+| `check-consistency.sh` | CI guard: Compose, Nginx and `lib/common.sh` agree (ports, loopback binding, `TRUST_PROXY`, the runtime limits/user/capabilities/read-only profile, CORS, no mutable production tag, vhost/snippet lists); both stacks pin the same MongoDB image; the Gitleaks image tag and version pins match; `tests/run.sh` uses the Renovate-owned test image |
 | `check-guards-negative.sh` | Negative test for the two guards: mutates a temporary copy (limits and heap cap, read-only, capabilities, tmpfs target/mode, public port, privileged service, Mongo user/HOME/cache, CORS, per-image tag fallback including an inline comment, env forms) and fails when a guard stops rejecting its invariant |
 | `check-nginx-security.sh` | CI guard: the shared snippets enforce the TLS/header/proxy policy, every vhost includes them, `goat-it.fr` is the only 443 default and no vhost or shared snippet matches the nginx 1.22.1 compatibility deny-list |
-| `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, and the `migrate_api` helper (sourced, not executed) |
+| `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, the `migrate_api` helper, the deploy-history rotation, the path-override guard and the strict secret-file checks (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
-| `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
+| `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` or sends a structured `deploy` command is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
+| `check-agent-permissions.py` | CI guard: the read-only OpenCode agents carry every rule in the canonical `lib/agent-deny-list.txt` and no later allow undoes a canonical deny |
 | `check-shellcheck.sh` | Local and CI ShellCheck run with the pinned image and one shared file list |
 | `check-actionlint.sh` | Local and CI actionlint run with the pinned image |
 | `check-fail2ban.sh` | Validate the nginx admin filter with the host fail2ban 1.0.2 in a pinned Debian 12 container |
 | `check-secrets.sh` | Local and CI gitleaks run with the pinned image against the working tree and history |
-| `lib/images.sh` | Pinned tool images and the gitleaks version shared by the gate, CI and hooks (sourced, not executed) |
+| `lib/images.sh` | Pinned tool images, the test-suite Debian image and the gitleaks version shared by the gate, CI and hooks (sourced, not executed) |
+| `lib/agent-deny-list.txt` | Canonical shell/read deny rules shared by the read-only OpenCode agents; checked by `check-agent-permissions.py` |
 
 `fetch-pr-review-threads.sh` runs on a workstation, not on the VPS: it needs an authenticated `gh`
 and is used by the `receiving-code-review` agent.
@@ -40,18 +43,23 @@ and is used by the `receiving-code-review` agent.
 - Example placeholder values in the stack env files (`CHANGE_ME`, ...) are refused, including quoted values, quoted empty values, `export KEY=` and `KEY= # comment`; variable names are reported, never values.
 - The API keys are validated before the deploy: `API_KEY_HMAC_SECRET` is at least 32 characters, `ADMIN_API_KEY` and `GAME_API_KEY` at least 24, and the two keys differ. The three values must not contain `$`: Compose interpolates unquoted and double-quoted env-file values, so an expression such as `${GAME_API_KEY}` is refused with `reason=api-key-not-literal`. `CORS_ORIGIN` must equal the environment's public origin (`https://goat-it.fr` production, `https://staging.goat-it.fr` preproduction); `*` and the other environment's origin are refused.
 - A global lock (`$STATE_DIR/deploy.lock`) serialises deploys. A second caller waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) instead of failing at once; `lock waiting`, `lock acquired … waited=Ns` and `lock timeout` are audited. `deploy-broker.sh` holds the lock across `sync-checkout.sh` and the deploy, so the shared checkout cannot change mid-deploy; the inner scripts skip it through `GOAT_IT_DEPLOY_LOCK_HELD=1`. Only the deploy lock is bypassed: the per-environment backup lock is always taken, and the broker passes the descriptor to its direct workers so the lock survives a broker exit.
-- Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image references before/after, refusals and correlation).
-- `deploy-service.sh` records a healthy deployed tag and its registry digest in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep them instead of reverting to the tag in the secrets file. A production config deploy refuses a recorded digest that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides it), and a production service deploy refuses to run when the target digest cannot be resolved.
+- Every run appends to `$STATE_DIR/deploy-history.log` (who, when, commit, image references before/after, refusals and correlation). The file rotates before an append at 5 MiB, keeps five generations and replaces newlines/control characters in the message; `audit_tail` reads the current file and `.1`.
+- `deploy-service.sh` records a healthy deployed tag and its registry digest in `$STATE_DIR/<environment>.images.env`; later `deploy-stack.sh` runs keep them instead of reverting to the tag in the secrets file. A production config deploy refuses a recorded digest that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides it), and a service deploy refuses to run when the target digest cannot be resolved (both environments).
 - Production only accepts `vX.Y.Z` app tags. The workflow, the broker and both deploy scripts enforce it; preproduction keeps development tags.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB health, run `backup-mongodb.sh`, then apply `migrate-mongo status/up` in a one-off API container before recreating the API. A failed backup or migration stops the deploy and leaves the previous API running. `web-admin` and `web-game` deploys never run migrations. A stack deploy on a host with no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up and migrates it before starting the rest of the stack; an API service deploy refuses it.
 - `deploy-stack.sh` refuses a Compose MongoDB image change unless `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set; the planned procedure is in the runbook.
-- Both deploy scripts run `docker compose up` with `--wait --wait-timeout 180`; a container that never becomes healthy fails the deploy.
+- Both deploy scripts run `docker compose up` with `--wait --wait-timeout` bounded by `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default 180; the first-boot MongoDB start uses `GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT`, default 120). Both values must be positive integers; a container that never becomes healthy fails the deploy.
+- A failed **stack** deploy has no automatic rollback: created containers stay, a migration may already be applied, and the broker records the failure. A failed **service** deploy rolls back to the previous image when no migration was applied.
+- A non-default `GOAT_IT_{STATE,SECRETS,INFRA,BACKUP}_*` path is refused with an audited `reason=path-override` unless `GOAT_IT_ALLOW_PATH_OVERRIDES=1`; the test harness sets it. Splitting the state directory would split the lock and the history.
+- The secrets file must resolve to a regular file inside a trusted directory; every directory from the file up to that root must be owned by the caller or root and not group/other writable. A symlinked file or an outside-root path is refused.
 - `backup-mongodb.sh` prunes by age (14 days production, 7 preproduction) and count (50/14) only after the new archive is verified; a lock prevents overlapping backups for the same environment. Each archive gets a `<archive>.json` sidecar (environment, database, size, sha256, creation time); a sidecar is pruned with its archive.
 - `backup-mongodb.sh` also loads `/home/debian/goat-it-secrets/backup.env` (mode `600`/`400`, outside the repository) when it exists, so cron, deploy-triggered and manual backups share the same off-site hook and dead-man's switch. Only an allow-list of keys is accepted; unknown keys, placeholders and unsafe permissions stop the backup, while a blank optional URL is allowed. Without the file, backups stay local and do not ping.
 - `restore-mongodb.sh` verifies a `<archive>.json` sidecar when present (environment, size, sha256), refuses the live `goat-it` database and the MongoDB system databases (`admin`, `config`, `local`), and warns for an archive without a sidecar or with a mode other than `600`. A cross-environment restore needs `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`.
 - `deploy-service.sh` captures the running image before pulling. If `up --wait` or `health-check.sh` fails, it redeploys that image for the affected service only, pinned to its registry digest, re-checks health and exits non-zero; the state file is not updated. A digest-pinned previous reference is parsed and remains a valid rollback target. API deploys that applied a migration skip the rollback (`rollback skipped reason=migrations-applied`; `reason=migrations-status-unknown` when the status could not be parsed). `GOAT_IT_DEPLOY_WAIT_TIMEOUT` (default 180) bounds both waits.
 
-`GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`.
+`GOAT_IT_STATE_DIR` defaults to `/home/debian/goat-it-state`. A non-default
+`GOAT_IT_{STATE,SECRETS,INFRA,BACKUP}_*` value requires `GOAT_IT_ALLOW_PATH_OVERRIDES=1`; the test
+harness sets it.
 
 ## Nightly operations audit
 
@@ -60,16 +68,16 @@ and is used by the `receiving-code-review` agent.
 (allow-list in `lib/common.sh`) and checks public endpoints, per-environment loopback health, the
 `goat-it.fr` certificate (21-day minimum), TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance, the DNS
 zone, the newest Backblaze B2 encrypted archive (26-hour maximum and non-zero size), the disk usage
-of `/`, the backup root and `/var/lib/docker`, the mode and owner of the secret files, fail2ban,
-UFW filtering state, public listeners, swap, memory pressure, pending reboot age, nginx package
-updates, the timezone, large logs, journald usage, logrotate, dangling Docker objects, the Docker
-prune record, Docker/containerd package updates and recent application restarts. Captured output is
-HTML-escaped and fenced before it reaches a public issue. A failed check makes the
-script exit 1 and `report-operations-audit.sh` keeps at most one `ops audit` failure issue open until
-a run passes; warnings make it keep at most one assigned `ops warning` issue open until a run whose
-report has no warnings. The report ends with `<!-- goat-it-audit-warnings:N -->`; the reporting script
-reads that marker, so keep it in sync. Thresholds are documented in `docs/runbook.md`; change both
-together.
+of `/`, the backup root and `/var/lib/docker`, the mode and owner of the secret files, the
+deploy-history size, fail2ban, UFW filtering state, public listeners, swap, memory pressure, pending
+reboot age, nginx package updates, the timezone, large logs, journald usage, logrotate, dangling
+Docker objects, the Docker prune record, Docker/containerd package updates and recent application
+restarts. Captured output is HTML-escaped and fenced before it reaches a public issue. A failed check
+makes the script exit 1 and `report-operations-audit.sh` keeps at most one `ops audit` failure issue
+open until a run passes; warnings make it keep at most one assigned `ops warning` issue open until a
+run whose report has no warnings. The report ends with `<!-- goat-it-audit-warnings:N -->`; the
+reporting script reads that marker, so keep it in sync. Thresholds are documented in
+`docs/runbook.md`; change both together.
 
 ## Tests
 

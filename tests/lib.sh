@@ -8,6 +8,9 @@ if [[ "${GOAT_IT_TESTS_IN_CONTAINER:-0}" != "1" ]]; then
   exit 1
 fi
 
+# Tests intentionally use temporary state, secrets, backup and checkout paths.
+export GOAT_IT_ALLOW_PATH_OVERRIDES=1
+
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 FAILURES=0
 

@@ -224,7 +224,7 @@ ${report}"
   else
     labels='[]'
     if (( warning_label_ready )); then
-      labels="$(jq -c -n --arg label "${WARNING_LABEL}" '[$label]')"
+      labels="$(jq -c -n --arg label_value "${WARNING_LABEL}" '[$label_value]')"
     fi
     payload="$(jq -c -n --arg title "${WARNING_TITLE}" --arg body "${body}" --argjson labels "${labels}" --arg assignee "${MAINTAINER}" \
       '{title: $title, body: $body, labels: $labels, assignees: [$assignee]}')"
