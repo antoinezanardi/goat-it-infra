@@ -116,9 +116,9 @@ file_owner() {
 }
 
 # Read-only validation shared by require_secret_file and the nightly audit. Prints a reason on
-# failure (missing-or-unreadable, symlink, mode=<mode>, owner=<owner>, directory-mode=<mode>) and
-# never opens the file, so a read-only caller can report mode and owner without contents or an
-# audit-history write.
+# failure (missing-or-unreadable, symlink, mode=<mode>, owner=<owner>, directory-mode=<mode>,
+# directory-mode-unreadable) and never opens the file, so a read-only caller can report mode and
+# owner without contents or an audit-history write.
 secret_file_problem() {
   local file="$1" mode owner dir_mode
   [[ -f "${file}" && -r "${file}" ]] || {
@@ -139,7 +139,12 @@ secret_file_problem() {
     printf 'owner=%s' "${owner}"
     return 1
   fi
-  dir_mode="$(file_mode "$(dirname -- "${file}")")"
+  # The helper runs in a conditional, where errexit is suppressed: fail closed explicitly when the
+  # directory metadata cannot be read or is not a valid mode.
+  if ! dir_mode="$(file_mode "$(dirname -- "${file}")")" || [[ ! "${dir_mode}" =~ ^[0-7]{3,4}$ ]]; then
+    printf 'directory-mode-unreadable'
+    return 1
+  fi
   if (( (8#${dir_mode}) & 8#022 )); then
     printf 'directory-mode=%s' "${dir_mode}"
     return 1

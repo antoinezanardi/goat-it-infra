@@ -40,8 +40,10 @@ already installed on the host. It checks:
 
 - the seven A names resolve to the same address, and `www.staging` is a CNAME to `staging`;
 - no managed name publishes an AAAA record;
-- `goat-it.fr` has a DS record (DNSSEC), MX, SPF, and a CAA record that allows
-  `letsencrypt.org`;
+- `goat-it.fr` has a DS record (DNSSEC), MX, SPF, and a CAA record that names only
+  `letsencrypt.org` for `issue` and `issuewild`;
+- an unrecognized CAA property with the critical flag fails, because a CA that does not implement
+  it must refuse issuance;
 - `_dmarc.goat-it.fr` publishes a `v=DMARC1` TXT record.
 
 It prints one line per assertion and never prints a resolved address, because the nightly audit
@@ -70,11 +72,19 @@ TTL before the move; do not change the MX records for a web-host move.
 
 ## Certificates and CAA
 
-Let's Encrypt checks the CAA record at issuance and renewal. The `issue "letsencrypt.org"`
-record allows the current certificate chain; adding a second CA means adding a second `issue`
-record before issuing from it. A missing or wrong CAA record breaks the next renewal, not the
-current certificate. Verify a renewal after changing CAA with `certbot renew --dry-run` on the
-host.
+Let's Encrypt checks the CAA record at issuance and renewal. The zone states the repository policy:
+only `letsencrypt.org` may issue. `scripts/check-dns.sh` requires an `issue` record for
+`letsencrypt.org` and rejects an `issue` or `issuewild` record that names another CA; `issuewild`
+takes precedence over `issue` for wildcard certificates. The zone publishes no `issuewild` record,
+so the `issue` policy also governs wildcard issuance, and an empty `issuewild`
+(`0 issuewild ";"`) would deny wildcard certificates. Adopting another CA is a policy change: the
+verifier and this page change together.
+
+A restrictive CAA record that excludes the issuing CA blocks the next renewal, not the current
+certificate. A missing CAA record puts no restriction on issuance, but the verifier fails until the
+policy is published again. A CAA property with the critical flag that the verifier does not
+implement also fails the check, because a CA that does not support the tag must refuse issuance.
+Verify a renewal after changing CAA with `certbot renew --dry-run` on the host.
 
 ## DMARC and mail authentication
 

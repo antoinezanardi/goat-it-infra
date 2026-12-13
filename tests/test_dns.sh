@@ -55,6 +55,8 @@ case "${type}" in
   CNAME)
     if [[ "${FAKE_DNS_CNAME_WRONG:-0}" == "1" ]]; then
       echo "www.staging.goat-it.fr is an alias for other.invalid."
+    elif [[ "${FAKE_DNS_CNAME_SUFFIX:-0}" == "1" ]]; then
+      echo "www.staging.goat-it.fr is an alias for staging.goat-it.fr.example.net."
     else
       echo "www.staging.goat-it.fr is an alias for staging.goat-it.fr."
     fi
@@ -76,6 +78,21 @@ case "${type}" in
       echo 'goat-it.fr has CAA record 0 issue "other.invalid"'
     elif [[ "${FAKE_DNS_CAA_NO_ISSUE:-0}" == "1" ]]; then
       echo 'goat-it.fr has CAA record 0 iodef "mailto:security@goat-it.fr"'
+    elif [[ "${FAKE_DNS_CAA_ISSUEWILD_WRONG:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 0 issuewild "other.invalid"'
+    elif [[ "${FAKE_DNS_CAA_ISSUEWILD_EMPTY:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 0 issuewild ";"'
+    elif [[ "${FAKE_DNS_CAA_EMPTY_ISSUE:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 0 issue ";"'
+    elif [[ "${FAKE_DNS_CAA_CRITICAL:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 128 tbs "unknown"'
+    elif [[ "${FAKE_DNS_CAA_CRITICAL_EMPTY:-0}" == "1" ]]; then
+      echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
+      echo 'goat-it.fr has CAA record 128 tbs ""'
     else
       echo 'goat-it.fr has CAA record 0 issue "letsencrypt.org"'
     fi
@@ -144,6 +161,9 @@ assert_contains "${OUT}" "fail AAAA goat-it.fr: an IPv6 address is published" "r
 FAKE_DNS_CNAME_WRONG=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails a wrong staging alias"
 assert_contains "${OUT}" "expected an alias to staging.goat-it.fr" "reports the wrong alias"
+FAKE_DNS_CNAME_SUFFIX=1 run "${DNS}"
+assert_status 1 "${STATUS}" "fails an alias target that only contains the expected name"
+assert_contains "${OUT}" "expected an alias to staging.goat-it.fr" "reports the longer alias target"
 
 echo "- required records"
 FAKE_DNS_NO_DS=1 run "${DNS}"
@@ -154,10 +174,23 @@ assert_status 1 "${STATUS}" "fails when CAA is missing"
 assert_contains "${OUT}" "fail CAA goat-it.fr: no CAA record" "reports the missing CAA"
 FAKE_DNS_CAA_WRONG=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails when CAA names another CA"
-assert_contains "${OUT}" "fail CAA goat-it.fr: an issue record names another CA (other.invalid)" "reports the foreign CA"
+assert_contains "${OUT}" "fail CAA goat-it.fr: a record names another CA (issue other.invalid)" "reports the foreign CA"
 FAKE_DNS_CAA_EXTRA=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails when a foreign CA is added next to Let's Encrypt"
-assert_contains "${OUT}" "fail CAA goat-it.fr: an issue record names another CA (other.invalid)" "reports the extra CA"
+assert_contains "${OUT}" "fail CAA goat-it.fr: a record names another CA (issue other.invalid)" "reports the extra CA"
+FAKE_DNS_CAA_ISSUEWILD_WRONG=1 run "${DNS}"
+assert_status 1 "${STATUS}" "fails when a wildcard issuer names another CA"
+assert_contains "${OUT}" "fail CAA goat-it.fr: a record names another CA (issuewild other.invalid)" "reports the foreign wildcard CA"
+FAKE_DNS_CAA_ISSUEWILD_EMPTY=1 run "${DNS}"
+assert_status 0 "${STATUS}" "accepts an empty issuewild that denies wildcard certificates"
+FAKE_DNS_CAA_EMPTY_ISSUE=1 run "${DNS}"
+assert_status 0 "${STATUS}" "accepts an empty issue record next to Let's Encrypt"
+FAKE_DNS_CAA_CRITICAL=1 run "${DNS}"
+assert_status 1 "${STATUS}" "fails on a critical CAA property the verifier does not implement"
+assert_contains "${OUT}" "fail CAA goat-it.fr: a critical property is not understood (tbs)" "reports the critical property"
+FAKE_DNS_CAA_CRITICAL_EMPTY=1 run "${DNS}"
+assert_status 1 "${STATUS}" "fails on a critical CAA property with an empty value"
+assert_contains "${OUT}" "fail CAA goat-it.fr: a critical property is not understood (tbs)" "reports the empty critical property"
 FAKE_DNS_CAA_NO_ISSUE=1 run "${DNS}"
 assert_status 1 "${STATUS}" "fails when CAA has no issue record"
 assert_contains "${OUT}" "fail CAA goat-it.fr: no issue record names letsencrypt.org" "reports the missing issue record"

@@ -76,7 +76,9 @@ make secrets # gitleaks working tree + history
   Nginx and this file; change all of them together.
 - `scripts/check-dns.sh` takes its A names from `NGINX_VHOST_FILES` plus `www.goat-it.fr`; a vhost
   rename or addition must update `docs/dns.md` and the OVH zone. The verifier never prints a
-  resolved address, because the nightly audit posts failures to a public issue.
+  resolved address, because the nightly audit posts failures to a public issue. The CAA policy
+  allows only Let's Encrypt for `issue` and `issuewild`; adopting another CA updates the verifier
+  and `docs/dns.md` together.
 - In both Compose stacks, every published port must bind `127.0.0.1`; MongoDB publishes none; no
   privileged, host-network or Docker-socket access. Both stacks pin the same MongoDB tag and digest.
   `check-consistency.sh` fails otherwise.

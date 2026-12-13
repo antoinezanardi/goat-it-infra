@@ -23,6 +23,17 @@ fi
 FAKE
 chmod +x "${SANDBOX}/bin/date"
 
+# Delegating stat: one case makes `file_mode` fail for the secrets directory, everything else is
+# real, so the other deploy checks keep reading their metadata.
+cat > "${SANDBOX}/bin/stat" <<'FAKE'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_STAT_UNREADABLE_DIR:-}" && "${!#}" == "${FAKE_STAT_UNREADABLE_DIR}" ]]; then
+  exit 1
+fi
+exec /usr/bin/stat "$@"
+FAKE
+chmod +x "${SANDBOX}/bin/stat"
+
 echo "- secret file guards"
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a missing secrets file"
@@ -54,6 +65,10 @@ run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a group/other-writable secrets directory"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=insecure-secrets file=production.env detail=directory-mode" "audits an unsafe secrets directory"
 chmod 700 "${GOAT_IT_SECRETS_DIR}"
+FAKE_STAT_UNREADABLE_DIR="${GOAT_IT_SECRETS_DIR}" run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a secrets directory whose mode cannot be read"
+assert_contains "${OUT}" "not usable as a secret file (directory-mode-unreadable)" "explains the unreadable directory mode"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=insecure-secrets file=production.env detail=directory-mode-unreadable" "audits an unreadable directory mode"
 
 echo "- API key and CORS validation"
 write_secrets production 600

@@ -819,7 +819,7 @@ issue with the `goat-it-shepherd` App token (issues only).
 | DNS | `scripts/check-dns.sh` exits 0: the managed names agree, no AAAA is published, and DS/CAA/MX/SPF/DMARC are present | — | a query fails, a name disagrees, an AAAA appears, or a required record is missing or wrong |
 | Off-site backup | the newest B2 `*.archive.gz.age` object per environment is at most 26 hours old and non-empty | — | the directory is empty, listing fails, the newest archive is empty or older |
 | Disks | `/`, the backup root and `/var/lib/docker` are under 80% used, de-duplicated by device | 80-89% used | 90% or more used |
-| Secret files | `production.env`, `preproduction.env`, `backup.env` and `rclone.conf` are regular files, mode 600/400, owned by `debian`, in a non-group/world-writable directory | — | a file is missing, symlinked, has another mode or owner, or its directory is writable |
+| Secret files | `production.env`, `preproduction.env`, `backup.env` and `rclone.conf` are regular files, mode 600/400, owned by `debian`, in a non-group/world-writable directory | — | a file is missing, symlinked, has another mode or owner, its directory is writable, or its directory mode cannot be read |
 | fail2ban | the service is active and `nginx-admin-goat` and `sshd` are loaded | the runtime state cannot be read without sudo, but the configuration and jail files are valid | the service is inactive, a jail is missing, or the configuration test fails |
 | Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
 | Public listeners | only 22/80/443 and loopback/DHCP sockets listen | — | any other public socket listens |
@@ -828,7 +828,7 @@ issue with the `goat-it-shepherd` App token (issues only).
 | Pending reboot | no `/var/run/reboot-required` or younger than 7 days | pending for 7-13 days | pending for 14 days or more |
 | Nginx package | no `nginx`/`libnginx-*` upgrade is pending | an upgrade is pending | — |
 | Timezone | `timedatectl` reports `UTC` or `Etc/UTC` | another timezone | — |
-| Large logs | every `btmp` and nginx log is under 100 MiB | 100-499 MiB | 500 MiB or more |
+| Large logs | every `btmp` and nginx log is under 100 MiB | 100-499 MiB | 500 MiB or more, or the nginx log directory is missing or unsearchable |
 | Journald | `journalctl --disk-usage` under 600M | 600M or more | 1G or more |
 | Logrotate | `logrotate.timer` active, `logrotate -d` exits 0 and the btmp override is present | the btmp override is missing | the timer is inactive or the configuration fails |
 | Docker disk | under 50 dangling images and 200 dangling volumes | 50/200 or more | 150/500 or more |
@@ -887,8 +887,10 @@ The zone, its records and the replacement procedure live in [dns.md](dns.md). Th
 make dns
 ```
 
-A missing or wrong CAA record does not affect the current certificate but breaks the next renewal;
-`_dmarc.goat-it.fr` starts at `p=none` and receives reports at `dmarc@goat-it.fr`.
+A restrictive CAA record that excludes Let's Encrypt breaks the next renewal, not the current
+certificate; a missing CAA record does not restrict issuance, but the nightly verifier fails until
+the policy is published. `_dmarc.goat-it.fr` starts at `p=none` and receives reports at
+`dmarc@goat-it.fr`.
 
 ## 9. Disaster recovery
 

@@ -415,6 +415,7 @@ check_secret_files() {
       mode=*) fail "**secret ${name}** — mode ${problem#mode=} (expected 600 or 400)" ;;
       owner=*) fail "**secret ${name}** — owned by ${problem#owner=} (expected $(id -un))" ;;
       directory-mode=*) fail "**secret ${name}** — directory mode ${problem#directory-mode=} (group/other writable)" ;;
+      directory-mode-unreadable) fail "**secret ${name}** — cannot read the directory mode" ;;
       *) fail "**secret ${name}** — ${problem}" ;;
     esac
   done
@@ -508,17 +509,17 @@ check_public_listeners() {
 }
 
 check_restarts() {
-  local container started count epoch now age
+  local container state started count epoch now age
   now="$(date -u +%s)"
   for container in "${APP_CONTAINERS[@]}"; do
-    if ! started="$(docker inspect --format '{{.State.StartedAt}}' "${container}" 2>/dev/null)"; then
+    # Both fields come from one inspection, so a restart between two calls cannot pair an old start
+    # time with the new count and land in the "outside the window" pass branch.
+    if ! state="$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "${container}" 2>/dev/null)"; then
       fail "**restarts ${container}** — container not found or not inspectable"
       continue
     fi
-    if ! count="$(docker inspect --format '{{.RestartCount}}' "${container}" 2>/dev/null)"; then
-      fail "**restarts ${container}** — container not found or not inspectable"
-      continue
-    fi
+    started="${state% *}"
+    count="${state##* }"
     if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
       fail "**restarts ${container}** — unexpected restart count '${count}'"
       continue
@@ -676,14 +677,29 @@ check_timezone() {
 }
 
 check_large_logs() {
-  local file size
+  local file size mode nginx_logs=1 mode_denies=0
   local -a files=("${BTMP_FILE}")
-  if [[ -d "${NGINX_LOG_DIR}" && ! -r "${NGINX_LOG_DIR}" ]]; then
-    fail "**log ${NGINX_LOG_DIR}** — directory is not readable"
+  if [[ ! -d "${NGINX_LOG_DIR}" ]]; then
+    fail "**log ${NGINX_LOG_DIR}** — directory is missing"
+    nginx_logs=0
+  else
+    # A privileged caller bypasses the directory access checks, so -r/-x alone accept a mode no
+    # regular user can search; the mode itself must also grant a read bit and a search bit.
+    mode="$(file_mode "${NGINX_LOG_DIR}" || true)"
+    if [[ "${mode}" =~ ^[0-7]{3,4}$ ]] \
+      && (( (8#${mode} & 8#444) == 0 || (8#${mode} & 8#111) == 0 )); then
+      mode_denies=1
+    fi
+    if [[ ! -r "${NGINX_LOG_DIR}" || ! -x "${NGINX_LOG_DIR}" || "${mode_denies}" == 1 ]]; then
+      fail "**log ${NGINX_LOG_DIR}** — directory needs read and search permission"
+      nginx_logs=0
+    fi
   fi
-  for file in "${NGINX_LOG_DIR}"/*.log; do
-    [[ -e "${file}" ]] && files+=("${file}")
-  done
+  if (( nginx_logs == 1 )); then
+    for file in "${NGINX_LOG_DIR}"/*.log; do
+      [[ -e "${file}" ]] && files+=("${file}")
+    done
+  fi
   for file in "${files[@]}"; do
     [[ -e "${file}" ]] || continue
     if ! size="$(stat -c %s "${file}" 2>/dev/null)"; then

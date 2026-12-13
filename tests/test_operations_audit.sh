@@ -11,26 +11,17 @@ RCLONE_CONFIG="${SANDBOX}/rclone.conf"
 cat > "${SANDBOX}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "${FAKE_DOCKER_LOG}"
-if [[ "${1:-}" == "inspect" && "$*" == *"State.StartedAt"* ]]; then
+if [[ "${1:-}" == "inspect" && "$*" == *"State.StartedAt"* && "$*" == *RestartCount* ]]; then
   container="${!#}"
   if [[ " ${FAKE_RESTART_MISSING:-} " == *" ${container} "* ]]; then
     echo "Error: No such object: ${container}" >&2
     exit 1
   fi
-  variable="FAKE_RESTART_STARTED_${container//-/_}"
-  variable="${variable^^}"
-  echo "${!variable:-${FAKE_RESTART_STARTED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}}"
-  exit 0
-fi
-if [[ "${1:-}" == "inspect" && "$*" == *RestartCount* ]]; then
-  container="${!#}"
-  if [[ " ${FAKE_RESTART_MISSING:-} " == *" ${container} "* ]]; then
-    echo "Error: No such object: ${container}" >&2
-    exit 1
-  fi
-  variable="FAKE_RESTART_COUNT_${container//-/_}"
-  variable="${variable^^}"
-  echo "${!variable:-${FAKE_RESTART_COUNT:-0}}"
+  started_variable="FAKE_RESTART_STARTED_${container//-/_}"
+  started_variable="${started_variable^^}"
+  count_variable="FAKE_RESTART_COUNT_${container//-/_}"
+  count_variable="${count_variable^^}"
+  echo "${!started_variable:-${FAKE_RESTART_STARTED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}} ${!count_variable:-${FAKE_RESTART_COUNT:-0}}"
   exit 0
 fi
 if [[ "${1:-}" == "image" && "${2:-}" == "ls" ]]; then
@@ -79,6 +70,17 @@ if [[ "$*" == *"--disk-usage"* ]]; then
 fi
 exit 1
 FAKE
+
+# Delegating stat: one case makes `file_mode` fail for the secrets directory, everything else is
+# real, so the log-size and mode checks keep reading their metadata.
+cat > "${SANDBOX}/bin/stat" <<'FAKE'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_STAT_UNREADABLE_DIR:-}" && "${!#}" == "${FAKE_STAT_UNREADABLE_DIR}" ]]; then
+  exit 1
+fi
+exec /usr/bin/stat "$@"
+FAKE
+chmod +x "${SANDBOX}/bin/stat"
 
 cat > "${SANDBOX}/bin/systemctl" <<'FAKE'
 #!/usr/bin/env bash
@@ -498,6 +500,9 @@ run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails a group-writable secrets directory"
 assert_contains "${OUT}" "directory mode 770 (group/other writable)" "reports the directory mode"
 chmod 700 "${GOAT_IT_SECRETS_DIR}"
+FAKE_STAT_UNREADABLE_DIR="${GOAT_IT_SECRETS_DIR}" run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the secrets directory mode cannot be read"
+assert_contains "${OUT}" "**secret production.env** — cannot read the directory mode" "reports the unreadable directory mode"
 mv "${GOAT_IT_SECRETS_DIR}/production.env" "${SANDBOX}/production.env.saved"
 run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails a missing secret file"
@@ -521,6 +526,18 @@ assert_status 1 "${STATUS}" "fails a very large log"
 assert_contains "${OUT}" "600 MiB (fail at 500 MiB)" "reports the large-log failure"
 truncate -s 0 "${GOAT_IT_BTMP_FILE}"
 
+echo "- nginx log directory"
+chmod 0644 "${GOAT_IT_NGINX_LOG_DIR}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the nginx log directory is not searchable"
+assert_contains "${OUT}" "**log ${GOAT_IT_NGINX_LOG_DIR}** — directory needs read and search permission" "reports the unsearchable nginx log directory"
+assert_contains "${OUT}" "**log ${GOAT_IT_BTMP_FILE}**" "still reports the btmp log when the nginx directory is unsearchable"
+chmod 0755 "${GOAT_IT_NGINX_LOG_DIR}"
+GOAT_IT_NGINX_LOG_DIR="${SANDBOX}/missing-nginx" run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the nginx log directory is missing"
+assert_contains "${OUT}" "**log ${SANDBOX}/missing-nginx** — directory is missing" "reports the missing nginx log directory"
+assert_contains "${OUT}" "**log ${GOAT_IT_BTMP_FILE}**" "still reports the btmp log when the nginx directory is missing"
+
 echo "- recent restarts"
 FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=1 run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails a restart inside the 24-hour window"
@@ -540,6 +557,7 @@ FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=0 \
   run "${AUDIT}"
 assert_status 0 "${STATUS}" "accepts Docker's zero start time with no restart"
 assert_contains "${OUT}" "**restarts goat-it-api-production** — no restart recorded" "ignores the zero start time when the count is zero"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--format {{.State.StartedAt}} {{.RestartCount}}" "reads both restart fields from one inspection"
 
 echo "- DNS check"
 FAKE_DNS_FAIL=1 run "${AUDIT}"

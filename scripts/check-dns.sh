@@ -70,12 +70,21 @@ check_a_records() {
 }
 
 check_cname() {
-  local output
+  local output line target=""
   if ! output="$(host_query CNAME "${CNAME_NAME}")"; then
     dns_fail "CNAME ${CNAME_NAME}: query failed"
     return 0
   fi
-  if [[ "${output}" == *"is an alias for ${CNAME_TARGET}"* ]]; then
+  # `host` prints the owner without a trailing dot and the fully qualified target with one; compare
+  # the complete target so a longer name such as staging.goat-it.fr.example.net. is not accepted.
+  while IFS= read -r line; do
+    if [[ "${line}" == "${CNAME_NAME} is an alias for "* ]]; then
+      target="${line#"${CNAME_NAME} is an alias for "}"
+      target="${target%.}"
+      break
+    fi
+  done <<< "${output}"
+  if [[ "${target}" == "${CNAME_TARGET}" ]]; then
     dns_ok "CNAME ${CNAME_NAME} -> ${CNAME_TARGET}"
   else
     dns_fail "CNAME ${CNAME_NAME}: expected an alias to ${CNAME_TARGET}"
@@ -101,7 +110,7 @@ check_no_aaaa() {
 }
 
 check_caa() {
-  local output line value foreign="" has_letsencrypt=0
+  local output line flags tag issuer foreign="" critical="" has_issue=0
   if ! output="$(host_query CAA "${BASE_DOMAIN}")"; then
     dns_fail "CAA ${BASE_DOMAIN}: query failed"
     return 0
@@ -111,18 +120,41 @@ check_caa() {
     return 0
   fi
   while IFS= read -r line; do
-    if [[ "${line}" =~ (^|[[:space:]])issue[[:space:]]+\"?([^\"[:space:]]+) ]]; then
-      value="${BASH_REMATCH[2]}"
-      if [[ "${value%%;*}" == "letsencrypt.org" ]]; then
-        has_letsencrypt=1
-      else
-        foreign+="${value} "
+    # host prints "has CAA record <flags> <tag> \"<value>\"". The value may be empty or carry
+    # ;parameters, so it is optional in the match: a critical property must be caught either way.
+    if [[ "${line}" =~ has[[:space:]]+CAA[[:space:]]+record[[:space:]]+([0-9]+)[[:space:]]+([A-Za-z0-9-]+)([[:space:]]+\"?([^\"[:space:]]*))? ]]; then
+      flags="${BASH_REMATCH[1]}"
+      tag="${BASH_REMATCH[2]}"
+      issuer="${BASH_REMATCH[4]:-}"
+      issuer="${issuer%%;*}"
+      # RFC 8659 4.1: a critical property the verifier does not implement blocks issuance.
+      if (( (10#${flags}) & 128 )); then
+        case "${tag}" in
+          issue | issuewild | iodef) ;;
+          *) critical+="${tag} " ;;
+        esac
       fi
+      case "${tag}" in
+        issue)
+          if [[ "${issuer}" == "letsencrypt.org" ]]; then
+            has_issue=1
+          elif [[ -n "${issuer}" ]]; then
+            foreign+="issue ${issuer} "
+          fi
+          ;;
+        issuewild)
+          if [[ -n "${issuer}" && "${issuer}" != "letsencrypt.org" ]]; then
+            foreign+="issuewild ${issuer} "
+          fi
+          ;;
+      esac
     fi
   done <<< "${output}"
   if [[ -n "${foreign}" ]]; then
-    dns_fail "CAA ${BASE_DOMAIN}: an issue record names another CA (${foreign% })"
-  elif (( has_letsencrypt == 0 )); then
+    dns_fail "CAA ${BASE_DOMAIN}: a record names another CA (${foreign% })"
+  elif [[ -n "${critical}" ]]; then
+    dns_fail "CAA ${BASE_DOMAIN}: a critical property is not understood (${critical% })"
+  elif (( has_issue == 0 )); then
     dns_fail "CAA ${BASE_DOMAIN}: no issue record names letsencrypt.org"
   else
     dns_ok "CAA ${BASE_DOMAIN} allows letsencrypt.org only"
