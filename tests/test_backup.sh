@@ -129,6 +129,10 @@ GOAT_IT_BACKUP_ENV_FILE="${BACKUP_ENV}" run "${BACKUP}" preproduction
 assert_status 0 "${STATUS}" "loads the environment file for preproduction"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "https://ping.invalid/env-preproduction" "uses the preproduction ping URL"
 
+printf 'GOAT_IT_BACKUP_PING_URL=\n' >> "${BACKUP_ENV}"
+GOAT_IT_BACKUP_ENV_FILE="${BACKUP_ENV}" run "${BACKUP}" production
+assert_status 0 "${STATUS}" "allows a blank optional key in the settings file"
+
 echo "- backup environment file guards"
 chmod 644 "${BACKUP_ENV}"
 GOAT_IT_BACKUP_ENV_FILE="${BACKUP_ENV}" run "${BACKUP}" production

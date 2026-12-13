@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CI guard: env/*.env.example files hold placeholders only, and list exactly the variables
-# the Compose stacks require. Run from anywhere; prints variable names, never values.
+# CI guard: env/*.env.example files hold no secrets, carry the environment's public CORS origin, and
+# list exactly the variables the Compose stacks require. Run from anywhere; prints variable names,
+# never values.
 
 # shellcheck source=lib/common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"

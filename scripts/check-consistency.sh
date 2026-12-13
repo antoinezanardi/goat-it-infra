@@ -72,6 +72,7 @@ for environment in production preproduction; do
   [[ -z "${profile_missing}" ]] || fail "${label}: missing log limits, no-new-privileges, memory/cpu/pid limits, init or stop grace period on: ${profile_missing}"
 
   # 5b. Application containers are unprivileged, read-only and only have a bounded /tmp tmpfs.
+  # Compose stores tmpfs.mode as the decimal value of the octal mode: 0o1777 == 1023.
   app_profile="$(jq -r '
     .services | to_entries[] | select(.key != "mongodb") |
     select(
@@ -80,15 +81,16 @@ for environment in production preproduction; do
       (((.value.cap_drop // []) | index("ALL")) == null) or
       (((.value.cap_add // []) | length) > 0) or
       (([.value.volumes[]? | select(.type != "tmpfs" or .target != "/tmp")] | length) > 0) or
-      (([.value.volumes[]? | select(.type == "tmpfs" and .target == "/tmp" and .tmpfs.mode == 1777 and ((.tmpfs.size // "0") | tonumber) > 0)] | length) != 1)
+      (([.value.volumes[]? | select(.type == "tmpfs" and .target == "/tmp" and .tmpfs.mode == 1023 and ((.tmpfs.size // "0") | tonumber) > 0)] | length) != 1)
     ) | .key' <<< "${rendered}")"
-  [[ -z "${app_profile}" ]] || fail "${label}: app containers must be read-only, user 1000:1000, cap_drop ALL, without bind/named volumes and with one sized /tmp tmpfs: ${app_profile}"
+  [[ -z "${app_profile}" ]] || fail "${label}: app containers must be read-only, user 1000:1000, cap_drop ALL, without bind/named volumes and with one sized /tmp tmpfs (mode 0o1777): ${app_profile}"
 
   # 5c. MongoDB starts unprivileged, needs no capability and only mounts its named data volume.
   mongo_profile="$(jq -r '
     .services.mongodb |
     select(
       (.user != "999:999") or
+      (.environment.HOME != "/tmp") or
       (((.cap_drop // []) | index("ALL")) == null) or
       (((.cap_add // []) | length) > 0) or
       (([.volumes[]? | select(.type == "bind")] | length) > 0) or
@@ -96,7 +98,7 @@ for environment in production preproduction; do
       (([.command[]? | select(. == "--wiredTigerCacheSizeGB")] | length) != 1) or
       (([.command[]? | select(. == "0.6")] | length) != 1)
     ) | "mongodb"' <<< "${rendered}")"
-  [[ -z "${mongo_profile}" ]] || fail "${label}: mongodb must run as 999:999, cap_drop ALL, without cap_add or bind mounts, and with --wiredTigerCacheSizeGB 0.6"
+  [[ -z "${mongo_profile}" ]] || fail "${label}: mongodb must run as 999:999 with HOME=/tmp, cap_drop ALL, without cap_add or bind mounts, and with --wiredTigerCacheSizeGB 0.6"
 
   # 5d. The API has an explicit heap cap and the environment's public CORS origin (never "*").
   api_profile="$(jq -r --arg cors "${CORS_ORIGIN}" '
@@ -107,13 +109,15 @@ for environment in production preproduction; do
     ) | "api"' <<< "${rendered}")"
   [[ -z "${api_profile}" ]] || fail "${label}: api needs NODE_OPTIONS=--max-old-space-size=768 and CORS_ORIGIN=${CORS_ORIGIN}"
 
-  # 5e. Production must never fall back to a mutable tag.
+  # 5e. Production must never fall back to a mutable tag. Comments are ignored so a commented
+  # directive cannot satisfy the guard or trip it.
   if [[ "${environment}" == "production" ]]; then
+    tag_source="$(grep -v '^[[:space:]]*#' "${REPO_ROOT}/compose/production/docker-compose.yml")"
     for tag_key in API_TAG WEB_ADMIN_TAG WEB_GAME_TAG; do
-      grep -q -F "\${${tag_key}:?" "${REPO_ROOT}/compose/production/docker-compose.yml" \
+      grep -q -F "\${${tag_key}:?" <<< "${tag_source}" \
         || fail "${label}: ${tag_key} must be required with \${${tag_key}:?}"
     done
-    ! grep -q -F ':-latest' "${REPO_ROOT}/compose/production/docker-compose.yml" \
+    ! grep -q -F ':-latest' <<< "${tag_source}" \
       || fail "${label}: production images must not fall back to latest"
   fi
 

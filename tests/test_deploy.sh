@@ -101,6 +101,16 @@ sed -i 's|^CORS_ORIGIN=.*|CORS_ORIGIN=*|' "${GOAT_IT_SECRETS_DIR}/production.env
 run "${STACK}" production
 assert_nonzero "${STATUS}" "refuses a wildcard CORS origin"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=invalid-cors-origin key=CORS_ORIGIN" "audits a wildcard CORS origin without its value"
+
+write_secrets production 600
+sed -i 's|^CORS_ORIGIN=.*|CORS_ORIGIN=https://staging.goat-it.fr|' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses another environment's CORS origin"
+assert_contains "${OUT}" "https://goat-it.fr" "names the expected production origin"
+assert_not_contains "${OUT}" "https://staging.goat-it.fr" "never prints the rejected CORS origin"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=invalid-cors-origin key=CORS_ORIGIN" "audits a cross-environment CORS origin"
+run "${SERVICE}" production web-admin
+assert_nonzero "${STATUS}" "the service deploy also refuses another environment's CORS origin"
 write_secrets production 600
 
 echo "- argument validation"

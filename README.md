@@ -118,7 +118,7 @@ The ports, container names and vhosts above are defined once in `scripts/lib/com
 
 ```text
 compose/                  Production and preproduction stacks
-env/                      Committed example files (placeholders only); real files live on the VPS
+env/                      Committed example files (no secrets; CORS origin is public); real files live on the VPS
 nginx/sites-available/    The six Goat It virtual hosts
 nginx/snippets/           Repository-owned TLS, security-header and proxy snippets
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
@@ -181,7 +181,7 @@ Real values live only on the VPS and in your password manager:
 | Variable | Purpose |
 |---|---|
 | `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below). Production only accepts `vX.Y.Z` release tags and the production Compose file has no `latest` fallback |
-| `CORS_ORIGIN` | Public web origin allowed by the API CORS policy: `https://goat-it.fr` in production, `https://staging.goat-it.fr` in preproduction; `*` is refused |
+| `CORS_ORIGIN` | Public web origin allowed by the API CORS policy: `https://goat-it.fr` in production, `https://staging.goat-it.fr` in preproduction; `*` and the other environment's origin are refused |
 | `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters, checked before the deploy) |
 | `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ, checked before the deploy) |
 | `SENTRY_DSN` | API Sentry DSN |

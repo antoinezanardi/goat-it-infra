@@ -180,7 +180,7 @@ env_file_value() {
 # Never prints values, only variable names. Handles quoted empty values, `export KEY=`, a value
 # followed by a comment, and quoted placeholders such as API_TAG="v0.0.0".
 refuse_placeholders() {
-  local file="$1" line key value keys="" empty_keys="" pattern_lower="${PLACEHOLDER_PATTERN,,}"
+  local file="$1" allow_empty="${2:-}" line key value keys="" empty_keys="" pattern_lower="${PLACEHOLDER_PATTERN,,}"
   while IFS= read -r line || [[ -n "${line}" ]]; do
     line="${line%$'\r'}"
     [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
@@ -188,6 +188,7 @@ refuse_placeholders() {
     key="${BASH_REMATCH[2]}"
     value="$(env_value_clean "${BASH_REMATCH[3]}")"
     if [[ -z "${value}" ]]; then
+      [[ "${allow_empty}" == "allow-empty" ]] && continue
       empty_keys+="${key}"$'\n'
     elif [[ "${value,,}" =~ ${pattern_lower} ]]; then
       keys+="${key}"$'\n'
@@ -232,13 +233,13 @@ validate_api_keys() {
   fi
 }
 
-# The API accepts one origin or "*"; this stack uses the public website origin, never "*".
+# The API accepts one origin or "*"; this stack uses the environment's public website origin.
 validate_cors_origin() {
   local file="$1" origin
   origin="$(env_file_value "${file}" CORS_ORIGIN)"
-  if [[ ! "${origin}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+  if [[ "${origin}" != "${CORS_ORIGIN}" ]]; then
     reject_audit "invalid-cors-origin" "key=CORS_ORIGIN"
-    die "CORS_ORIGIN must be the environment's https origin, for example https://goat-it.fr (README.md)"
+    die "CORS_ORIGIN must be ${CORS_ORIGIN} in ${ENVIRONMENT} (README.md)"
   fi
 }
 
@@ -293,11 +294,11 @@ load_backup_env_settings() {
   if [[ -n "${GOAT_IT_BACKUP_ENV_FILE:-}" ]]; then
     [[ -r "${BACKUP_ENV_FILE}" ]] || die "GOAT_IT_BACKUP_ENV_FILE is not readable: ${BACKUP_ENV_FILE}"
     require_secret_file "${BACKUP_ENV_FILE}"
-    refuse_placeholders "${BACKUP_ENV_FILE}"
+    refuse_placeholders "${BACKUP_ENV_FILE}" allow-empty
     load_backup_env_file "${BACKUP_ENV_FILE}"
   elif [[ -e "${BACKUP_ENV_FILE}" ]]; then
     require_secret_file "${BACKUP_ENV_FILE}"
-    refuse_placeholders "${BACKUP_ENV_FILE}"
+    refuse_placeholders "${BACKUP_ENV_FILE}" allow-empty
     load_backup_env_file "${BACKUP_ENV_FILE}"
   fi
 }

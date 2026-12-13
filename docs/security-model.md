@@ -7,7 +7,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 
 | Threat | Controls (where enforced) |
 |---|---|
-| A secret is committed | `.gitignore` deny-list; `check-tracked-env-files.sh` and `check-env-examples.sh` (CI and pre-commit); gitleaks on every PR, push and weekly (CI) and on staged changes (pre-commit); GitHub secret scanning on the public repository (history, issues and PRs); env examples contain placeholders only (CI) |
+| A secret is committed | `.gitignore` deny-list; `check-tracked-env-files.sh` and `check-env-examples.sh` (CI and pre-commit); gitleaks on every PR, push and weekly (CI) and on staged changes (pre-commit); GitHub secret scanning on the public repository (history, issues and PRs); env examples contain no secrets (secret variables are placeholders and `CORS_ORIGIN` is the public origin) |
 | A secret is used while still a placeholder | The deploy scripts refuse `CHANGE_ME`-style values and report only variable names (VPS) |
 | A secrets file is readable by others | Deploy scripts require mode 600/400, owner = caller, non-writable directory; they stop otherwise (VPS) |
 | A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values; public Actions logs and artifacts contain no secret values by design |
@@ -17,7 +17,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | Admin brute force or a single-source request flood | The production admin is behind Basic Auth; the `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for 1 hour and doubles repeats up to a week; both admin vhosts apply `limit_req` at 1 request/second per IP with an 80-request burst and `429` (VPS) |
 | A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
-| A third-party site calls the API from a browser | `CORS_ORIGIN` is the environment's public website origin; the API accepts one origin, and the deploy scripts refuse `*` |
+| A third-party site calls the API from a browser | `CORS_ORIGIN` is the environment's public website origin; the API accepts one origin, and the deploy scripts refuse `*` and the other environment's origin |
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
 | The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; each service has a memory limit, the WiredTiger cache is capped below its container limit, and the nightly audit reports memory-pressure stalls |
 | A container process is compromised | App processes run as `1000:1000` on a read-only root with `cap_drop: [ALL]`, `no-new-privileges` and only a `/tmp` tmpfs; MongoDB runs as `999:999` with `cap_drop: [ALL]` |
@@ -46,13 +46,17 @@ no `cap_add`, the named `/data/db` volume and `--wiredTigerCacheSizeGB 0.6`.
 | `api` | 1 GiB | 1.0 | 256 | `NODE_OPTIONS=--max-old-space-size=768` |
 | `web-admin` | 512 MiB | 0.5 | 256 | read-only root, uid 1000 |
 | `web-game` | 768 MiB | 0.5 | 256 | read-only root, uid 1000 |
-| `mongodb` | 1.5 GiB | 1.0 | 512 | uid 999, 0.6 GB WiredTiger cache |
+| `mongodb` | 1.5 GiB | 1.0 | 512 | uid 999, 0.6 GiB WiredTiger cache |
 
-The defaults would be unsafe on this host: WiredTiger sizes its cache as the larger of 50% of
-(RAM − 1 GB) or 256 MB, which is about 1.37 GiB per MongoDB instance, and Node sizes its default
-heap from host RAM rather than the cgroup limit. The limits are ceilings, not reservations: actual
-usage is well below them. Their sum is above the host's 3.83 GiB, so the 2 GB swap and the nightly
-memory-pressure check remain the backstop.
+Without a container limit WiredTiger sizes its cache as the larger of 50% of (RAM − 1 GB) or
+0.256 GB; the current unbounded container reports about 1.37 GiB. With the 1.5 GiB limit MongoDB bases
+the default on the cgroup limit, where the formula can fall to the 0.256 GB floor, so the explicit
+0.6 GiB is a deliberate budget. Node sizes its default old-space from host RAM rather than the
+cgroup limit; the API's 768 MiB cap is explicit. The limits are ceilings, not reservations: actual
+usage is well below them. Their sum, 3.75 GiB, leaves almost nothing for the host and the co-located
+project, so the 2 GB swap and the nightly memory-pressure check remain the backstop. `pids_limit`
+counts threads as well as processes, and the 64 MiB `/tmp` tmpfs counts against the app's memory
+limit.
 
 ## GitHub controls (public repository)
 

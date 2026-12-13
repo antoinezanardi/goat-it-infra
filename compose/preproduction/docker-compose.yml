@@ -41,7 +41,7 @@ services:
         target: /tmp
         tmpfs:
           size: 64m
-          mode: 1777
+          mode: 0o1777
     restart: unless-stopped
     logging: *default-logging
     security_opt: *default-security
@@ -84,7 +84,7 @@ services:
         target: /tmp
         tmpfs:
           size: 64m
-          mode: 1777
+          mode: 0o1777
     restart: unless-stopped
     logging: *default-logging
     security_opt: *default-security
@@ -134,7 +134,7 @@ services:
         target: /tmp
         tmpfs:
           size: 64m
-          mode: 1777
+          mode: 0o1777
     ports:
       - "127.0.0.1:9494:9494"
     restart: unless-stopped
@@ -154,12 +154,16 @@ services:
     cpus: 1.0
     pids_limit: 512
     init: true
+    # Starting as 999 skips the entrypoint's root chown/gosu step and needs no capability.
     user: "999:999"
     cap_drop:
       - ALL
     stop_grace_period: 30s
-    # The image runs as 999, so the entrypoint skips its root-only chown/gosu step and needs no
-    # capability. The cache stays well below mem_limit: the default would be ~1.37 GiB on this host.
+    environment:
+      # Keep mongosh healthcheck history and logs out of the data volume.
+      HOME: "/tmp"
+    # Without a container limit the default cache is about 1.37 GiB on this host; with the 1.5 GiB
+    # limit the computed default can fall to the 0.256 GB floor, so the 0.6 GiB value is explicit.
     command: ["--wiredTigerCacheSizeGB", "0.6"]
     volumes:
       - goat_it_mongodb_data_container_preproduction:/data/db

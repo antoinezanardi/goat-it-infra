@@ -67,6 +67,16 @@ replace_first_line() { # file old new
   mv "${tmp}" "${file}"
 }
 
+insert_after_service() { # file service line
+  local file="$1" service="$2" line="$3" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v svc="${service}" -v line="${line}" '
+    $0 == "  " svc ":" { print; print line; next }
+    { print }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
 run_guard() { # tree script
   set +e
   OUT="$("${TMP}/$1/scripts/$2" 2>&1)"
@@ -139,14 +149,30 @@ case_tree not-tmpfs
 replace_literal_all "${TMP}/not-tmpfs/compose/production/docker-compose.yml" 'target: /tmp' 'target: /var/tmp'
 expect_failure "consistency guard rejects a non-tmpfs app volume" "one sized /tmp tmpfs" not-tmpfs check-consistency.sh
 
+case_tree tmpfs-mode
+replace_literal "${TMP}/tmpfs-mode/compose/production/docker-compose.yml" '          mode: 0o1777' '          mode: 1777'
+expect_failure "consistency guard rejects a decimal tmpfs mode" "one sized /tmp tmpfs" tmpfs-mode check-consistency.sh
+
 case_tree cap-add
 replace_first_line "${TMP}/cap-add/compose/production/docker-compose.yml" '      - ALL' '      - CHOWN'
 expect_failure "consistency guard rejects a capability on an app" "cap_drop ALL" cap-add check-consistency.sh
+
+case_tree public-port
+replace_literal "${TMP}/public-port/compose/production/docker-compose.yml" '"127.0.0.1:9696:9696"' '"0.0.0.0:9696:9696"'
+expect_failure "consistency guard rejects a public port" "ports not bound to 127.0.0.1" public-port check-consistency.sh
+
+case_tree privileged
+insert_after_service "${TMP}/privileged/compose/production/docker-compose.yml" api '    privileged: true'
+expect_failure "consistency guard rejects a privileged service" "privileged settings" privileged check-consistency.sh
 
 echo "- MongoDB and CORS"
 case_tree mongo-root
 replace_literal "${TMP}/mongo-root/compose/production/docker-compose.yml" 'user: "999:999"' 'user: "0:0"'
 expect_failure "consistency guard rejects a root MongoDB" "mongodb must run as 999:999" mongo-root check-consistency.sh
+
+case_tree mongo-home
+replace_literal "${TMP}/mongo-home/compose/production/docker-compose.yml" '      HOME: "/tmp"' '      HOME: "/data/db"'
+expect_failure "consistency guard rejects a healthcheck HOME inside the data volume" "HOME=/tmp" mongo-home check-consistency.sh
 
 case_tree mongo-cache
 replace_literal "${TMP}/mongo-cache/compose/production/docker-compose.yml" '--wiredTigerCacheSizeGB' '--cache-disabled'
@@ -158,8 +184,13 @@ replace_literal "${TMP}/wildcard-cors/compose/production/docker-compose.yml" \
 expect_failure "consistency guard rejects wildcard CORS" "CORS_ORIGIN=https://goat-it.fr" wildcard-cors check-consistency.sh
 
 case_tree latest-tag
-printf '\n# ${API_TAG:-latest}\n' >> "${TMP}/latest-tag/compose/production/docker-compose.yml"
-expect_failure "consistency guard rejects a latest fallback" "must not fall back to latest" latest-tag check-consistency.sh
+replace_literal "${TMP}/latest-tag/compose/production/docker-compose.yml" \
+  'antoinezanardi/goat-it-api:${API_TAG:?API_TAG is required}' 'antoinezanardi/goat-it-api:${API_TAG:-latest}'
+expect_failure "consistency guard rejects a latest fallback" "API_TAG must be required" latest-tag check-consistency.sh
+
+case_tree commented-tag
+printf '\n# ${API_TAG:-latest}\n' >> "${TMP}/commented-tag/compose/production/docker-compose.yml"
+expect_success "consistency guard ignores a commented tag fallback" commented-tag check-consistency.sh
 
 echo "- env-example guard"
 case_tree env-comment
