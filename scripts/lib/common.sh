@@ -145,18 +145,42 @@ require_secret_file() {
   fi
 }
 
+# Returns the content of a quoted env-file value. The closing quote is the first unescaped one, so
+# Compose's documented \" and \' escapes do not terminate the value; escapes stay as written.
+quoted_env_value() { # value quote
+  local value="$1" quote="$2" content="" char escaped=0 i
+  for ((i = 1; i < ${#value}; i++)); do
+    char="${value:i:1}"
+    if (( escaped )); then
+      content+="${char}"
+      escaped=0
+    elif [[ "${char}" == "\\" ]]; then
+      content+="${char}"
+      escaped=1
+    elif [[ "${char}" == "${quote}" ]]; then
+      printf '%s' "${content}"
+      return 0
+    else
+      content+="${char}"
+    fi
+  done
+  return 1
+}
+
 # Trims an env-file value, drops an inline comment and strips one pair of matching quotes. Compose
 # only starts an inline comment at a space before `#`, and in a quoted value the comment must follow
 # the closing quote, so a quoted `#` stays part of the value. Never used to execute the file.
 env_value_clean() {
-  local value="$1"
+  local value="$1" quoted
   value="${value%$'\r'}"
   value="${value#"${value%%[![:space:]]*}"}"
   value="${value%"${value##*[![:space:]]}"}"
-  if [[ "${value}" =~ ^\"([^\"]*)\" ]]; then
-    value="${BASH_REMATCH[1]}"
-  elif [[ "${value}" =~ ^\'([^\']*)\' ]]; then
-    value="${BASH_REMATCH[1]}"
+  if [[ "${value}" == \"* ]]; then
+    quoted="$(quoted_env_value "${value}" '"')" || quoted="${value}"
+    value="${quoted}"
+  elif [[ "${value}" == \'* ]]; then
+    quoted="$(quoted_env_value "${value}" "'")" || quoted="${value}"
+    value="${quoted}"
   elif [[ "${value}" == \#* ]]; then
     value=""
   else
@@ -375,7 +399,7 @@ audit() {
 build_compose_command() { # [tag variable exported by an explicit service deploy]
   local preserve="${1:-}" key line
   local -a unset_args=()
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line="${line%$'\r'}"
     if [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)= ]]; then
       key="${BASH_REMATCH[2]}"

@@ -440,15 +440,20 @@ assert_status "A" "$(clean_env_value '"A" # comment')" "drops a comment after th
 assert_status "A#B" "$(clean_env_value 'A#B')" "keeps a # without a preceding space"
 assert_status "A" "$(clean_env_value 'A # comment')" "drops an unquoted inline comment"
 assert_status "A" "$(clean_env_value '  A  ')" "trims surrounding spaces"
+assert_status 'abc\"def' "$(clean_env_value '"abc\"def"')" "keeps an escaped double quote inside a quoted value"
+assert_status "Let\\'s go" "$(clean_env_value "'Let\\'s go'")" "keeps an escaped single quote inside a quoted value"
 
 echo "- the env file is the only source of environment values"
-compose_argv() { # [tag variable exported by an explicit service deploy]
+compose_argv() { # [tag variable exported by an explicit service deploy] [env file]
   (
     ADMIN_API_KEY=short CORS_ORIGIN='*' API_TAG=v9.9.9
     export ADMIN_API_KEY CORS_ORIGIN API_TAG
     # shellcheck source=../scripts/lib/common.sh
     source "${REPO}/scripts/lib/common.sh"
     load_environment production
+    if [[ -n "${2:-}" ]]; then
+      ENV_FILE="$2"
+    fi
     build_compose_command "${1:-}"
     printf '%s\n' "${COMPOSE[*]}"
   )
@@ -458,5 +463,7 @@ assert_contains "$(compose_argv)" "-u CORS_ORIGIN" "unsets an inherited CORS ori
 assert_contains "$(compose_argv)" "-u API_TAG" "unsets an inherited tag so the state file wins"
 assert_not_contains "$(compose_argv API_TAG)" "-u API_TAG" "keeps the tag exported by an explicit service deploy"
 assert_contains "$(compose_argv API_TAG)" "-u WEB_ADMIN_TAG" "still unsets the other tag variables"
+printf 'CORS_ORIGIN=https://goat-it.fr\nADMIN_API_KEY=short' > "${SANDBOX}/no-newline.env"
+assert_contains "$(compose_argv '' "${SANDBOX}/no-newline.env")" "-u ADMIN_API_KEY" "clears the last key of an env file without a final newline"
 
 finish_tests
