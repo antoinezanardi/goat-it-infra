@@ -1,6 +1,6 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: help check guards lint nginx test fail2ban secrets hooks
+.PHONY: help check guards lint nginx dns test fail2ban secrets hooks
 
 help: ## List the available targets
 	@set -euo pipefail; grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## / - /'
@@ -23,6 +23,9 @@ lint: ## ShellCheck and actionlint, with the versions CI uses
 
 nginx: ## Check the edge policy and parse the Nginx vhosts and snippets
 	set -euo pipefail; scripts/check-nginx.sh
+
+dns: ## Verify the public DNS records (read-only, network access required)
+	set -euo pipefail; scripts/check-dns.sh
 
 test: ## Script test suite (disposable container)
 	set -euo pipefail; tests/run.sh

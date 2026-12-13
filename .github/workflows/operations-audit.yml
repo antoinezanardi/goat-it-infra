@@ -17,6 +17,11 @@ on:
         required: false
         type: boolean
         default: false
+      simulate_abort:
+        description: Abort before the checks (tests the early-abort report path)
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: operations-audit
@@ -64,7 +69,7 @@ jobs:
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           capture-output: true
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/operations-audit.sh ${{ inputs.simulate_failure && '--simulate-failure' || '' }} ${{ inputs.simulate_warning && '--simulate-warning' || '' }}
+            /home/debian/goat-it-infra/scripts/operations-audit.sh ${{ inputs.simulate_failure && '--simulate-failure' || '' }} ${{ inputs.simulate_warning && '--simulate-warning' || '' }} ${{ inputs.simulate_abort && '--simulate-abort' || '' }}
 
       - name: Report the audit result 🧾
         if: ${{ !cancelled() && steps.shepherd.outcome == 'success' }}

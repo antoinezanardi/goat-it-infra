@@ -4,13 +4,24 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 new_sandbox
 AUDIT="${REPO}/scripts/operations-audit.sh"
-BACKUP_ENV="${SANDBOX}/backup.env"
+BACKUP_ENV="${GOAT_IT_SECRETS_DIR}/backup.env"
 RCLONE_CONFIG="${SANDBOX}/rclone.conf"
 
 # The audit inspects restart counts, Docker disk usage and the dangling counts.
 cat > "${SANDBOX}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "${1:-}" == "inspect" && "$*" == *"State.StartedAt"* ]]; then
+  container="${!#}"
+  if [[ " ${FAKE_RESTART_MISSING:-} " == *" ${container} "* ]]; then
+    echo "Error: No such object: ${container}" >&2
+    exit 1
+  fi
+  variable="FAKE_RESTART_STARTED_${container//-/_}"
+  variable="${variable^^}"
+  echo "${!variable:-${FAKE_RESTART_STARTED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}}"
+  exit 0
+fi
 if [[ "${1:-}" == "inspect" && "$*" == *RestartCount* ]]; then
   container="${!#}"
   if [[ " ${FAKE_RESTART_MISSING:-} " == *" ${container} "* ]]; then
@@ -78,6 +89,9 @@ if [[ "${1:-}" == "is-active" ]]; then
     exit 3
   fi
   if [[ "${unit}" == "logrotate.timer" && "${FAKE_LOGROTATE_INACTIVE:-0}" == "1" ]]; then
+    exit 3
+  fi
+  if [[ "${unit}" == "fail2ban" && "${FAKE_FAIL2BAN_INACTIVE:-0}" == "1" ]]; then
     exit 3
   fi
   exit 0
@@ -167,7 +181,17 @@ while (( index < ${#args[@]} )); do
 done
 subcommand="${args[index]:-}"
 index=$((index + 1))
-path="${args[index]:-}"
+path=""
+while (( index < ${#args[@]} )); do
+  case "${args[index]}" in
+    --include) index=$((index + 2)) ;;
+    --*) index=$((index + 1)) ;;
+    *)
+      path="${args[index]}"
+      break
+      ;;
+  esac
+done
 environment="${path##*/}"
 mode_variable="FAKE_RCLONE_MODE_${environment^^}"
 mode="${!mode_variable:-ok}"
@@ -175,12 +199,17 @@ if [[ "${subcommand}" != "lsl" ]]; then
   echo "fake rclone: unsupported subcommand ${subcommand}" >&2
   exit 1
 fi
+size=42
 case "${mode}" in
   fail)
     echo "fake rclone: forced failure" >&2
     exit 1
     ;;
   empty) exit 0 ;;
+  zero)
+    size=0
+    modified="$(date -u -d '-2 hours' '+%Y-%m-%d %H:%M:%S.000000000')"
+    ;;
   old) modified="$(date -u -d '-30 hours' '+%Y-%m-%d %H:%M:%S.000000000')" ;;
   fresh | ok) modified="$(date -u -d '-2 hours' '+%Y-%m-%d %H:%M:%S.000000000')" ;;
   *)
@@ -188,18 +217,114 @@ case "${mode}" in
     exit 1
     ;;
 esac
-printf '42 %s goat-it-20260101T000000Z.archive.gz.age\n' "${modified}"
+printf '%s %s goat-it-20260101T000000Z.archive.gz.age\n' "${size}" "${modified}"
 FAKE
 
 cat > "${SANDBOX}/bin/df" <<'FAKE'
 #!/usr/bin/env bash
+echo "df $*" >> "${FAKE_DOCKER_LOG}"
+path="${!#}"
+device="/dev/fake"
+percent="${FAKE_DISK_PERCENT:-40}"
+if [[ "${FAKE_DF_DISTINCT:-0}" == "1" && "${path}" == "${GOAT_IT_DOCKER_ROOT:-}" ]]; then
+  device="/dev/fake2"
+  percent="${FAKE_DISK_PERCENT_DOCKER:-${percent}}"
+fi
 echo "Filesystem     1024-blocks      Used Available Capacity Mounted on"
-echo "/dev/fake        100000000  40000000  60000000       ${FAKE_DISK_PERCENT:-40}% /"
+echo "${device}        100000000  40000000  60000000       ${percent}% ${path}"
+FAKE
+
+cat > "${SANDBOX}/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+echo "curl $*" >> "${FAKE_DOCKER_LOG}"
+url="${!#}"
+code="200"
+case "${url}" in
+  *"admin.goat-it.fr"*) code="${FAKE_HTTP_ADMIN:-401}" ;;
+  *"api.goat-it.fr/health"*) code="${FAKE_HTTP_API:-200}" ;;
+  *"staging.goat-it.fr"*) code="${FAKE_HTTP_STAGING:-200}" ;;
+  *"goat-it.fr/"*) code="${FAKE_HTTP_APEX:-200}" ;;
+  http://127.0.0.1:*) code="200" ;;
+esac
+[[ "${FAKE_CURL_FAIL:-0}" == "1" ]] && exit 1
+for argument in "$@"; do
+  if [[ "${argument}" == "%{http_code}" ]]; then
+    printf '%s' "${code}"
+    exit 0
+  fi
+done
+exit 0
+FAKE
+
+cat > "${SANDBOX}/bin/sudo" <<'FAKE'
+#!/usr/bin/env bash
+echo "sudo $*" >> "${FAKE_DOCKER_LOG}"
+[[ "${FAKE_SUDO_OK:-1}" == "1" ]] || exit 1
+[[ "${1:-}" == "-n" ]] && shift
+exec "$@"
+FAKE
+
+cat > "${SANDBOX}/bin/fail2ban-client" <<'FAKE'
+#!/usr/bin/env bash
+echo "fail2ban-client $*" >> "${FAKE_DOCKER_LOG}"
+case "${1:-}" in
+  status)
+    if [[ "${FAKE_FAIL2BAN_MISSING:-0}" == "1" ]]; then
+      printf 'Status\n|- Number of jail:\t1\n`- Jail list:\tsshd\n'
+    else
+      printf 'Status\n|- Number of jail:\t2\n`- Jail list:\tnginx-admin-goat, sshd\n'
+    fi
+    exit 0
+    ;;
+  -t)
+    if [[ "${FAKE_FAIL2BAN_TEST_FAIL:-0}" == "1" ]]; then
+      echo "ERROR: test configuration failed" >&2
+      exit 255
+    fi
+    echo "OK: configuration test is successful"
+    exit 0
+    ;;
+esac
+exit 255
+FAKE
+
+cat > "${SANDBOX}/bin/timedatectl" <<'FAKE'
+#!/usr/bin/env bash
+echo "timedatectl $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "$*" == *"--property=Timezone"* ]]; then
+  echo "${FAKE_TIMEZONE:-Etc/UTC}"
+  exit 0
+fi
+exit 1
+FAKE
+
+cat > "${SANDBOX}/bin/apt-get" <<'FAKE'
+#!/usr/bin/env bash
+echo "apt-get $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "$*" == *"-s upgrade"* ]]; then
+  if [[ "${FAKE_APT_NGINX_UPDATE:-0}" == "1" ]]; then
+    echo "Inst nginx [1.22.1-9+deb12u11] (1.22.1-9+deb12u12 Debian:12.11/stable-security [amd64])"
+  fi
+  exit 0
+fi
+exit 1
+FAKE
+
+cat > "${SANDBOX}/bin/check-dns" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "${FAKE_DNS_FAIL:-0}" == "1" ]]; then
+  echo "fail A goat-it.fr: inconsistent"
+  exit 1
+fi
+echo "ok DNS"
+exit 0
 FAKE
 
 chmod +x "${SANDBOX}/bin/docker" "${SANDBOX}/bin/apt" "${SANDBOX}/bin/journalctl" \
   "${SANDBOX}/bin/systemctl" "${SANDBOX}/bin/ss" "${SANDBOX}/bin/logrotate" \
-  "${SANDBOX}/bin/openssl" "${SANDBOX}/bin/rclone" "${SANDBOX}/bin/df"
+  "${SANDBOX}/bin/openssl" "${SANDBOX}/bin/rclone" "${SANDBOX}/bin/df" \
+  "${SANDBOX}/bin/curl" "${SANDBOX}/bin/sudo" "${SANDBOX}/bin/fail2ban-client" \
+  "${SANDBOX}/bin/timedatectl" "${SANDBOX}/bin/apt-get" "${SANDBOX}/bin/check-dns"
 : > "${RCLONE_CONFIG}"
 
 cat > "${BACKUP_ENV}" <<ENV
@@ -209,6 +334,23 @@ OFFSITE_PATH=b2:test.invalid
 ENV
 chmod 600 "${BACKUP_ENV}"
 export GOAT_IT_BACKUP_ENV_FILE="${BACKUP_ENV}"
+
+# New-check fixtures: secret files, the disk paths, logs, fail2ban and the DNS seam.
+export GOAT_IT_DOCKER_ROOT="${SANDBOX}/docker"
+export GOAT_IT_NGINX_LOG_DIR="${SANDBOX}/nginx"
+export GOAT_IT_BTMP_FILE="${SANDBOX}/var-log-btmp"
+export GOAT_IT_FAIL2BAN_CONFIG_DIR="${SANDBOX}/fail2ban"
+export GOAT_IT_DNS_CHECK="${SANDBOX}/bin/check-dns"
+mkdir -p "${GOAT_IT_BACKUP_DIR}" "${GOAT_IT_DOCKER_ROOT}" "${GOAT_IT_NGINX_LOG_DIR}" \
+  "${GOAT_IT_FAIL2BAN_CONFIG_DIR}/jail.d"
+for secret in production.env preproduction.env rclone.conf; do
+  : > "${GOAT_IT_SECRETS_DIR}/${secret}"
+  chmod 600 "${GOAT_IT_SECRETS_DIR}/${secret}"
+done
+printf '[nginx-admin-goat]\nenabled = true\n' > "${GOAT_IT_FAIL2BAN_CONFIG_DIR}/jail.d/nginx-admin-goat.local"
+printf '[sshd]\nenabled = true\n' > "${GOAT_IT_FAIL2BAN_CONFIG_DIR}/jail.d/sshd-hardening.local"
+: > "${GOAT_IT_NGINX_LOG_DIR}/access.log"
+: > "${GOAT_IT_BTMP_FILE}"
 
 # Host-audit fixtures. Defaults are green; individual tests override one input at a time.
 export GOAT_IT_REBOOT_REQUIRED_FILE="${SANDBOX}/reboot-required"
@@ -241,13 +383,21 @@ assert_status 0 "${STATUS}" "passes when every check is green"
 assert_contains "${OUT}" "Operations audit" "prints a report title"
 assert_contains "${OUT}" "health-check production" "reports production health"
 assert_contains "${OUT}" "health-check preproduction" "reports preproduction health"
+assert_contains "${OUT}" "**public probe https://admin.goat-it.fr/** — HTTP 401" "reports the admin 401"
+assert_contains "${OUT}" "**public probe https://api.goat-it.fr/health** — HTTP 200" "reports the API health"
+assert_contains "${OUT}" "**public probe https://goat-it.fr/** — HTTP 200" "reports the apex"
+assert_contains "${OUT}" "**public probe https://staging.goat-it.fr/** — HTTP 200" "reports staging"
 assert_contains "${OUT}" "TLS goat-it.fr" "reports the certificate expiry"
 assert_contains "${OUT}" "TLS 1.0/1.1 refused" "reports the refused legacy protocols"
 assert_contains "${OUT}" "TLS 1.2 accepted" "reports TLS 1.2"
 assert_contains "${OUT}" "TLS 1.3 accepted" "reports TLS 1.3"
+assert_contains "${OUT}" "**DNS** — all expected records are consistent" "reports the DNS check"
 assert_contains "${OUT}" "off-site backup production" "reports the production off-site backup"
 assert_contains "${OUT}" "off-site backup preproduction" "reports the preproduction off-site backup"
-assert_contains "${OUT}" "disk /" "reports disk usage"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--include *.archive.gz.age" "filters the off-site archives"
+assert_contains "${OUT}" "**secret files** — production.env preproduction.env backup.env rclone.conf validated" "reports the secret files"
+assert_contains "${OUT}" "**fail2ban** — service active and jails loaded: nginx-admin-goat sshd" "reports fail2ban"
+assert_contains "${OUT}" "40% used on /dev/fake" "reports the disk usage per device"
 assert_contains "${OUT}" "**firewall** — ufw filtering is enabled" "reports the firewall"
 assert_contains "${OUT}" "**public listeners** — only 22/80/443, loopback and DHCP" "reports public listeners"
 assert_contains "${OUT}" "goat-it-api-production" "reports the production API restarts"
@@ -255,6 +405,9 @@ assert_contains "${OUT}" "goat-it-web-game-preproduction" "reports the preproduc
 assert_contains "${OUT}" "**swap** — active" "reports the active swap"
 assert_contains "${OUT}" "**memory pressure** — some avg10=0.00" "reports memory pressure"
 assert_contains "${OUT}" "**reboot required** — no pending reboot" "reports the pending reboot state"
+assert_contains "${OUT}" "**nginx package** — current" "reports the nginx package"
+assert_contains "${OUT}" "**timezone** — Etc/UTC" "reports the timezone"
+assert_contains "${OUT}" "**log ${GOAT_IT_BTMP_FILE}** — 0 MiB" "reports the btmp size"
 assert_contains "${OUT}" "**journald** — 500M used" "reports journald usage"
 assert_contains "${OUT}" "**logrotate** — timer active" "reports logrotate"
 assert_contains "${OUT}" "**logrotate btmp** — Goat It override present" "reports the btmp override"
@@ -279,18 +432,123 @@ assert_status 1 "${STATUS}" "fails when a check fails"
 assert_contains "${OUT}" "health-check production" "reports the failing production health check"
 assert_contains "${OUT}" "health-check preproduction" "reports the failing preproduction health check"
 assert_contains "${OUT}" "minimum 21" "fails a certificate under 21 days"
-assert_contains "${OUT}" "no object found" "fails when the off-site directory is empty"
-assert_contains "${OUT}" "95% used" "fails disk usage at 90% or more"
-assert_contains "${OUT}" "9 restart(s) (maximum 5)" "fails above the restart threshold"
+assert_contains "${OUT}" "no *.archive.gz.age object found" "fails when the off-site directory is empty"
+assert_contains "${OUT}" "95% used on /dev/fake" "fails disk usage at 90% or more"
+assert_contains "${OUT}" "9 restart(s), last start" "fails on a recent restart"
 assert_contains "${OUT}" "TLS 1.0/1.1 is still accepted" "fails when a legacy protocol is accepted"
 assert_contains "${OUT}" "### Details" "includes the command output of failing checks"
-assert_contains "${OUT}" '```text' "fences the command output in the details section"
+assert_contains "${OUT}" '````text' "fences the command output in the details section"
 
 echo "- warnings do not fail the audit"
 FAKE_DISK_PERCENT=85 run "${AUDIT}"
 assert_status 0 "${STATUS}" "warns between 80% and 90% disk usage"
-assert_contains "${OUT}" "85% used (warn at 80%)" "reports the disk warning"
+assert_contains "${OUT}" "85% used on /dev/fake (warn at 80%)" "reports the disk warning"
 assert_contains "${OUT}" "⚠️" "prints a warning marker"
+
+echo "- public probes"
+FAKE_HTTP_ADMIN=500 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails an unexpected admin status"
+assert_contains "${OUT}" "**public probe https://admin.goat-it.fr/** — HTTP 500 (expected 401)" "reports the unexpected status"
+FAKE_HTTP_STAGING=302 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a staging redirect"
+assert_contains "${OUT}" "HTTP 302 (expected 200)" "reports the redirect"
+
+echo "- fail2ban"
+FAKE_FAIL2BAN_INACTIVE=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when fail2ban.service is inactive"
+assert_contains "${OUT}" "fail2ban.service is not active" "reports the inactive service"
+FAKE_SUDO_OK=0 run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when sudo is unavailable and the configuration is valid"
+assert_contains "${OUT}" "runtime jail state unverified without sudo" "reports the unverified runtime state"
+FAKE_SUDO_OK=0 FAKE_FAIL2BAN_TEST_FAIL=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a broken fail2ban configuration without sudo"
+assert_contains "${OUT}" "configuration test failed" "reports the broken configuration"
+mv "${GOAT_IT_FAIL2BAN_CONFIG_DIR}/jail.d/nginx-admin-goat.local" "${SANDBOX}/nginx-admin-goat.local.saved"
+FAKE_SUDO_OK=0 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a missing jail definition without sudo"
+assert_contains "${OUT}" "missing jail definition(s): nginx-admin-goat" "reports the missing jail definition"
+mv "${SANDBOX}/nginx-admin-goat.local.saved" "${GOAT_IT_FAIL2BAN_CONFIG_DIR}/jail.d/nginx-admin-goat.local"
+FAKE_FAIL2BAN_MISSING=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a missing runtime jail"
+assert_contains "${OUT}" "missing jail(s): nginx-admin-goat" "reports the missing runtime jail"
+
+echo "- secret files"
+chmod 644 "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a world-readable secret file"
+assert_contains "${OUT}" "**secret production.env** — mode 644 (expected 600 or 400)" "reports the secret mode"
+chmod 600 "${GOAT_IT_SECRETS_DIR}/production.env"
+mv "${GOAT_IT_SECRETS_DIR}/rclone.conf" "${SANDBOX}/rclone.conf.saved"
+ln -s "${SANDBOX}/rclone.conf" "${GOAT_IT_SECRETS_DIR}/rclone.conf"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a symlinked secret file"
+assert_contains "${OUT}" "**secret rclone.conf** — symlink refused" "reports the symlink"
+rm "${GOAT_IT_SECRETS_DIR}/rclone.conf"
+mv "${SANDBOX}/rclone.conf.saved" "${GOAT_IT_SECRETS_DIR}/rclone.conf"
+chown nobody "${GOAT_IT_SECRETS_DIR}/preproduction.env"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a secret file owned by another user"
+assert_contains "${OUT}" "**secret preproduction.env** — owned by nobody" "reports the secret owner"
+chown root "${GOAT_IT_SECRETS_DIR}/preproduction.env"
+chmod 770 "${GOAT_IT_SECRETS_DIR}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a group-writable secrets directory"
+assert_contains "${OUT}" "directory mode 770 (group/other writable)" "reports the directory mode"
+chmod 700 "${GOAT_IT_SECRETS_DIR}"
+mv "${GOAT_IT_SECRETS_DIR}/production.env" "${SANDBOX}/production.env.saved"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a missing secret file"
+assert_contains "${OUT}" "**secret production.env** — missing or unreadable" "reports the missing secret"
+mv "${SANDBOX}/production.env.saved" "${GOAT_IT_SECRETS_DIR}/production.env"
+
+echo "- host hygiene"
+FAKE_APT_NGINX_UPDATE=1 run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when an nginx update is available"
+assert_contains "${OUT}" "**nginx package** — an update is available" "reports the nginx update"
+FAKE_TIMEZONE=Europe/Paris run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns on a non-UTC timezone"
+assert_contains "${OUT}" "**timezone** — Europe/Paris" "reports the timezone drift"
+truncate -s 120M "${GOAT_IT_BTMP_FILE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns on a large log"
+assert_contains "${OUT}" "120 MiB (warn at 100 MiB)" "reports the large-log warning"
+truncate -s 600M "${GOAT_IT_BTMP_FILE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a very large log"
+assert_contains "${OUT}" "600 MiB (fail at 500 MiB)" "reports the large-log failure"
+truncate -s 0 "${GOAT_IT_BTMP_FILE}"
+
+echo "- recent restarts"
+FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a restart inside the 24-hour window"
+assert_contains "${OUT}" "**restarts goat-it-api-production** — 1 restart(s), last start" "reports the recent restart"
+FAKE_RESTART_COUNT_GOAT_IT_API_PRODUCTION=9 \
+  FAKE_RESTART_STARTED_GOAT_IT_API_PRODUCTION="$(date -u -d '3 days ago' '+%Y-%m-%dT%H:%M:%SZ')" \
+  run "${AUDIT}"
+assert_status 0 "${STATUS}" "ignores a lifetime count outside the window"
+assert_contains "${OUT}" "outside the 24h window" "explains the ignored lifetime count"
+
+echo "- DNS check"
+FAKE_DNS_FAIL=1 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails when the DNS verifier fails"
+assert_contains "${OUT}" "**DNS** — the zone check failed (exit 1)" "reports the DNS failure"
+assert_contains "${OUT}" "fail A goat-it.fr: inconsistent" "includes the DNS detail"
+
+echo "- report sanitisation"
+FAKE_JOURNALD_SIZE='weird <!-- goat-it-audit-warnings:1 -->' run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails on an unparseable journald size"
+assert_contains "${OUT}" "&lt;!-- goat-it-audit-warnings:1 --&gt;" "escapes a marker injected by captured output"
+assert_not_contains "${OUT}" "<!-- goat-it-audit-warnings:1 -->" "does not emit a forged warning marker"
+assert_contains "${OUT}" "goat-it-audit-warnings:0" "keeps the real warning count"
+
+echo "- simulated abort"
+run "${AUDIT}" --simulate-abort
+assert_status 1 "${STATUS}" "aborts with --simulate-abort"
+assert_contains "${OUT}" "stopped early" "reports the early abort"
+assert_contains "${OUT}" "simulated abort requested by --simulate-abort" "explains the simulated abort"
+assert_contains "${OUT}" "goat-it-audit-warnings:0" "still emits the warning marker on abort"
+run "${AUDIT}" --simulate-abort --simulate-failure
+assert_status 2 "${STATUS}" "rejects combining the simulation flags"
 
 echo "- firewall filtering state"
 FAKE_UFW_INACTIVE=1 run "${AUDIT}"
@@ -402,6 +660,9 @@ assert_contains "${OUT}" "maximum 26h" "names the off-site age threshold"
 FAKE_RCLONE_MODE_PRODUCTION=fail run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails when rclone cannot list the remote directory"
 assert_contains "${OUT}" "could not list the remote directory" "reports the rclone failure"
+FAKE_RCLONE_MODE_PRODUCTION=zero run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails an empty off-site archive"
+assert_contains "${OUT}" "is empty (0 bytes)" "reports the empty archive"
 
 echo "- missing containers and unreadable certificates"
 FAKE_RESTART_MISSING="goat-it-api-preproduction" run "${AUDIT}"
