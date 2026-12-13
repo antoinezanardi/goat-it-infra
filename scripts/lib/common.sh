@@ -115,34 +115,59 @@ file_owner() {
   stat -c '%U' "$1" 2>/dev/null || stat -f '%Su' "$1"
 }
 
-# Fail closed: the secrets file must be a regular file, mode 600/400, owned by the caller,
-# inside a directory that group/other cannot write to.
-require_secret_file() {
-  local file="$1" mode owner dir_mode basename
-  basename="$(basename -- "${file}")"
+# Read-only validation shared by require_secret_file and the nightly audit. Prints a reason on
+# failure (missing-or-unreadable, symlink, mode=<mode>, owner=<owner>, directory-mode=<mode>,
+# directory-mode-unreadable) and never opens the file, so a read-only caller can report mode and
+# owner without contents or an audit-history write.
+secret_file_problem() {
+  local file="$1" mode owner dir_mode
   [[ -f "${file}" && -r "${file}" ]] || {
-    reject_audit "insecure-secrets" "file=${basename} detail=missing-or-unreadable"
-    die "Missing or unreadable environment file: ${file}"
+    printf 'missing-or-unreadable'
+    return 1
   }
   [[ ! -L "${file}" ]] || {
-    reject_audit "insecure-secrets" "file=${basename} detail=symlink"
-    die "Refusing to read a symlinked environment file: ${file}"
+    printf 'symlink'
+    return 1
   }
   mode="$(file_mode "${file}")"
   if [[ "${mode}" != "600" && "${mode}" != "400" ]]; then
-    reject_audit "insecure-secrets" "file=${basename} detail=mode"
-    die "${file} has mode ${mode}; expected 600 (run: chmod 600 ${file})"
+    printf 'mode=%s' "${mode}"
+    return 1
   fi
   owner="$(file_owner "${file}")"
   if [[ "${owner}" != "$(id -un)" ]]; then
-    reject_audit "insecure-secrets" "file=${basename} detail=owner"
-    die "${file} is owned by ${owner}; expected $(id -un)"
+    printf 'owner=%s' "${owner}"
+    return 1
   fi
-  dir_mode="$(file_mode "$(dirname -- "${file}")")"
+  # The helper runs in a conditional, where errexit is suppressed: fail closed explicitly when the
+  # directory metadata cannot be read or is not a valid mode.
+  if ! dir_mode="$(file_mode "$(dirname -- "${file}")")" || [[ ! "${dir_mode}" =~ ^[0-7]{3,4}$ ]]; then
+    printf 'directory-mode-unreadable'
+    return 1
+  fi
   if (( (8#${dir_mode}) & 8#022 )); then
-    reject_audit "insecure-secrets" "file=${basename} detail=directory-mode"
-    die "$(dirname -- "${file}") has mode ${dir_mode}; group/other must not be able to write (use 700)"
+    printf 'directory-mode=%s' "${dir_mode}"
+    return 1
   fi
+}
+
+# Fail closed: the secrets file must be a regular file, mode 600/400, owned by the caller,
+# inside a directory that group/other cannot write to.
+require_secret_file() {
+  local file="$1" problem basename
+  basename="$(basename -- "${file}")"
+  if problem="$(secret_file_problem "${file}")"; then
+    return 0
+  fi
+  reject_audit "insecure-secrets" "file=${basename} detail=${problem%%=*}"
+  case "${problem}" in
+    missing-or-unreadable) die "Missing or unreadable environment file: ${file}" ;;
+    symlink) die "Refusing to read a symlinked environment file: ${file}" ;;
+    mode=*) die "${file} has mode ${problem#mode=}; expected 600 (run: chmod 600 ${file})" ;;
+    owner=*) die "${file} is owned by ${problem#owner=}; expected $(id -un)" ;;
+    directory-mode=*) die "$(dirname -- "${file}") has mode ${problem#directory-mode=}; group/other must not be able to write (use 700)" ;;
+    *) die "${file} is not usable as a secret file (${problem})" ;;
+  esac
 }
 
 # Returns the content of a quoted env-file value. The closing quote is the first unescaped one, so

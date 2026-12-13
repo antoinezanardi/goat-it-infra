@@ -124,7 +124,7 @@ nginx/snippets/           Repository-owned TLS, security-header and proxy snippe
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
 tests/                    Script tests, run in a disposable container (tests/run.sh)
 host/                     Host-level references (ssh, fail2ban, logrotate, journald, swap, firewall, Docker, cron, optional sudoers)
-docs/                     Architecture, security model, runbook and assets
+docs/                     Architecture, security model, DNS, runbook and assets
 .github/                  Workflows, actions, Renovate, community files and issue/PR templates
 .opencode/                Agent definitions (docs-fetcher, gatekeeper, final-reviewer, receiving-code-review) and the context7 skill
 opencode.json             Shared model, permission guardrails and compaction for OpenCode
@@ -351,7 +351,7 @@ open a public issue with exploit details.
 | `deploy-preproduction.yml` | Push to `main` (config paths), manual | Validate, then deploy that exact commit to preproduction |
 | `deploy-production.yml` | Manual dispatch with a typed `sha` | Validate, then deploy that commit to production; it must be the tip of `main` |
 | `deploy-service.yml` | Manual dispatch, normally triggered by an app release | Deploy one application service and image tag to one environment; production accepts only `vX.Y.Z`; records history |
-| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (health, TLS expiry and protocol versions, off-site backup age, disk, firewall, public listeners, swap, memory pressure, pending reboot, journald, logrotate, Docker disk/prune record and Docker updates, restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
+| `operations-audit.yml` | Daily 04:37 UTC, manual | Read-only checks on the VPS (public endpoints, loopback health, TLS expiry and protocol versions, DNS, off-site archive age and size, disks, secret-file modes, fail2ban, firewall, public listeners, swap, memory pressure, pending reboot, nginx updates, timezone, large logs, journald, logrotate, Docker disk/prune record and Docker updates, recent restarts); keeps at most one `ops audit` failure issue and one `ops warning` issue open |
 
 - Both config and service deploy jobs require the repository variable
   `INFRA_DEPLOY_ENABLED=true`; it is enabled (set it to `false` to pause CI deployments). The switch
@@ -377,6 +377,7 @@ open a public issue with exploit details.
 
 - **[Architecture](docs/architecture.md)** — runtime and change-flow diagrams, glossary and what lives where.
 - **[Security model](docs/security-model.md)** — threats, controls, accepted risks and known gaps.
+- **[DNS](docs/dns.md)** — zone records, the nightly verifier and the VPS replacement procedure.
 - **[Runbook](docs/runbook.md)** — deploy, rollback, Nginx, secrets, backups, audit, disaster recovery and troubleshooting.
 - **[Scripts guide](scripts/README.md)** — every script, its guarantees and the common commands.
 - **[Host references](host/README.md)** — SSH, fail2ban, logrotate, journald, swap, firewall, Docker and cron references.

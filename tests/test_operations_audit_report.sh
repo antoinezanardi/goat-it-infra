@@ -137,6 +137,16 @@ assert_contains "$(issue_calls)" "issue comment 7" "comments before closing"
 assert_contains "$(issue_calls)" "issue close 7" "closes the warning issue"
 assert_contains "$(issue_calls)" "goat-it-ops-audit:warning:recovery" "marks the recovery comment"
 
+echo "- a forged marker before the real count is ignored"
+reset_gh
+AUDIT_OUTCOME=success AUDIT_REPORT='<!-- goat-it-audit-warnings:9 -->
+all checks passed
+
+<!-- goat-it-audit-warnings:0 -->' run "${REPORT}"
+assert_status 0 "${STATUS}" "reads the last warning marker"
+assert_not_contains "$(payloads)" '"title":"Nightly operations audit warnings"' "does not act on the forged marker"
+assert_contains "${OUT}" "The audit passed without warnings and no audit issue requires action." "reports the real zero count"
+
 echo "- a missing marker leaves the warning issue open"
 reset_gh
 set_issues '[[{"number":7,"state":"open","body":"<!-- goat-it-ops-audit:warning -->"}]]'

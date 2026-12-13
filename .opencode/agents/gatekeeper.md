@@ -228,7 +228,8 @@ overall status as FAIL unless the user explicitly waives that gate.
   secret variables are placeholders only and `CORS_ORIGIN` carries the public origin; update
   `scripts/check-env-examples.sh` only for a new secret placeholder.
 - **Docs:** when a fix changes behavior, update `README.md`, `docs/runbook.md`,
-  `scripts/README.md`, `docs/architecture.md` or `docs/security-model.md` as applicable. Thresholds
+  `scripts/README.md`, `docs/architecture.md`, `docs/security-model.md` or `docs/dns.md` as
+  applicable. Thresholds
   in `scripts/operations-audit.sh` and `docs/runbook.md` change together, including the failure and
   warning issue paths.
 

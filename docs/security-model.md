@@ -25,6 +25,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A broken Nginx config is applied | `nginx -t` on the real vhosts and shared snippets in CI; `apply-nginx.sh` installs the snippets before the vhosts, tests before reload, restores with `cp -a` and reloads only if the restored configuration passes `nginx -t` (covered by a regression test) |
 | A client spoofs its address or Host, or an nginx-generated response lacks security headers | Every managed vhost overwrites `X-Forwarded-For` with `$remote_addr`, pins the upstream `Host` and includes the shared header snippet with `always`; `Permissions-Policy` is set per vhost so the applications keep their capabilities; `server_tokens off` removes the version; `goat-it.fr` is the explicit `:443` default server, enforced by the guard |
 | TLS policy drifts or is silently weakened | `nginx/snippets/goat-it-tls.conf` owns TLS 1.2/1.3, the ECDSA cipher list, session tickets off and no OCSP/DHE; CI parses the real snippet and the nightly audit probes TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance |
+| DNS points elsewhere, a CA issues without authorisation, or mail is spoofed | `scripts/check-dns.sh` (nightly audit) requires the managed names to resolve to one address, no AAAA, a DNSSEC DS record, a CAA record that allows only Let's Encrypt, and MX/SPF/DMARC on the zone; [dns.md](dns.md) records the zone and the replacement procedure |
 | An unreviewed or stale commit is deployed | Every deploy names an explicit commit that must be on `origin/main`; config deploys to production additionally require the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS); service deploys require `--require-tip` in the broker |
 | A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production config deploys are a manual dispatch with a typed SHA, production service deploys are release-driven and only accept `vX.Y.Z`, and both use the 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
 | Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited. The broker passes the deploy-lock descriptor to its direct workers so the lock survives a broker exit; only the deploy lock is bypassed, so the per-environment backup lock still serialises backups |
@@ -184,6 +185,7 @@ elif grep -qE 'tlsv1 alert protocol version|SSL alert number 70' <<< "${output}"
 else
   echo legacy-tls-probe-inconclusive
 fi
+./scripts/check-dns.sh                     # names agree; DS, CAA, MX, SPF and DMARC present
 ```
 
 The production wait timer and the fork-PR approval setting live in GitHub, not on the VPS; verify

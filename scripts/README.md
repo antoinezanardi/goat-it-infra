@@ -12,7 +12,8 @@ All scripts assume the server layout described in the [repository README](../REA
 | `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; requires `--require-tip` for production; audits the caller correlation ID and every rejection; used by the broker workflows |
 | `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment; reports `unknown` when no segment exists |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
-| `operations-audit.sh` | Nightly read-only audit: health, certificate expiry, TLS protocol versions, off-site backups, disk, UFW filtering state, public listeners, swap, memory pressure, reboot age, journald, logrotate, Docker disk/prune/updates and container restarts; prints a markdown report and exits 1 on failure (`--simulate-failure` and `--simulate-warning` test the issue paths) |
+| `check-dns.sh` | Read-only DNS verifier for the managed names: one address, no AAAA, the staging CNAME, DS, CAA (Let's Encrypt only), MX, SPF and DMARC; used by the nightly audit and `make dns` |
+| `operations-audit.sh` | Nightly read-only audit: public endpoints, loopback health, certificate expiry, TLS protocol versions, DNS, off-site archives, disks, secret-file modes, fail2ban, UFW, public listeners, swap, memory pressure, reboot age, nginx updates, timezone, large logs, journald, logrotate, Docker disk/prune/updates and recent restarts; prints a markdown report and exits 1 on failure (`--simulate-failure`, `--simulate-warning` and `--simulate-abort` test the issue and early-abort paths) |
 | `report-operations-audit.sh` | CI helper: maintain the `ops audit` and `ops warning` issues from one audit run (markers, reopen/close, maintainer comment and retry); called by `.github/workflows/operations-audit.yml` |
 | `sync-checkout.sh` | Hard-reset the server checkout to `origin/main`, or to an explicit commit that is on `main` (`--require-tip` for production); takes the deploy lock unless called by `deploy-broker.sh` |
 | `fetch-pr-review-threads.sh` | Developer helper: read one pull request's review threads (resolved and unresolved) through a fixed read-only GraphQL query, with pagination for a thread's comments |
@@ -56,12 +57,14 @@ and is used by the `receiving-code-review` agent.
 
 `scripts/operations-audit.sh` is the read-only audit behind
 `.github/workflows/operations-audit.yml`. It shares `backup.env` loading with `backup-mongodb.sh`
-(allow-list in `lib/common.sh`) and checks, per environment: health, the `goat-it.fr` certificate
-(21-day minimum), TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance, the newest Backblaze B2 object
-(26-hour maximum), root disk usage (warn at 80%, fail at 90%), UFW filtering state, public
-listeners, the six application containers' restart counts
-(fail above 5), swap, memory pressure, pending reboot age, journald usage, logrotate, dangling Docker
-objects, the Docker prune record and Docker/containerd package updates. A failed check makes the
+(allow-list in `lib/common.sh`) and checks public endpoints, per-environment loopback health, the
+`goat-it.fr` certificate (21-day minimum), TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance, the DNS
+zone, the newest Backblaze B2 encrypted archive (26-hour maximum and non-zero size), the disk usage
+of `/`, the backup root and `/var/lib/docker`, the mode and owner of the secret files, fail2ban,
+UFW filtering state, public listeners, swap, memory pressure, pending reboot age, nginx package
+updates, the timezone, large logs, journald usage, logrotate, dangling Docker objects, the Docker
+prune record, Docker/containerd package updates and recent application restarts. Captured output is
+HTML-escaped and fenced before it reaches a public issue. A failed check makes the
 script exit 1 and `report-operations-audit.sh` keeps at most one `ops audit` failure issue open until
 a run passes; warnings make it keep at most one assigned `ops warning` issue open until a run whose
 report has no warnings. The report ends with `<!-- goat-it-audit-warnings:N -->`; the reporting script

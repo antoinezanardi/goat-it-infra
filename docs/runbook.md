@@ -813,24 +813,35 @@ issue with the `goat-it-shepherd` App token (issues only).
 | Check | Passes when | Warns when | Fails when |
 | --- | --- | --- | --- |
 | Health | `health-check.sh <environment> all` exits 0 for both environments | — | any endpoint does not answer |
+| Public endpoints | the admin answers 401, the API `/health` 200, the apex and staging 200 | — | a probe cannot connect or answers another status |
 | TLS | `goat-it.fr` expires in 21 days or more | — | the certificate expires sooner, is unreadable, or the handshake fails |
 | TLS protocols | TLS 1.0/1.1 is refused and TLS 1.2/1.3 succeed | — | a legacy protocol is accepted, a current protocol is refused, or the local client cannot probe |
-| Off-site backup | the newest B2 object per environment is at most 26 hours old | — | the directory is empty, listing fails, or the newest object is older |
-| Disk | `/` is under 80% used | 80-89% used | 90% or more used |
+| DNS | `scripts/check-dns.sh` exits 0: the managed names agree, no AAAA is published, and DS/CAA/MX/SPF/DMARC are present | — | a query fails, a name disagrees, an AAAA appears, or a required record is missing or wrong |
+| Off-site backup | the newest B2 `*.archive.gz.age` object per environment is at most 26 hours old and non-empty | — | the directory is empty, listing fails, the newest archive is empty or older |
+| Disks | `/`, the backup root and `/var/lib/docker` are under 80% used, de-duplicated by device | 80-89% used | 90% or more used |
+| Secret files | `production.env`, `preproduction.env`, `backup.env` and `rclone.conf` are regular files, mode 600/400, owned by `debian`, in a non-group/world-writable directory | — | a file is missing, symlinked, has another mode or owner, its directory is writable, or its directory mode cannot be read |
+| fail2ban | the service is active and `nginx-admin-goat` and `sshd` are loaded | the runtime state cannot be read without sudo, but the configuration and jail files are valid | the service is inactive, a jail is missing, or the configuration test fails |
 | Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
 | Public listeners | only 22/80/443 and loopback/DHCP sockets listen | — | any other public socket listens |
 | Swap | at least one swap device is active | — | no active swap device |
 | Memory pressure | `some avg10` under 10% and `full avg10` under 1% | `some avg10` at least 10% or `full avg10` at least 1% | `some avg10` at least 50% or `full avg10` at least 10% |
 | Pending reboot | no `/var/run/reboot-required` or younger than 7 days | pending for 7-13 days | pending for 14 days or more |
+| Nginx package | no `nginx`/`libnginx-*` upgrade is pending | an upgrade is pending | — |
+| Timezone | `timedatectl` reports `UTC` or `Etc/UTC` | another timezone | — |
+| Large logs | every `btmp` and nginx log is under 100 MiB | 100-499 MiB | 500 MiB or more, or the nginx log directory is missing or unsearchable |
 | Journald | `journalctl --disk-usage` under 600M | 600M or more | 1G or more |
 | Logrotate | `logrotate.timer` active, `logrotate -d` exits 0 and the btmp override is present | the btmp override is missing | the timer is inactive or the configuration fails |
 | Docker disk | under 50 dangling images and 200 dangling volumes | 50/200 or more | 150/500 or more |
 | Docker prune | the last completed run is at most 192 hours old | no record or older than 192 hours | — |
 | Docker updates | no Docker, containerd, compose or buildx package is upgradable | any is upgradable | — |
-| Restarts | the six app containers restarted 5 times or fewer | — | more than 5 (usually a crash loop) |
+| Restarts | every app container has no restart recorded, or its last start is older than 24 hours | — | `RestartCount` is above zero and the container started in the last 24 hours; a deploy recreates containers with a zero count, so it stays green |
 
 The 26-hour off-site window covers the daily 03:15/03:20 UTC backup plus the two-hour healthchecks.io
 grace: a single missed backup fails the next audit instead of waiting for the dead-man's switch.
+
+A planned reboot gives every container a fresh `State.StartedAt`; a restart-policy restart in that
+window has a non-zero `RestartCount`, so the restart check fails for up to 24 hours after a reboot
+that restarted a container. A deploy recreates containers with a zero count and stays green.
 
 A failed run creates, updates or reopens one issue labeled `ops audit` (marker
 `<!-- goat-it-ops-audit -->`) with the report and the run URL. A failed run also closes an open
@@ -851,14 +862,35 @@ together. To exercise the alert paths without touching a threshold:
 # From GitHub: Actions > Nightly Operations Audit > Run workflow
 #   simulate_failure = true  -> failure issue
 #   simulate_warning = true  -> warning issue
+#   simulate_abort = true    -> early-abort report path
 /home/debian/goat-it-infra/scripts/operations-audit.sh --simulate-failure
 /home/debian/goat-it-infra/scripts/operations-audit.sh --simulate-warning
+/home/debian/goat-it-infra/scripts/operations-audit.sh --simulate-abort
 ```
 
 `--simulate-failure` adds one deterministic failed check (exit 1); `--simulate-warning` adds one
-deterministic warning (exit 0). Both leave every real threshold unchanged and cannot be combined.
-When `backup.env` is missing or unsafe the audit fails closed and reports why in the issue's details
-section.
+deterministic warning (exit 0); `--simulate-abort` stops the script after the report trap and before
+the checks, so the "stopped early" report path is exercised (exit 1). All three leave every real
+threshold unchanged and cannot be combined. When `backup.env` is missing or unsafe the audit fails
+closed and reports why in the issue's details section.
+
+Captured command output is HTML-escaped and fenced with four backticks before it reaches the issue,
+so a log line cannot forge the `<!-- goat-it-audit-warnings:N -->` count the reporting script reads.
+
+### DNS records
+
+The zone, its records and the replacement procedure live in [dns.md](dns.md). The nightly audit runs
+`scripts/check-dns.sh`; run the same check after a panel change, from a workstation and from the VPS:
+
+```bash
+./scripts/check-dns.sh
+make dns
+```
+
+A restrictive CAA record that excludes Let's Encrypt breaks the next renewal, not the current
+certificate; a missing CAA record does not restrict issuance, but the nightly verifier fails until
+the policy is published. `_dmarc.goat-it.fr` starts at `p=none` and receives reports at
+`dmarc@goat-it.fr`.
 
 ## 9. Disaster recovery
 
@@ -875,7 +907,8 @@ API image.
 2. Install Nginx, Certbot and the host maintenance references (journald, swap, logrotate, Docker
    pruning) from `host/`; apply the SSH hardening and both fail2ban jails from `host/ssh/` and
    `host/fail2ban/`.
-3. Point DNS at the new host and either restore `/etc/letsencrypt` from the off-server backup or
+3. Point DNS at the new host (records and TTL procedure in [dns.md](dns.md)) and either restore
+   `/etc/letsencrypt` from the off-server backup or
    issue the certificate **before** applying the vhosts. `certbot certonly --standalone` works on a
    fresh host; the webroot flow needs the vhosts, so reuse the existing lineage when possible.
 4. Clone this repository to `/home/debian/goat-it-infra` with the deploy key.
