@@ -15,6 +15,9 @@ STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
 
 readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid|(^|=)v0\.0\.0[[:space:]]*$'
 readonly PRODUCTION_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+# Mirrors the API's APP_ENV_SCHEMA (goat-it-api src/infrastructure/api/auth/constants).
+readonly API_KEY_HMAC_SECRET_MIN_LENGTH=32
+readonly API_KEY_MIN_LENGTH=24
 readonly APP_SERVICES=(api web-admin web-game)
 
 # Nginx files managed by scripts/apply-nginx.sh. A vhost name is also its canonical upstream Host.
@@ -74,6 +77,7 @@ load_environment() {
       API_PORT=9696
       WEB_ADMIN_PORT=3006
       WEB_GAME_PORT=3007
+      CORS_ORIGIN="https://goat-it.fr"
       VHOST_API="api.goat-it.fr"
       VHOST_WEB_ADMIN="admin.goat-it.fr"
       VHOST_WEB_GAME="goat-it.fr"
@@ -89,6 +93,7 @@ load_environment() {
       API_PORT=9494
       WEB_ADMIN_PORT=3004
       WEB_GAME_PORT=3005
+      CORS_ORIGIN="https://staging.goat-it.fr"
       VHOST_API="api.staging.goat-it.fr"
       VHOST_WEB_ADMIN="admin.staging.goat-it.fr"
       VHOST_WEB_GAME="staging.goat-it.fr"
@@ -140,18 +145,135 @@ require_secret_file() {
   fi
 }
 
-# Never prints values, only variable names.
+# Returns the content of a quoted env-file value. The closing quote is the first unescaped one, so
+# Compose's documented \" and \' escapes do not terminate the value; escapes stay as written.
+quoted_env_value() { # value quote
+  local value="$1" quote="$2" content="" char escaped=0 i
+  for ((i = 1; i < ${#value}; i++)); do
+    char="${value:i:1}"
+    if (( escaped )); then
+      content+="${char}"
+      escaped=0
+    elif [[ "${char}" == "\\" ]]; then
+      content+="${char}"
+      escaped=1
+    elif [[ "${char}" == "${quote}" ]]; then
+      printf '%s' "${content}"
+      return 0
+    else
+      content+="${char}"
+    fi
+  done
+  return 1
+}
+
+# Trims an env-file value, drops an inline comment and strips one pair of matching quotes. Compose
+# only starts an inline comment at a space before `#`, and in a quoted value the comment must follow
+# the closing quote, so a quoted `#` stays part of the value. Never used to execute the file.
+env_value_clean() {
+  local value="$1" quoted
+  value="${value%$'\r'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ "${value}" == \"* ]]; then
+    quoted="$(quoted_env_value "${value}" '"')" || quoted="${value}"
+    value="${quoted}"
+  elif [[ "${value}" == \'* ]]; then
+    quoted="$(quoted_env_value "${value}" "'")" || quoted="${value}"
+    value="${quoted}"
+  elif [[ "${value}" == \#* ]]; then
+    value=""
+  else
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
+  printf '%s' "${value}"
+}
+
+# Reads the last KEY=value line of an env file without sourcing it. Supports `export KEY=value`;
+# the value is cleaned but never printed by the callers.
+env_file_value() {
+  local file="$1" key="$2" line value=""
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    if [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?${key}=(.*)$ ]]; then
+      value="${BASH_REMATCH[2]}"
+    fi
+  done < "${file}"
+  env_value_clean "${value}"
+}
+
+# Never prints values, only variable names. Handles quoted empty values, `export KEY=`, a value
+# followed by a comment, and quoted placeholders such as API_TAG="v0.0.0". Pass `allow-empty` for
+# the optional backup settings file, where a blank optional URL is legitimate.
 refuse_placeholders() {
-  local file="$1" keys
-  keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -i -E "${PLACEHOLDER_PATTERN}" | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
-  if [[ -n "${keys}" ]]; then
+  local file="$1" allow_empty="${2:-}" line key value keys="" empty_keys="" pattern_lower="${PLACEHOLDER_PATTERN,,}"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+    [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[2]}"
+    value="$(env_value_clean "${BASH_REMATCH[3]}")"
+    if [[ -z "${value}" ]]; then
+      [[ "${allow_empty}" == "allow-empty" ]] && continue
+      empty_keys+="${key}"$'\n'
+    elif [[ "${value,,}" =~ ${pattern_lower} ]]; then
+      keys+="${key}"$'\n'
+    fi
+  done < "${file}"
+
+  keys="$(printf '%s' "${keys}" | sort -u | tr '\n' ' ')"
+  if [[ -n "${keys// /}" ]]; then
     reject_audit "placeholder" "keys=${keys% }"
     die "${file} still contains example placeholder values for: ${keys}"
   fi
-  keys="$(grep -v '^[[:space:]]*#' "${file}" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*$' | cut -d= -f1 | sort -u | tr '\n' ' ' || true)"
-  if [[ -n "${keys}" ]]; then
-    reject_audit "empty-value" "keys=${keys% }"
-    die "${file} has empty values for: ${keys}"
+  empty_keys="$(printf '%s' "${empty_keys}" | sort -u | tr '\n' ' ')"
+  if [[ -n "${empty_keys// /}" ]]; then
+    reject_audit "empty-value" "keys=${empty_keys% }"
+    die "${file} has empty values for: ${empty_keys}"
+  fi
+}
+
+# Fail early instead of letting the API reject a weak or shared key at boot. The values never
+# reach the audit log or the terminal. Compose interpolates unquoted and double-quoted env-file
+# values, so an expression like ${GAME_API_KEY} would expand after this check: refuse it.
+validate_api_keys() {
+  local file="$1" hmac admin game entry
+  hmac="$(env_file_value "${file}" API_KEY_HMAC_SECRET)"
+  admin="$(env_file_value "${file}" ADMIN_API_KEY)"
+  game="$(env_file_value "${file}" GAME_API_KEY)"
+
+  for entry in "API_KEY_HMAC_SECRET=${hmac}" "ADMIN_API_KEY=${admin}" "GAME_API_KEY=${game}"; do
+    if [[ "${entry#*=}" == *'$'* ]]; then
+      reject_audit "api-key-not-literal" "key=${entry%%=*}"
+      die "${entry%%=*} must be a literal value: Compose interpolates unquoted and double-quoted env-file values (docs/runbook.md)"
+    fi
+  done
+  if (( ${#hmac} < API_KEY_HMAC_SECRET_MIN_LENGTH )); then
+    reject_audit "weak-api-key" "key=API_KEY_HMAC_SECRET"
+    die "API_KEY_HMAC_SECRET must be at least ${API_KEY_HMAC_SECRET_MIN_LENGTH} characters (README.md)"
+  fi
+  if (( ${#admin} < API_KEY_MIN_LENGTH )); then
+    reject_audit "weak-api-key" "key=ADMIN_API_KEY"
+    die "ADMIN_API_KEY must be at least ${API_KEY_MIN_LENGTH} characters (README.md)"
+  fi
+  if (( ${#game} < API_KEY_MIN_LENGTH )); then
+    reject_audit "weak-api-key" "key=GAME_API_KEY"
+    die "GAME_API_KEY must be at least ${API_KEY_MIN_LENGTH} characters (README.md)"
+  fi
+  if [[ "${admin}" == "${game}" ]]; then
+    reject_audit "equal-api-keys" "keys=ADMIN_API_KEY,GAME_API_KEY"
+    die "ADMIN_API_KEY and GAME_API_KEY must differ (README.md)"
+  fi
+}
+
+# The API accepts one origin or "*"; this stack uses the environment's public website origin.
+validate_cors_origin() {
+  local file="$1" origin
+  origin="$(env_file_value "${file}" CORS_ORIGIN)"
+  if [[ "${origin}" != "${CORS_ORIGIN}" ]]; then
+    reject_audit "invalid-cors-origin" "key=CORS_ORIGIN"
+    die "CORS_ORIGIN must be ${CORS_ORIGIN} in ${ENVIRONMENT} (README.md)"
   fi
 }
 
@@ -206,11 +328,11 @@ load_backup_env_settings() {
   if [[ -n "${GOAT_IT_BACKUP_ENV_FILE:-}" ]]; then
     [[ -r "${BACKUP_ENV_FILE}" ]] || die "GOAT_IT_BACKUP_ENV_FILE is not readable: ${BACKUP_ENV_FILE}"
     require_secret_file "${BACKUP_ENV_FILE}"
-    refuse_placeholders "${BACKUP_ENV_FILE}"
+    refuse_placeholders "${BACKUP_ENV_FILE}" allow-empty
     load_backup_env_file "${BACKUP_ENV_FILE}"
   elif [[ -e "${BACKUP_ENV_FILE}" ]]; then
     require_secret_file "${BACKUP_ENV_FILE}"
-    refuse_placeholders "${BACKUP_ENV_FILE}"
+    refuse_placeholders "${BACKUP_ENV_FILE}" allow-empty
     load_backup_env_file "${BACKUP_ENV_FILE}"
   fi
 }
@@ -270,9 +392,23 @@ audit() {
   syslog_note "$*"
 }
 
-# Builds the Compose command. The state file (deployed image tags) overrides the secrets file.
-build_compose_command() {
-  COMPOSE=(docker compose --env-file "${ENV_FILE}")
+# Builds the Compose command. The state file (deployed image tags) overrides the secrets file, and
+# the secrets file is the only source of the environment values: a variable exported by the caller
+# would win over --env-file during interpolation. The image tag of an explicit service deploy is
+# the single intended exception and is passed as the argument.
+build_compose_command() { # [tag variable exported by an explicit service deploy]
+  local preserve="${1:-}" key line
+  local -a unset_args=()
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    if [[ "${line}" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+      key="${BASH_REMATCH[2]}"
+      if [[ "${key}" != "${preserve}" ]]; then
+        unset_args+=(-u "${key}")
+      fi
+    fi
+  done < "${ENV_FILE}"
+  COMPOSE=(env "${unset_args[@]}" docker compose --env-file "${ENV_FILE}")
   if [[ -f "${STATE_FILE}" ]]; then
     COMPOSE+=(--env-file "${STATE_FILE}")
   fi

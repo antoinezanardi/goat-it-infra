@@ -11,6 +11,7 @@ guards: ## Repository guards and Compose validation
 	set -euo pipefail; scripts/check-tracked-env-files.sh
 	set -euo pipefail; scripts/check-env-examples.sh
 	set -euo pipefail; scripts/check-consistency.sh
+	set -euo pipefail; scripts/check-guards-negative.sh
 	set -euo pipefail; python3 scripts/check-workflow-run-expressions.py
 	set -euo pipefail; python3 scripts/check-workflow-deploy-guards.py
 	set -euo pipefail; docker compose -f compose/production/docker-compose.yml --env-file env/production.env.example config -q

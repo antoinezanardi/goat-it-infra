@@ -274,17 +274,20 @@ FAKE
 # at runtime and have no entropy, so secret scanners have nothing to flag. Production uses a
 # release-shaped tag: the deploy scripts refuse latest/develop there.
 write_secrets() { # environment [mode]
-  local file="${GOAT_IT_SECRETS_DIR}/$1.env" filler tag
+  local file="${GOAT_IT_SECRETS_DIR}/$1.env" filler tag cors
   filler="$(printf 'x%.0s' {1..40})"
   if [[ "$1" == "production" ]]; then
     tag="v1.0.0"
+    cors="https://goat-it.fr"
   else
     tag="develop"
+    cors="https://staging.goat-it.fr"
   fi
   cat > "${file}" <<ENV
 API_TAG=${tag}
 WEB_ADMIN_TAG=${tag}
 WEB_GAME_TAG=${tag}
+CORS_ORIGIN=${cors}
 API_KEY_HMAC_SECRET=${filler}
 ADMIN_API_KEY=${filler:0:30}a
 GAME_API_KEY=${filler:0:30}b

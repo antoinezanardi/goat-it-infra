@@ -182,8 +182,9 @@ those invariants, report it instead of forcing the fix.
 Run one target at a time so a failure can be attributed and fixed:
 
 1. **Guards:** `make guards`
-   - Tracked env files, env examples, Compose/Nginx/`scripts/lib/common.sh` consistency, workflow
-     `run:` expressions, the deploy-broker kill-switch guard and both Compose models.
+   - Tracked env files, env examples, Compose/Nginx/`scripts/lib/common.sh` consistency, the
+     negative guard test (`scripts/check-guards-negative.sh`), workflow `run:` expressions, the
+     deploy-broker kill-switch guard and both Compose models.
 2. **Lint:** `make lint`
    - ShellCheck on `scripts/`, `tests/`, `.githooks/` and `host/backup/`, then actionlint.
 3. **Nginx:** `make nginx`
@@ -223,8 +224,9 @@ overall status as FAIL unless the user explicitly waives that gate.
   does.
 - **Secrets:** a real finding is never allow-listed. Remove the value, tell the user to rotate it if
   it was real, and re-run the scan.
-- **Env examples:** keep `env/*.env.example` exactly the union of variables referenced by Compose,
-  with placeholders only; update `scripts/check-env-examples.sh` only for a new secret placeholder.
+- **Env examples:** keep `env/*.env.example` exactly the union of variables referenced by Compose;
+  secret variables are placeholders only and `CORS_ORIGIN` carries the public origin; update
+  `scripts/check-env-examples.sh` only for a new secret placeholder.
 - **Docs:** when a fix changes behavior, update `README.md`, `docs/runbook.md`,
   `scripts/README.md`, `docs/architecture.md` or `docs/security-model.md` as applicable. Thresholds
   in `scripts/operations-audit.sh` and `docs/runbook.md` change together, including the failure and

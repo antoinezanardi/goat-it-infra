@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # CI guard: turns the documented footguns into invariants across Compose, Nginx and the scripts.
-# Requires docker compose and jq. Uses the example env files, so it needs no secrets.
+# Requires docker compose, jq and awk. Uses the example env files, so it needs no secrets.
 
 # shellcheck source=lib/common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
@@ -57,9 +57,77 @@ for environment in production preproduction; do
   gateway="$(jq -r '[.networks[].ipam.config[0].gateway] | first' <<< "${rendered}")"
   [[ "${trust_proxy}" == "${gateway}" ]] || fail "${label}: TRUST_PROXY (${trust_proxy}) != network gateway (${gateway})"
 
-  # 5. Every service has bounded logs and cannot gain privileges.
-  unbounded="$(jq -r '.services | to_entries[] | select((.value.logging.options["max-size"] // "") == "" or ((.value.security_opt // []) | index("no-new-privileges:true")) == null) | .key' <<< "${rendered}")"
-  [[ -z "${unbounded}" ]] || fail "${label}: missing log limits or no-new-privileges on: ${unbounded}"
+  # 5. Every service has bounded logs, cannot gain privileges and declares the runtime profile.
+  profile_missing="$(jq -r '
+    .services | to_entries[] |
+    select(
+      ((.value.logging.options["max-size"] // "") == "") or
+      (((.value.security_opt // []) | index("no-new-privileges:true")) == null) or
+      ((((.value.mem_limit // "0") | tonumber) <= 0)) or
+      (((.value.cpus // 0) | tonumber) <= 0) or
+      (((.value.pids_limit // 0) | tonumber) <= 0) or
+      ((.value.init // false) != true) or
+      ((.value.stop_grace_period // "") == "")
+    ) | .key' <<< "${rendered}")"
+  [[ -z "${profile_missing}" ]] || fail "${label}: missing log limits, no-new-privileges, memory/cpu/pid limits, init or stop grace period on: ${profile_missing}"
+
+  # 5b. Application containers are unprivileged, read-only and only have a bounded /tmp tmpfs.
+  # Compose stores tmpfs.mode as the decimal value of the octal mode: 0o1777 == 1023.
+  app_profile="$(jq -r '
+    .services | to_entries[] | select(.key != "mongodb") |
+    select(
+      (.value.read_only != true) or
+      (.value.user != "1000:1000") or
+      (((.value.cap_drop // []) | index("ALL")) == null) or
+      (((.value.cap_add // []) | length) > 0) or
+      (([.value.volumes[]? | select(.type != "tmpfs" or .target != "/tmp")] | length) > 0) or
+      (([.value.volumes[]? | select(.type == "tmpfs" and .target == "/tmp" and .tmpfs.mode == 1023 and ((.tmpfs.size // "0") | tonumber) > 0)] | length) != 1)
+    ) | .key' <<< "${rendered}")"
+  [[ -z "${app_profile}" ]] || fail "${label}: app containers must be read-only, user 1000:1000, cap_drop ALL, without bind/named volumes and with one sized /tmp tmpfs (mode 0o1777): ${app_profile}"
+
+  # 5c. MongoDB starts unprivileged, needs no capability and only mounts its named data volume.
+  mongo_profile="$(jq -r '
+    .services.mongodb |
+    select(
+      (.user != "999:999") or
+      (.environment.HOME != "/tmp") or
+      (((.cap_drop // []) | index("ALL")) == null) or
+      (((.cap_add // []) | length) > 0) or
+      (([.volumes[]? | select(.type == "bind")] | length) > 0) or
+      (([.volumes[]? | select(.type == "volume" and .target == "/data/db")] | length) != 1) or
+      (([.command[]? | select(. == "--wiredTigerCacheSizeGB")] | length) != 1) or
+      (([.command[]? | select(. == "0.6")] | length) != 1)
+    ) | "mongodb"' <<< "${rendered}")"
+  [[ -z "${mongo_profile}" ]] || fail "${label}: mongodb must run as 999:999 with HOME=/tmp, cap_drop ALL, without cap_add or bind mounts, and with --wiredTigerCacheSizeGB 0.6"
+
+  # 5d. The API has an explicit heap cap and the environment's public CORS origin (never "*").
+  api_profile="$(jq -r --arg cors "${CORS_ORIGIN}" '
+    .services.api |
+    select(
+      ((((.environment.NODE_OPTIONS // "") | split(" ")) | index("--max-old-space-size=768")) == null) or
+      (.environment.CORS_ORIGIN != $cors)
+    ) | "api"' <<< "${rendered}")"
+  [[ -z "${api_profile}" ]] || fail "${label}: api needs NODE_OPTIONS=--max-old-space-size=768 and CORS_ORIGIN=${CORS_ORIGIN}"
+
+  # 5e. Production must never fall back to a mutable or literal tag. Each service's own image line
+  # is checked, so a token left in a comment or on another line cannot satisfy the guard.
+  if [[ "${environment}" == "production" ]]; then
+    production_compose="${REPO_ROOT}/compose/production/docker-compose.yml"
+    for pair in "api:API_TAG" "web-admin:WEB_ADMIN_TAG" "web-game:WEB_GAME_TAG"; do
+      service="${pair%%:*}"
+      tag_key="${pair##*:}"
+      image_line="$(awk -v svc="  ${service}:" '
+        $0 == svc { inside = 1; next }
+        inside && /^  [A-Za-z0-9_-]+:/ { inside = 0 }
+        inside && /^    image:/ { sub(/[[:space:]]#.*/, ""); print; exit }
+      ' "${production_compose}")"
+      [[ -n "${image_line}" ]] || fail "${label}: missing image line for ${service}"
+      [[ "${image_line}" == *"\${${tag_key}:?"* ]] \
+        || fail "${label}: ${tag_key} must be required with \${${tag_key}:?} on the ${service} image"
+      [[ "${image_line}" != *":latest"* && "${image_line}" != *":-latest"* ]] \
+        || fail "${label}: ${service} images must not use latest"
+    done
+  fi
 
   # 6. Every Nginx vhost proxies to the matching Compose port.
   for pair in "${VHOST_API}:${API_PORT}" "${VHOST_WEB_ADMIN}:${WEB_ADMIN_PORT}" "${VHOST_WEB_GAME}:${WEB_GAME_PORT}"; do

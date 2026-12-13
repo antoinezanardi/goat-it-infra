@@ -254,6 +254,14 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   host network/pid/ipc, added capabilities, or `/` and Docker-socket binds.
 - **MongoDB pin:** both Compose stacks pin the same `mongo:` tag and digest;
   `scripts/check-consistency.sh` fails on drift or a missing digest.
+- **Runtime profile:** every service declares memory/CPU/PID limits, `init` and a stop grace period;
+  app services are `read_only`, uid `1000:1000`, `cap_drop: [ALL]` and have one sized `/tmp` tmpfs
+  written as `mode: 0o1777` (the rendered mode is `1023`, i.e. octal 1777); MongoDB is `999:999` with
+  `HOME=/tmp`, `cap_drop: [ALL]`, no `cap_add` and an explicit 0.6 GiB WiredTiger cache.
+  `scripts/check-consistency.sh` and `scripts/check-guards-negative.sh` enforce it.
+- **Tags and CORS:** production requires the three image tags with `${VAR:?}` and has no `latest`
+  fallback; `CORS_ORIGIN` is the environment's public origin, never `*`, and the deploy scripts
+  compare it with the per-environment constant.
 - **Proxy trust:** `TRUST_PROXY` equals the Compose network gateway (`172.19.0.1` production,
   `172.18.0.1` preproduction), and the two environments keep different subnets.
 - **Forwarded headers:** every managed vhost deliberately overwrites `X-Forwarded-For` with
@@ -274,8 +282,9 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   only supply the CSP, Referrer-Policy and Permissions-Policy values. The CI guard and the host
   nginx 1.22.1 compatibility deny-list must stay green.
 - **Env examples:** `env/*.env.example` contains exactly the union of variables referenced by
-  `compose/*/docker-compose.yml`, with placeholders only. A new variable updates both examples, the
-  Compose files and `scripts/check-env-examples.sh` for a new secret placeholder.
+  `compose/*/docker-compose.yml`; secret variables are placeholders only, while `CORS_ORIGIN` carries
+  the environment's public origin. A new variable updates both examples, the Compose files and
+  `scripts/check-env-examples.sh` for a new secret placeholder.
 - **Host references:** `host/` files are references only; no script or workflow applies them.
 - **Audit thresholds:** thresholds at the top of `scripts/operations-audit.sh` and in
   `docs/runbook.md` change together; `--simulate-failure` and `--simulate-warning` keep working,
@@ -346,7 +355,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 ### 5. Security and the public repository
 
 - No secrets, real environment values, host addresses, private keys or production data.
-- No `.env` files tracked; env examples hold placeholders only.
+- No `.env` files tracked; env examples contain no secrets (secret variables are placeholders and
+  `CORS_ORIGIN` is the public origin).
 - gitleaks fixtures must not look like real secrets; never add an allow-list to silence a finding —
   fix the fixture with `CHANGE_ME`, `*.invalid` or runtime-generated values.
 - Deploy scripts never print values; the audit log holds variable names only.
@@ -393,7 +403,7 @@ could not verify is marked ⚠️ unverified.
 - [requirement 2]: ✅ | ❌ | ⚠️ [file:line]
 
 **Cross-file invariants:**
-- [ports / exposure / TRUST_PROXY / probes / vhosts / env examples / thresholds]: ✅ | ❌ | ⚠️ [file:line]
+- [ports / exposure / runtime profile / TRUST_PROXY / tags/CORS / probes / vhosts / env examples / thresholds]: ✅ | ❌ | ⚠️ [file:line]
 
 **Deploy model:**
 - [stack / service / broker / sync / backup+migrate / apply-nginx / restore]: ✅ | ❌ | ⚠️ [file:line]
@@ -427,6 +437,9 @@ holds:
 - a secret, real environment value, host address, private key or production data is added;
 - a published port is not `127.0.0.1`, MongoDB publishes a port, or a service gains privileged,
   host-namespace, capability or Docker-socket access;
+- the runtime profile is dropped or weakened (missing limits/init/stop grace, a writable app root,
+  a non-1000 app user, a missing `cap_drop: [ALL]`, a `/tmp` tmpfs not spelled `mode: 0o1777`,
+  MongoDB not `999:999` with `HOME=/tmp`, or a missing WiredTiger cache cap);
 - `TRUST_PROXY` no longer matches the network gateway, or both environments share a subnet;
 - a deploy path can run `down`, pull MongoDB, bypass the `origin/main`/tip guards, or break the
   lock, state-file, backup-before-migrate or rollback contract;

@@ -42,6 +42,8 @@ load_environment "${ENVIRONMENT_ARG}" || {
 [[ -f "${COMPOSE_FILE}" ]] || die "Missing Compose file: ${COMPOSE_FILE}"
 require_secret_file "${ENV_FILE}"
 refuse_placeholders "${ENV_FILE}"
+validate_api_keys "${ENV_FILE}"
+validate_cors_origin "${ENV_FILE}"
 ensure_state_dir
 acquire_lock "${STATE_DIR}/deploy.lock" "deploy-stack"
 build_compose_command

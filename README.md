@@ -74,7 +74,10 @@ is introduced, add it here and to both Compose stacks.
 
 At a glance: only host Nginx is exposed; every container port is published on `127.0.0.1` and
 MongoDB publishes nothing. The two environments have separate Compose projects, networks and
-MongoDB volumes.
+MongoDB volumes. Every service has explicit memory, CPU and PID limits. The app containers run
+non-root with a read-only root filesystem, `cap_drop: [ALL]` and a bounded `/tmp` tmpfs; MongoDB runs
+as uid 999 with `cap_drop: [ALL]` and an explicit WiredTiger cache. See the
+[security model](docs/security-model.md#container-runtime-limits).
 
 ```mermaid
 flowchart LR
@@ -115,7 +118,7 @@ The ports, container names and vhosts above are defined once in `scripts/lib/com
 
 ```text
 compose/                  Production and preproduction stacks
-env/                      Committed example files (placeholders only); real files live on the VPS
+env/                      Committed example files (no secrets; CORS origin is public); real files live on the VPS
 nginx/sites-available/    The six Goat It virtual hosts
 nginx/snippets/           Repository-owned TLS, security-header and proxy snippets
 scripts/                  Deploy, health-check, Nginx, backup tooling and CI guards (lib/ = shared helpers)
@@ -173,13 +176,16 @@ Real values live only on the VPS and in your password manager:
   `.gitignore`, the CI guards and the pre-commit hook all enforce this. Secret scanning and push
   protection are enabled, but they are a safety net, not a reason to be careless.
 - The scripts pass the file with `docker compose --env-file`; Compose uses `${VAR:?}` for every
-  required value, so a missing variable stops the deployment before any container is touched.
+  required value, so a missing variable stops the deployment before any container is touched. Any
+  inherited variable of the same name is cleared before Compose runs, so the file is the only source
+  (an explicit `deploy-service.sh` image tag is the one deliberate override).
 
 | Variable | Purpose |
 |---|---|
-| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below). Production only accepts `vX.Y.Z` release tags |
-| `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters) |
-| `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ) |
+| `API_TAG`, `WEB_ADMIN_TAG`, `WEB_GAME_TAG` | Image tags to run (an explicit tag deployed with `deploy-service.sh` takes precedence, see below). Production only accepts `vX.Y.Z` release tags and the production Compose file has no `latest` fallback |
+| `CORS_ORIGIN` | Public web origin allowed by the API CORS policy: `https://goat-it.fr` in production, `https://staging.goat-it.fr` in preproduction; `*` and the other environment's origin are refused |
+| `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters, checked before the deploy); must not contain `$` (Compose would interpolate it) |
+| `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ, checked before the deploy); must not contain `$` (Compose would interpolate them) |
 | `SENTRY_DSN` | API Sentry DSN |
 | `NUXT_PUBLIC_SENTRY_DSN` | Web-game Sentry DSN |
 

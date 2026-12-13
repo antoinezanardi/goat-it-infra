@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # CI guard: fail when a tracked file looks like it carries secrets or data.
-# Only env/*.env.example files (checked separately for placeholder-only values) may be tracked.
+# Only env/*.env.example files (checked separately for secret placeholders and the public CORS
+# origin) may be tracked.
 
 STATUS=0
 

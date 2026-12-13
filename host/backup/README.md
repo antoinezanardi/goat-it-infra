@@ -25,7 +25,8 @@ is best effort and does not fail the backup. A local-only backup never pings.
 Settings are read from `/home/debian/goat-it-secrets/backup.env` (mode `600`), which
 `backup-mongodb.sh` loads for cron, deploy-triggered and manual backups alike. Only the keys listed
 below are accepted; an unknown key, a placeholder value, or a mode other than `600`/`400` stops the
-backup before anything is uploaded.
+backup before anything is uploaded. A blank optional URL is allowed, so a disabled ping or off-site
+setting does not stop a local backup.
 
 ```
 GOAT_IT_BACKUP_POST_HOOK=/home/debian/goat-it-secrets/offsite-backup.sh
