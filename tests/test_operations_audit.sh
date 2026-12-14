@@ -304,6 +304,9 @@ cat > "${SANDBOX}/bin/iptables" <<'FAKE'
 #!/usr/bin/env bash
 echo "iptables $*" >> "${FAKE_DOCKER_LOG}"
 if [[ "$*" == *"-t nat -S DOCKER"* ]]; then
+  if [[ -n "${FAKE_API_UDP_DNAT:-}" ]]; then
+    echo "-A DOCKER -p udp -m udp --dport 9696 -j DNAT --to-destination ${FAKE_API_UDP_DNAT}"
+  fi
   echo "-A DOCKER -p tcp -m tcp --dport 9696 -j DNAT --to-destination ${FAKE_API_DNAT_PRODUCTION:-172.21.0.2:9696}"
   echo "-A DOCKER -p tcp -m tcp --dport 9494 -j DNAT --to-destination ${FAKE_API_DNAT_PREPRODUCTION:-172.22.0.2:9494}"
   exit 0
@@ -544,6 +547,9 @@ assert_contains "${OUT}" "targets 172.23.0.2, outside the edge network 172.21.0.
 FAKE_API_DNAT_PREPRODUCTION=172.24.0.2:9494 run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails a published port that targets the preproduction backend"
 assert_contains "${OUT}" "targets 172.24.0.2, outside the edge network 172.22.0.0/16" "names the wrong preproduction target"
+FAKE_API_UDP_DNAT=172.23.0.2:9696 run "${AUDIT}"
+assert_status 0 "${STATUS}" "ignores a UDP rule on the same port"
+assert_contains "${OUT}" "**proxy trust production** — published port 9696 targets the edge network 172.21.0.0/16" "reads the TCP API rule, not the earlier UDP rule"
 FAKE_SUDO_OK=0 run "${AUDIT}"
 assert_status 0 "${STATUS}" "warns when the NAT rules cannot be read without sudo"
 assert_contains "${OUT}" "cannot read the Docker NAT rules without sudo" "reports the unverified proxy target"

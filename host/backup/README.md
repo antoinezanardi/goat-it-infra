@@ -152,7 +152,8 @@ After the restore, remove the plaintext archive and sidecar from the trusted mac
 `restore-test.sh` verifies the sidecar's environment, size and sha256, restores into the
 `goat-it-restore-test` database inside a disposable container (no network, tmpfs data), compares the
 collection counts and latest migration with the sidecar, and removes the container. A missing
-collection or a migration mismatch fails; document-count drift warns. `--archive` skips the 72-hour
+collection or a migration older than the sidecar fails; document-count drift and a migration newer
+than the sidecar warn. A container that survives cleanup fails the run. `--archive` skips the 72-hour
 freshness check. An older sidecar without `collection_counts`/`migration` is accepted and reported as
 unchecked.
 

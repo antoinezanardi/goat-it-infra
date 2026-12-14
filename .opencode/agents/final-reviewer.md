@@ -329,7 +329,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   it before the rest of the stack; an API service deploy refuses that situation. After a network
   layout change, the verified backup runs first and `ensure_mongodb_backend_network` recreates
   MongoDB alone on the backend before the migrations; a service deploy is refused while the running
-  API is still on a legacy network.
+  API is still on a legacy network, when the API container is absent, and when its network layout
+  cannot be read.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`.

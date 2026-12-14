@@ -816,10 +816,22 @@ ensure_mongodb_backend_network() {
 # A service deploy recreates one container on the current Compose networks. If the running API is
 # still on the legacy single network, the stack deploy has not applied the split yet: recreating one
 # service would leave the stack split across two networks. Refuse until a stack deploy fixes it.
+# An inspection that fails or an API container that is absent is not a valid layout either: docker
+# inspect cannot tell a transient failure from a missing container, so the absent case is confirmed
+# with docker ps first. Only a readable API network layout may pass.
 require_service_network_layout() {
-  local networks
+  local networks containers
   if ! networks="$(docker inspect --format '{{json .NetworkSettings.Networks}}' "${API_CONTAINER}" 2> /dev/null)"; then
-    return 0
+    if ! containers="$(docker ps -a --format '{{.Names}}' 2> /dev/null)"; then
+      audit "network-layout refused env=${ENVIRONMENT} reason=docker-unavailable"
+      die "Cannot inspect Docker while checking the ${API_CONTAINER} network layout; the service was not recreated."
+    fi
+    if ! grep -Fxq "${API_CONTAINER}" <<< "${containers}"; then
+      audit "network-layout refused env=${ENVIRONMENT} reason=api-container-absent"
+      die "The API container ${API_CONTAINER} does not exist; run deploy-stack.sh so the whole stack joins the edge/backend layout before a service deploy."
+    fi
+    audit "network-layout refused env=${ENVIRONMENT} reason=api-inspect-failed"
+    die "Cannot read the ${API_CONTAINER} network layout; the service was not recreated."
   fi
   if jq -e --arg network "${EDGE_NETWORK_NAME}" 'has($network)' <<< "${networks}" > /dev/null 2>&1; then
     return 0

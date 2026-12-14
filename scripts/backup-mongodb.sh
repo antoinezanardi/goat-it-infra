@@ -102,13 +102,15 @@ docker exec "${MONGO_CONTAINER}" mongodump --db "${DATABASE}" --archive --gzip >
 [[ -s "${PARTIAL_FILE}" ]] || die "Backup is empty: nothing was kept"
 gzip -t "${PARTIAL_FILE}" || die "Backup failed the gzip integrity test: nothing was kept"
 chmod 600 "${PARTIAL_FILE}"
-mv -n "${PARTIAL_FILE}" "${DEST_FILE}"
-[[ ! -e "${PARTIAL_FILE}" ]] || die "A backup with this timestamp already exists: ${DEST_FILE}"
 
 # The sidecar records provenance and integrity next to the archive. The off-site hook uploads it too,
-# so a disaster-recovery host can verify the decrypted archive before restoring it.
-SIZE="$(stat -c '%s' "${DEST_FILE}")"
-SHA256="$(sha256sum "${DEST_FILE}" | awk '{ print $1 }')"
+# so a disaster-recovery host can verify the decrypted archive before restoring it. It is published
+# before the archive is renamed into place, so a reader that picks the newest archive never finds one
+# whose sidecar is still being written. Size and sha256 are read from the partial file, which is
+# renamed last: the bytes are the same. A sidecar left behind by a failed archive rename is pruned
+# because its archive is absent, at the next backup.
+SIZE="$(stat -c '%s' "${PARTIAL_FILE}")"
+SHA256="$(sha256sum "${PARTIAL_FILE}" | awk '{ print $1 }')"
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 jq -n \
   --arg environment "${ENVIRONMENT}" \
@@ -122,6 +124,8 @@ jq -n \
   > "${SIDECAR_PARTIAL}"
 chmod 600 "${SIDECAR_PARTIAL}"
 mv "${SIDECAR_PARTIAL}" "${SIDECAR_FILE}"
+mv -n "${PARTIAL_FILE}" "${DEST_FILE}"
+[[ ! -e "${PARTIAL_FILE}" ]] || die "A backup with this timestamp already exists: ${DEST_FILE}"
 
 # Prune only after the new backup and sidecar are verified, so a failing job never erodes the
 # retention window. Age-based retention (14/7 days) plus a hard count cap (50/14) bounds frequent

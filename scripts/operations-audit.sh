@@ -373,30 +373,32 @@ format_bytes() { # bytes -> "120 MiB"
 
 check_restore_test() {
   local file="${STATE_DIR}/restore-test-${RESTORE_TEST_ENVIRONMENT}.json" status started_at finished_at error
-  local epoch now age_seconds age_days minutes documents collections warnings migration
+  local epoch now age_seconds age_days minutes documents collections warnings migration snapshot
   if [[ ! -f "${file}" ]]; then
     warn "**restore test ${RESTORE_TEST_ENVIRONMENT}** — no result recorded yet"
     return 0
   fi
-  if ! jq -e . "${file}" > /dev/null 2>&1; then
+  # Read the file once: a concurrent run republishes it atomically, so one snapshot is consistent
+  # while separate reads could pair the status of one run with the timestamp of the next.
+  if ! snapshot="$(jq -c . "${file}" 2> /dev/null)"; then
     fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — invalid state file ${file}"
     return 0
   fi
-  status="$(jq -r '.status // empty' "${file}")"
+  status="$(jq -r '.status // empty' <<< "${snapshot}")"
   now="$(date -u +%s)"
   case "${status}" in
     ok)
-      finished_at="$(jq -r '.finished_at // empty' "${file}")"
+      finished_at="$(jq -r '.finished_at // empty' <<< "${snapshot}")"
       if [[ -z "${finished_at}" ]] || ! epoch="$(date -u -d "${finished_at}" +%s 2> /dev/null)"; then
         fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — cannot read the last success time"
         return 0
       fi
       age_seconds=$(( now - epoch ))
       age_days=$(( age_seconds / 86400 ))
-      documents="$(jq -r '.documents // 0' "${file}")"
-      collections="$(jq -r '.collections // 0' "${file}")"
-      warnings="$(jq -r '.warnings // 0' "${file}")"
-      migration="$(jq -r '.migration.fileName // "none"' "${file}")"
+      documents="$(jq -r '.documents // 0' <<< "${snapshot}")"
+      collections="$(jq -r '.collections // 0' <<< "${snapshot}")"
+      warnings="$(jq -r '.warnings // 0' <<< "${snapshot}")"
+      migration="$(jq -r '.migration.fileName // "none"' <<< "${snapshot}")"
       if (( age_days >= RESTORE_TEST_FAIL_DAYS )); then
         fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago (fail at ${RESTORE_TEST_FAIL_DAYS})"
       elif (( age_days >= RESTORE_TEST_WARN_DAYS )); then
@@ -406,11 +408,11 @@ check_restore_test() {
       fi
       ;;
     failed)
-      error="$(jq -r '.error // "unknown"' "${file}")"
+      error="$(jq -r '.error // "unknown"' <<< "${snapshot}")"
       fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — failed: $(sanitize_text "${error}")"
       ;;
     running)
-      started_at="$(jq -r '.started_at // empty' "${file}")"
+      started_at="$(jq -r '.started_at // empty' <<< "${snapshot}")"
       if [[ -z "${started_at}" ]] || ! epoch="$(date -u -d "${started_at}" +%s 2> /dev/null)"; then
         fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — cannot read the start time of a running test"
         return 0
@@ -589,6 +591,15 @@ check_proxy_trust() { # environment
   fi
   target="$(printf '%s\n' "${rules}" | awk -v port="${API_PORT}" '
     {
+      tcp = 0
+      for (field = 1; field < NF; field++) {
+        if ($field == "-p" && $(field + 1) == "tcp") {
+          tcp = 1
+        }
+      }
+      if (!tcp) {
+        next
+      }
       for (field = 1; field <= NF; field++) {
         if ($field == "--dport" && $(field + 1) == port) {
           for (destination = 1; destination <= NF; destination++) {

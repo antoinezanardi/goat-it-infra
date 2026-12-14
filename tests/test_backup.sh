@@ -46,6 +46,16 @@ assert_status "3" "$(jq -r '.collection_counts.questions' "${SIDECAR}")" "record
 assert_status "1" "$(jq -r '.collection_counts.migration_changelog' "${SIDECAR}")" "counts the migration changelog collection"
 assert_status "20260101000000-init.ts" "$(jq -r '.migration.fileName' "${SIDECAR}")" "records the latest migration file"
 assert_status "1" "$(jq -r '.migration.migrationBlock' "${SIDECAR}")" "records the migration block"
+for archive in "${DIR}"/*.archive.gz; do
+  assert_file "${archive}.json" "publishes no archive without its sidecar"
+done
+
+echo "- an orphan sidecar is pruned"
+printf '{}' > "${DIR}/goat-it-orphan.archive.gz.json"
+chmod 600 "${DIR}/goat-it-orphan.archive.gz.json"
+run "${BACKUP}" production
+assert_status 0 "${STATUS}" "writes a backup beside an orphan sidecar"
+assert_no_file "${DIR}/goat-it-orphan.archive.gz.json" "prunes a sidecar whose archive is absent"
 
 echo "- same-second backups do not overwrite"
 cat > "${SANDBOX}/bin/date" <<'FAKE'

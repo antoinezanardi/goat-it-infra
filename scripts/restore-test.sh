@@ -102,22 +102,62 @@ write_state() { # status error documents collections migration warnings
   mv "${tmp}" "${STATE_FILE}"
 }
 
-cleanup() {
+# docker inspect cannot tell a transient failure from an absent container, and Docker's CLI
+# reference documents no exit status for `docker rm`, so presence is confirmed with docker ps.
+# An unreadable Docker is neither presence nor absence: cleanup reports it as unverified instead of
+# claiming the container survived.
+container_state() { # 0 when present, 1 when absent, 2 when Docker cannot be queried
+  local containers
+  if ! containers="$(docker ps -a --format '{{.Names}}' 2> /dev/null)"; then
+    return 2
+  fi
+  if grep -Fxq "${CONTAINER_NAME}" <<< "${containers}"; then
+    return 0
+  fi
+  return 1
+}
+
+cleanup() { # removes the throwaway container; 1 when it survives, 2 when removal cannot be verified
+  local state=0
   docker rm -f "${CONTAINER_NAME}" > /dev/null 2>&1 || true
+  container_state || state=$?
+  case "${state}" in
+    0) return 1 ;;
+    2) return 2 ;;
+    *) return 0 ;;
+  esac
 }
 
 finish() {
   local status=$?
+  local cleanup_status=0 reason
   if [[ "${RUN_STATUS}" == "running" ]]; then
     RUN_STATUS="failed"
     if ! write_state "failed" "${FAILURE_REASON:-unexpected failure}" "${DOCUMENTS}" "${COLLECTIONS}" "${MIGRATION_JSON}" "${WARNINGS}"; then
       echo "Error: cannot write the restore-test state file ${STATE_FILE}" >&2
     fi
   fi
-  cleanup
+  cleanup || cleanup_status=$?
+  if (( cleanup_status != 0 )); then
+    if (( cleanup_status == 2 )); then
+      reason="cannot confirm that the throwaway container ${CONTAINER_NAME} was removed"
+      echo "Error: ${reason}; check it with: docker ps -a --filter name=${CONTAINER_NAME}" >&2
+    else
+      reason="the throwaway container ${CONTAINER_NAME} survived cleanup"
+      echo "Error: ${reason}; remove it with: docker rm -f ${CONTAINER_NAME}" >&2
+    fi
+    if [[ "${RUN_STATUS}" != "failed" ]]; then
+      RUN_STATUS="failed"
+      if ! write_state "failed" "${reason}" "${DOCUMENTS}" "${COLLECTIONS}" "${MIGRATION_JSON}" "${WARNINGS}"; then
+        echo "Error: cannot write the restore-test state file ${STATE_FILE}" >&2
+      fi
+    fi
+    if [[ "${status}" -eq 0 ]]; then
+      status=1
+    fi
+  fi
   exit "${status}"
 }
-trap finish EXIT
 
 fail_run() {
   FAILURE_REASON="$1"
@@ -218,14 +258,16 @@ restore_archive() {
     fail_run "mongorestore failed for ${ARCHIVE}"
   fi
   printf '%s\n' "${failure_output}" > "${STATE_DIR}/restore-test-${ENVIRONMENT}.mongorestore.log"
-  DOCUMENTS="$(printf '%s\n' "${failure_output}" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\) document(s) restored successfully.*/\1/p' | tail -n 1)"
+  # mongorestore prefixes the summary with a local timestamp, for example
+  # `2026-01-23T11:26:31.867-0500 1 document(s) restored successfully. 0 document(s) failed to restore.`
+  DOCUMENTS="$(printf '%s\n' "${failure_output}" | sed -n -E 's/^([0-9T:.+-]+[[:space:]]+)?[[:space:]]*([0-9]+) document\(s\) restored successfully.*/\2/p' | tail -n 1)"
   [[ -n "${DOCUMENTS}" ]] || fail_run "Could not read the mongorestore document count"
   if grep -Eq '[1-9][0-9]* document\(s\) failed to restore' <<< "${failure_output}"; then
     fail_run "mongorestore reported failed documents for ${ARCHIVE}"
   fi
 }
 
-restored_metadata() {
+restored_metadata() { # prints the restored metadata JSON, or an error message and a failure
   local script output
   script="$(cat <<JS
 try {
@@ -251,17 +293,47 @@ JS
 )"
   if ! output="$(docker exec "${CONTAINER_ID}" mongosh --quiet --eval "${script}" 2>&1)"; then
     echo "${output}" >&2
-    fail_run "Cannot read the restored collection metadata"
+    printf 'Cannot read the restored collection metadata'
+    return 1
   fi
   output="$(printf '%s\n' "${output}" | tail -n 1)"
-  jq -e 'has("collections") and has("migration")' <<< "${output}" > /dev/null 2>&1 \
-    || fail_run "Invalid restored collection metadata: ${output}"
+  if ! jq -e 'has("collections") and has("migration")' <<< "${output}" > /dev/null 2>&1; then
+    printf 'Invalid restored collection metadata: %s' "${output}"
+    return 1
+  fi
   printf '%s' "${output}"
+}
+
+# Reads a migration's `appliedAt` as epoch milliseconds. The sidecar stores Extended JSON dates as
+# `{"$date":"..."}` (relaxed) or `{"$date":{"$numberLong":"..."}}` (canonical); a lexicographic
+# string compare would be wrong when a fraction is present on one side only, so the instant is
+# parsed. Anything unreadable prints nothing and the caller fails closed.
+migration_millis() { # migration JSON
+  jq -r '
+    (.appliedAt // empty)
+    | if type == "object" then (."$date" // empty) else empty end
+    | if type == "string" then
+        try (
+          capture("^(?<base>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<fraction>[0-9]+))?Z$")
+          | (((.fraction // "0") + "00" | .[0:3] | tonumber)) as $millis
+          | (((.base + "Z") | fromdateiso8601) * 1000 + $millis)
+        ) catch empty
+      elif type == "object" then
+        (."$numberLong" // empty)
+        | if type == "string" then (tonumber? // empty) else empty end
+      else empty end
+  ' <<< "$1" 2> /dev/null
 }
 
 verify_restored() {
   local restored_json missing drift expected_migration restored_migration
-  restored_json="$(restored_metadata)"
+  local expected_file restored_file expected_block restored_block expected_applied_at restored_applied_at
+  local expected_millis restored_millis
+  # The caller reports the failure: fail_run inside command substitution would only set
+  # FAILURE_REASON in the subshell, and the state file would lose the specific reason.
+  if ! restored_json="$(restored_metadata)"; then
+    fail_run "${restored_json:-Cannot read the restored collection metadata}"
+  fi
   COLLECTIONS="$(jq -r '.collections | length' <<< "${restored_json}")"
 
   if [[ "$(jq -r 'has("collection_counts")' "${SIDECAR}")" == "true" ]]; then
@@ -288,10 +360,27 @@ verify_restored() {
       fail_run "The sidecar has no migration, but the restored database has one"
     fi
     if [[ "${expected_migration}" != "null" ]]; then
-      [[ "$(jq -r '.fileName // empty' <<< "${expected_migration}")" == "$(jq -r '.fileName // empty' <<< "${restored_migration}")" ]] \
-        || fail_run "The restored migration file differs from the sidecar"
-      [[ "$(jq -r '.migrationBlock // empty' <<< "${expected_migration}")" == "$(jq -r '.migrationBlock // empty' <<< "${restored_migration}")" ]] \
-        || fail_run "The restored migration block differs from the sidecar"
+      expected_file="$(jq -r '.fileName // empty' <<< "${expected_migration}")"
+      restored_file="$(jq -r '.fileName // empty' <<< "${restored_migration}")"
+      expected_block="$(jq -r '.migrationBlock // empty' <<< "${expected_migration}")"
+      restored_block="$(jq -r '.migrationBlock // empty' <<< "${restored_migration}")"
+      if [[ "${expected_file}" != "${restored_file}" || "${expected_block}" != "${restored_block}" ]]; then
+        # The backup samples the migration before the dump, so a migration that commits in between
+        # is in the archive but not in the sidecar. That drift is benign, like the collection counts;
+        # an older or unreadable migration in the archive is a genuine mismatch.
+        expected_applied_at="$(jq -r '.appliedAt["$date"] // empty' <<< "${expected_migration}")"
+        restored_applied_at="$(jq -r '.appliedAt["$date"] // empty' <<< "${restored_migration}")"
+        expected_millis="$(migration_millis "${expected_migration}")"
+        restored_millis="$(migration_millis "${restored_migration}")"
+        if [[ "${expected_millis}" =~ ^[0-9]+$ && "${restored_millis}" =~ ^[0-9]+$ ]] \
+          && (( restored_millis > expected_millis )); then
+          warn_run "The restored migration is newer than the sidecar (archive ${restored_file} at ${restored_applied_at:-unknown}, sidecar ${expected_file} at ${expected_applied_at:-unknown})"
+        elif [[ "${expected_file}" != "${restored_file}" ]]; then
+          fail_run "The restored migration file differs from the sidecar"
+        else
+          fail_run "The restored migration block differs from the sidecar"
+        fi
+      fi
     fi
   else
     warn_run "The sidecar has no migration state (older backup); it is reported but unchecked"
@@ -300,6 +389,12 @@ verify_restored() {
 
 ensure_state_dir
 acquire_lock "${STATE_DIR}/restore-test-${ENVIRONMENT}.lock"
+# Only the lock owner writes the result and removes the container: an invocation that times out
+# here must not touch the state or the container of the run it was waiting for.
+# A signal exits through the EXIT trap so a terminating run records its failure and cleans up.
+trap 'FAILURE_REASON="${FAILURE_REASON:-terminated by a signal}"; exit 143' TERM
+trap 'FAILURE_REASON="${FAILURE_REASON:-terminated by a signal}"; exit 130' INT
+trap finish EXIT
 select_archive
 verify_archive
 write_state "running" "" 0 0 null 0

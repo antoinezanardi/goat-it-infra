@@ -70,11 +70,45 @@ assert_nonzero "${STATUS}" "fails when an expected collection is missing"
 assert_contains "${OUT}" "missing" "names the missing collection"
 assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the failure"
 
-echo "- a migration mismatch fails"
+echo "- a newer restored migration warns"
 make_backup
 FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260102000000-other.ts","appliedAt":{"$date":"2026-01-02T00:00:00.000Z"},"migrationBlock":2}}' run "${SCRIPT}" preproduction
-assert_nonzero "${STATUS}" "fails when the restored migration differs"
+assert_status 0 "${STATUS}" "keeps the run green when the archive has a newer migration"
+assert_status "1" "$(jq -r '.warnings' "${STATE_FILE}")" "records the migration-drift warning"
+assert_contains "${OUT}" "newer than the sidecar" "reports the newer migration"
+
+echo "- an older restored migration fails"
+make_backup
+FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20251231000000-old.ts","appliedAt":{"$date":"2025-12-31T00:00:00.000Z"},"migrationBlock":1}}' run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the restored migration is older"
 assert_contains "${OUT}" "migration file differs" "explains the migration mismatch"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the older migration"
+
+echo "- a same-time migration block mismatch fails"
+make_backup
+FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":2}}' run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when only the migration block differs"
+assert_contains "${OUT}" "migration block differs" "explains the migration-block mismatch"
+
+echo "- an unreadable appliedAt fails closed"
+make_backup
+FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260102000000-other.ts","migrationBlock":2}}' run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the appliedAt cannot be compared"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the unreadable appliedAt"
+assert_status "The restored migration file differs from the sidecar" "$(jq -r '.error' "${STATE_FILE}")" "keeps the specific mismatch reason"
+
+echo "- a metadata failure names its reason"
+make_backup
+FAKE_RESTORE_MONGO_MODE=fail run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the restored metadata cannot be read"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the metadata failure"
+assert_status "Cannot read the restored collection metadata" "$(jq -r '.error' "${STATE_FILE}")" "records the specific metadata reason"
+
+echo "- invalid restored metadata names its reason"
+make_backup
+FAKE_RESTORE_METADATA='{"unexpected":true}' run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails on invalid restored metadata"
+assert_contains "$(jq -r '.error' "${STATE_FILE}")" "Invalid restored collection metadata" "records the invalid-metadata reason"
 
 echo "- mongorestore failure fails and cleans up"
 make_backup
@@ -90,6 +124,44 @@ FAKE_RESTORE_FAILED_DOCUMENTS=1 run "${SCRIPT}" preproduction
 assert_nonzero "${STATUS}" "fails a restore with failed documents"
 assert_contains "${OUT}" "reported failed documents" "explains the partial restore"
 assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the partial restore"
+
+echo "- a plain mongorestore summary is still parsed"
+make_backup
+FAKE_RESTORE_SUMMARY_PREFIX="" run "${SCRIPT}" preproduction
+assert_status 0 "${STATUS}" "accepts an unprefixed mongorestore summary"
+assert_status "3" "$(jq -r '.documents' "${STATE_FILE}")" "records the document count from a plain summary"
+
+echo "- a container that survives cleanup fails the run"
+make_backup
+FAKE_DOCKER_RM_FAIL=1 FAKE_DOCKER_PS_NAMES=goat-it-restore-test-preproduction run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the throwaway container survives cleanup"
+assert_contains "${OUT}" "survived cleanup" "explains the cleanup failure"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the cleanup failure"
+assert_contains "$(jq -r '.error' "${STATE_FILE}")" "survived cleanup" "records the cleanup reason"
+
+echo "- an unreadable Docker during cleanup fails the run"
+make_backup
+FAKE_DOCKER_PS_FAIL=1 run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the container removal cannot be verified"
+assert_contains "${OUT}" "cannot confirm" "explains the unverified cleanup"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the unverified cleanup"
+assert_contains "$(jq -r '.error' "${STATE_FILE}")" "cannot confirm" "records the unverified-cleanup reason"
+
+echo "- a lock timeout leaves the active run alone"
+make_backup
+run "${SCRIPT}" preproduction
+assert_status 0 "${STATUS}" "records a first successful run"
+: > "${FAKE_DOCKER_LOG}"
+( exec 9> "${GOAT_IT_STATE_DIR}/restore-test-preproduction.lock"; flock 9; sleep 5 ) &
+HOLDER=$!
+sleep 0.5
+GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "times out while another restore test holds the lock"
+assert_contains "${OUT}" "Timed out after 1s" "explains the lock timeout"
+assert_status "ok" "$(jq -r '.status' "${STATE_FILE}")" "keeps the active run result"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "docker rm -f goat-it-restore-test-preproduction" "does not remove the active run container"
+kill "${HOLDER}" 2> /dev/null || true
+wait "${HOLDER}" 2> /dev/null || true
 
 echo "- a missing sidecar fails"
 make_backup

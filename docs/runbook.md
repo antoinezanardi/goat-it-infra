@@ -130,9 +130,10 @@ on the backend after that backup and before the migrations and the full `up`; no
 needed for that direction. From the MongoDB recreation until the full `up` succeeds, the previous API
 cannot reach MongoDB; if the migration fails, fix it and re-run `deploy-stack.sh`, or use the
 rollback step below. Until a stack deploy has applied the layout, a service deploy is refused because
-recreating one service would leave the stack split across two networks. Do the production stack
-deploy before the next production app release. Until that production deploy, the nightly proxy-trust
-check fails for production; that is the expected signal to run it.
+recreating one service would leave the stack split across two networks; it is also refused when the
+API container is absent or its network layout cannot be read, because the same split cannot be ruled
+out. Do the production stack deploy before the next production app release. Until that production
+deploy, the nightly proxy-trust check fails for production; that is the expected signal to run it.
 
 A configuration rollback to a commit that predates the edge/backend layout needs one extra step: the
 old deploy script runs its migration one-off container on the legacy network before `up`, while the
@@ -192,7 +193,9 @@ keys. The broker waits for the service deploy and then the app workflow runs its
 
 A service deploy is refused when the running API is not attached to the edge network: the stack has
 not applied the edge/backend layout yet, and recreating one service would leave the stack split
-across two networks. Run `deploy-stack.sh <environment>` first.
+across two networks. It is also refused when the API container is absent or its network layout
+cannot be read, because the same split cannot be ruled out. Run `deploy-stack.sh <environment>`
+first.
 
 Manual break-glass command:
 
@@ -758,7 +761,8 @@ below. Each archive has a sidecar
 (`<archive>.json`) with the environment, database, size, sha256, creation time, collection counts
 and the latest `migration_changelog` entry; the sidecar is pruned with its archive. The counts and
 migration are sampled immediately before the dump: a write in between can make a restored count
-slightly higher, which the restore test reports as a warning rather than a failure.
+slightly higher or add a migration to the archive, which the restore test reports as a warning
+rather than a failure.
 
 Backups on the same disk do not survive losing the VPS. The encrypted off-site copy and the
 dead-man's switch are described below. A backup is not real until a restore has been rehearsed.
@@ -901,10 +905,10 @@ month, after the daily backups and before the 04:37 UTC audit. The script:
   directory, `--user 999:999`, `--cap-drop ALL` and no published port;
 - restores into a scratch database with `mongorestore --archive --gzip --drop --stopOnError`;
 - compares the restored collection counts and the latest migration with the sidecar (a missing
-  collection or a migration mismatch fails; document-count drift warns; an older sidecar without the
-  fields is reported as unchecked);
+  collection or a migration older than the sidecar fails; document-count drift and a migration newer
+  than the sidecar warn; an older sidecar without the fields is reported as unchecked);
 - writes `/home/debian/goat-it-state/restore-test-preproduction.json` (mode 600), which the nightly
-  audit reads, and removes the container on success and failure.
+  audit reads, and removes the container; a container that survives removal fails the run.
 
 Run it manually after a fresh backup to validate the sidecar fields:
 

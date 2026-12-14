@@ -138,6 +138,15 @@ if [[ "$1" == "ps" && "$*" == *"--filter"* ]]; then
   exit 0
 fi
 
+# docker ps used to check presence by exact container name (one name per line, no leading slash).
+if [[ "$1" == "ps" ]]; then
+  [[ "${FAKE_DOCKER_PS_FAIL:-0}" == "1" ]] && exit 1
+  for name in ${FAKE_DOCKER_PS_NAMES:-}; do
+    echo "${name}"
+  done
+  exit 0
+fi
+
 # compose ps -q <service>
 if [[ "$1" == "compose" && "$*" == *" ps -q "* ]]; then
   if [[ "$*" == *" ps -q mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
@@ -175,6 +184,7 @@ if [[ "$1" == "inspect" && "$*" == *".NetworkSettings.Networks"* ]]; then
   default_api_networks='{"goat-it-production-edge":{},"goat-it-preproduction-edge":{}}'
   default_mongo_networks='{"goat-it-production-backend":{},"goat-it-preproduction-backend":{}}'
   if [[ "$*" == *"goat-it-api-"* || "$*" == *"cid-api"* ]]; then
+    [[ "${FAKE_API_INSPECT_FAIL:-0}" == "1" ]] && exit 1
     echo "${FAKE_API_NETWORKS:-${default_api_networks}}"
     exit 0
   fi
@@ -275,6 +285,10 @@ if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
     exit 0
   fi
   if [[ "$*" == *goat-it-restore-test* ]]; then
+    [[ "${FAKE_RESTORE_MONGO_MODE:-ok}" == "fail" ]] && {
+      echo "fake mongosh: forced metadata failure" >&2
+      exit 1
+    }
     default_restore_metadata='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":1}}'
     printf '%s\n' "${FAKE_RESTORE_METADATA:-${default_restore_metadata}}"
     exit 0
@@ -289,7 +303,14 @@ if [[ "$1" == "exec" && "$*" == *mongorestore* ]]; then
     echo "fake mongorestore: forced failure" >&2
     exit 1
   }
-  echo "${FAKE_RESTORE_DOCUMENTS:-3} document(s) restored successfully. ${FAKE_RESTORE_FAILED_DOCUMENTS:-0} document(s) failed to restore."
+  # The real tool prefixes the aggregate summary with a local timestamp; FAKE_RESTORE_SUMMARY_PREFIX
+  # can be set to an empty string to cover the unprefixed form.
+  prefix="${FAKE_RESTORE_SUMMARY_PREFIX-$(date -u +%Y-%m-%dT%H:%M:%S.000-0500) }"
+  echo "${prefix}${FAKE_RESTORE_DOCUMENTS:-3} document(s) restored successfully. ${FAKE_RESTORE_FAILED_DOCUMENTS:-0} document(s) failed to restore."
+  exit 0
+fi
+if [[ "$1" == "rm" ]]; then
+  [[ "${FAKE_DOCKER_RM_FAIL:-0}" == "1" ]] && exit 1
   exit 0
 fi
 if [[ "$1" == "run" ]]; then

@@ -108,7 +108,8 @@ make secrets # gitleaks working tree + history
   `docker network prune` on this shared host; remove only the two named old edge networks after both
   environments are verified. `migrate_api` takes the verified backup, then
   `ensure_mongodb_backend_network` recreates MongoDB alone on the backend before the migrations;
-  `deploy-service.sh` refuses a service deploy while the running API is still on a legacy network.
+  `deploy-service.sh` refuses a service deploy while the running API is still on a legacy network,
+  when the API container is absent, and when its network layout cannot be read.
 - Every managed vhost deliberately overwrites `X-Forwarded-For` with `$remote_addr` and pins the
   upstream `Host` to its canonical name; don't "fix" them to trust client-supplied values.
 - The API has two probes: Compose healthchecks hit `GET /` (liveness), while

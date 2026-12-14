@@ -414,6 +414,31 @@ assert_contains "${OUT}" "run deploy-stack.sh" "tells the operator to apply the 
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=legacy-api-network" "audits the network-layout refusal"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service on the new networks"
 
+echo "- an unreadable API layout fails closed"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_NAMES=goat-it-api-production run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy it cannot verify"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=api-inspect-failed" "audits the failed API inspection"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull" "refuses before pulling"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service it cannot verify"
+
+echo "- a service deploy refuses an absent API container"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_NAMES="" run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy without an API container"
+assert_contains "${OUT}" "run deploy-stack.sh" "tells the operator to apply the stack layout"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=api-container-absent" "audits the absent API container"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull" "refuses before pulling"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service without an API"
+
+echo "- an unreadable Docker refuses the layout check"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_FAIL=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy when Docker cannot be queried"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=docker-unavailable" "audits the unreadable Docker"
+
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 FAKE_MONGO_INSPECT_FAIL=1 run "${STACK}" production
