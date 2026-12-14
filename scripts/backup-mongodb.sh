@@ -113,11 +113,11 @@ JS
 )"
 if [[ "${mongo_auth_status}" -eq 0 ]]; then
   if ! METADATA_OUTPUT="$(mongodb_root_docker_exec "${MONGO_CONTAINER}" mongosh --nodb --quiet --eval "${METADATA_SCRIPT}" 2>&1)"; then
-    die "Cannot read the backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+    die "Cannot read the backup metadata from ${MONGO_CONTAINER}"
   fi
 else
   if ! METADATA_OUTPUT="$(docker exec "${MONGO_CONTAINER}" mongosh --nodb --quiet --eval "${METADATA_SCRIPT}" 2>&1)"; then
-    die "Cannot read the backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+    die "Cannot read the backup metadata from ${MONGO_CONTAINER}"
   fi
 fi
 METADATA_JSON="$(printf '%s\n' "${METADATA_OUTPUT}" | tail -n 1)"
@@ -128,7 +128,7 @@ fi
 echo "Dumping '${DATABASE}' from ${MONGO_CONTAINER}..."
 if [[ "${mongo_auth_status}" -eq 0 ]]; then
   if ! mongodb_root_docker_exec "${MONGO_CONTAINER}" sh -c \
-    'printf "%s\n" "$MONGODB_ROOT_PASSWORD" | mongodump --username "$MONGODB_ROOT_USERNAME" --authenticationDatabase admin --db goat-it --archive --gzip' > "${PARTIAL_FILE}"; then
+    'printf "%s\n" "$MONGODB_ROOT_PASSWORD" | mongodump --username "$MONGODB_ROOT_USERNAME" --authenticationDatabase admin --db "$1" --archive --gzip' _ "${DATABASE}" > "${PARTIAL_FILE}"; then
     die "MongoDB dump failed for ${MONGO_CONTAINER}"
   fi
 else

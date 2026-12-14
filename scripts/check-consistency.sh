@@ -162,14 +162,14 @@ for environment in production preproduction; do
       (([$root.secrets | keys[]] | sort) != ["mongodb_root_password", "mongodb_root_username"]) or
       (.environment.MONGO_INITDB_ROOT_USERNAME_FILE // "") != "/run/secrets/mongodb_root_username" or
       (.environment.MONGO_INITDB_ROOT_PASSWORD_FILE // "") != "/run/secrets/mongodb_root_password" or
-      (.environment | has("MONGO_INITDB_ROOT_USERNAME") or has("MONGO_INITDB_ROOT_PASSWORD")) or
+      (.environment | has("MONGO_INITDB_ROOT_USERNAME") or has("MONGO_INITDB_ROOT_PASSWORD") or has("MONGODB_ROOT_USERNAME") or has("MONGODB_ROOT_PASSWORD") or has("MONGODB_USERNAME") or has("MONGODB_PASSWORD")) or
       (([.secrets[]? | select(.source == "mongodb_root_username" and .target == "mongodb_root_username" and .uid == "999" and .gid == "999" and .mode == "0400")] | length) != 1) or
       (([.secrets[]? | select(.source == "mongodb_root_password" and .target == "mongodb_root_password" and .uid == "999" and .gid == "999" and .mode == "0400")] | length) != 1) or
       (([.secrets[]?] | length) != 2) or
       (($healthcheck | contains("/run/secrets/mongodb_root_username")) | not) or
       (($healthcheck | contains("/run/secrets/mongodb_root_password")) | not)
     ) | $service' <<< "${rendered}")"
-  [[ -z "${mongo_auth_profile}" ]] || fail "${label}: mongodb must use its root credentials through the two environment secrets, _FILE variables, uid/gid 999 and mode 0400, without plaintext root values"
+  [[ -z "${mongo_auth_profile}" ]] || fail "${label}: mongodb must use its root credentials through the two environment secrets, _FILE variables, uid/gid 999 and mode 0400, without plaintext root or application credentials"
 
   other_secrets_services="$(jq -r '.services | to_entries[] | select(.key != "mongodb" and ((.value.secrets // []) | length) > 0) | .key' <<< "${rendered}")"
   [[ -z "${other_secrets_services}" ]] || fail "${label}: only mongodb may mount secrets (found: ${other_secrets_services})"

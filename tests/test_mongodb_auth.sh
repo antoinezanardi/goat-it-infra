@@ -4,6 +4,20 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 new_sandbox
 write_secrets production 600
+cat > "${SANDBOX}/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then
+  counter="${SANDBOX}/date.count"
+  n=0
+  [[ -f "${counter}" ]] && n="$(cat "${counter}")"
+  n=$((n + 1))
+  echo "${n}" > "${counter}"
+  printf '20260101T%06dZ\n' "${n}"
+else
+  /bin/date "$@"
+fi
+FAKE
+chmod +x "${SANDBOX}/bin/date"
 PREPARE="${REPO}/scripts/prepare-mongodb-auth.sh"
 ENSURE="${REPO}/scripts/ensure-mongodb-app-user.sh"
 DUMMY_FILLER="$(printf 'x%.0s' {1..40})"
@@ -37,6 +51,22 @@ FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_PRESENT=1 run "${PREPARE}" product
 assert_nonzero "${STATUS}" "refuses to recreate existing users"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "detail=users-exist" "audits the existing-user refusal"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before the user guard"
+
+echo "- preparation refuses foreign users"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_FOREIGN=1 run "${PREPARE}" production
+assert_nonzero "${STATUS}" "refuses a foreign user set"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "detail=foreign-users" "audits the foreign-user refusal"
+
+echo "- preparation completes a partial configured user set"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_PARTIAL=1 run "${PREPARE}" production
+assert_status 0 "${STATUS}" "completes a partial configured user set"
+assert_contains "${OUT}" "partial configured user set" "announces the partial recovery"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-prep ok env=production" "audits the recovered preparation"
 
 echo "- a failed backup stops the preparation"
 rm -f "${SANDBOX}/mongo-auth-enabled"

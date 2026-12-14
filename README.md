@@ -189,8 +189,8 @@ Real values live only on the VPS and in your password manager:
 | `CORS_ORIGIN` | Public web origin allowed by the API CORS policy: `https://goat-it.fr` in production, `https://staging.goat-it.fr` in preproduction; `*` and the other environment's origin are refused |
 | `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters, checked before the deploy); must not contain `$` (Compose would interpolate it) |
 | `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ, checked before the deploy); must not contain `$` (Compose would interpolate them) |
-| `MONGODB_ROOT_USERNAME`, `MONGODB_ROOT_PASSWORD` | MongoDB administrator used by the healthcheck, backups, restores and user provisioning; at least 32 characters, literal, distinct from the application password. The root credentials are mounted inside MongoDB as mode-0400 files and read through its `_FILE` variables |
-| `MONGODB_USERNAME`, `MONGODB_PASSWORD` | Least-privilege MongoDB user for the API and migrations (`readWrite` on `goat-it`); at least 32 characters, literal, distinct from the root password |
+| `MONGODB_ROOT_USERNAME`, `MONGODB_ROOT_PASSWORD` | MongoDB administrator used by the healthcheck, backups, restores and user provisioning; usernames are 1-64 characters from letters, digits, `.`, `_` or `-`; passwords are at least 32 literal URI-safe characters, differ from the application password and contain no `$`. The root credentials are mounted inside MongoDB as mode-0400 files and read through its `_FILE` variables |
+| `MONGODB_USERNAME`, `MONGODB_PASSWORD` | Least-privilege MongoDB user for the API and migrations (`readWrite` on `goat-it`); same username/password rules, distinct from the root user and password |
 | `SENTRY_DSN` | API Sentry DSN |
 | `NUXT_PUBLIC_SENTRY_DSN` | Web-game Sentry DSN |
 
@@ -213,14 +213,18 @@ secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 ./scripts/deploy-stack.sh production
 ```
 
-`deploy-stack.sh` validates the Compose model, refuses a Docker subnet overlap with the co-located
-project, verifies MongoDB, takes a verified backup, applies pending API migrations, runs
-`docker compose up -d --remove-orphans`, and checks health. It does
+`deploy-stack.sh` validates the Compose model and MongoDB credentials, refuses a Docker subnet
+overlap with the co-located project, verifies MongoDB, takes a verified backup, applies pending API
+migrations, runs `docker compose up -d --remove-orphans`, and checks health. It does
 **not** pull images (unless you pass `--pull`, which pulls only `api`, `web-admin` and `web-game`,
 never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
 failed backup or migration stops the deploy before the API is recreated. On a host with no MongoDB
-container, the script audits the first-boot probe, starts MongoDB alone, then takes the first backup
-and applies the initial migrations before starting the rest of the stack.
+container, the script audits the first-boot probe, starts MongoDB alone, provisions the application
+user, then takes the first backup and applies the initial migrations before starting the rest of
+the stack. On a legacy unauthenticated container, it refuses when the configured root and
+application users are missing; otherwise it recreates MongoDB with `--auth` after the verified
+backup and before the migrations. The [runbook](docs/runbook.md#enabling-mongodb-authentication)
+documents the one-time user preparation and rollback.
 
 In production, the script also refuses an app tag that is not `vX.Y.Z` and a recorded image digest
 that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check).

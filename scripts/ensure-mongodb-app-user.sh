@@ -5,12 +5,17 @@ set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 
 usage() {
-  echo "Usage: $0 <production|preproduction>" >&2
+  echo "Usage: $0 <production|preproduction> [--lock-held]" >&2
 }
 
-if [[ $# -ne 1 ]]; then
+if [[ $# -lt 1 || $# -gt 2 ]]; then
   usage
   exit 2
+fi
+LOCK_HELD=0
+if [[ $# -eq 2 ]]; then
+  [[ "$2" == "--lock-held" ]] || { usage; exit 2; }
+  LOCK_HELD=1
 fi
 load_environment "$1" || { usage; exit 2; }
 
@@ -19,6 +24,9 @@ require_secret_file "${ENV_FILE}" "${SECRETS_DIR}"
 refuse_placeholders "${ENV_FILE}"
 validate_mongodb_credentials "${ENV_FILE}"
 ensure_state_dir
+if [[ "${LOCK_HELD}" -eq 0 ]]; then
+  acquire_lock "${STATE_DIR}/deploy.lock" "ensure-mongodb-app-user"
+fi
 
 mongo_auth_status=0
 mongodb_auth_enabled || mongo_auth_status=$?
@@ -68,7 +76,7 @@ if ! app_user_output="$(
   )
 )"; then
   reject_audit "mongodb-app-user-refused" "detail=user-update-failed"
-  die "Cannot provision the MongoDB application user on ${MONGO_CONTAINER}: ${app_user_output}"
+  die "Cannot provision the MongoDB application user on ${MONGO_CONTAINER}"
 fi
 action="$(printf '%s\n' "${app_user_output}" | tail -n 1)"
 if [[ "${action}" != "created" && "${action}" != "updated" ]]; then

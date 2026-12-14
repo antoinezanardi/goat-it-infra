@@ -202,7 +202,7 @@ fi
 
 if [[ "$1" == "inspect" && "$*" == *"Config.Cmd"* ]]; then
   if [[ "$*" == *"goat-it-mongodb-"* ]]; then
-    if [[ "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]]; then
+    if [[ "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" || "${FAKE_MONGO_AUTH_INSPECT_FAIL:-0}" == "1" ]]; then
       exit 1
     fi
     if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
@@ -326,17 +326,21 @@ if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
     echo "fake mongosh: forced failure" >&2
     exit 1
   }
-  if [[ "$*" == *"roles: [{ role: \"root\", db: \"admin\" }]"* ]]; then
+  if [[ "$*" == *"const rootRoles = [{ role: \"root\", db: \"admin\" }]"* ]]; then
     [[ "${FAKE_MONGODB_USER_CREATE_FAIL:-0}" == "1" ]] && {
       echo "fake mongosh: forced user creation failure" >&2
       exit 1
     }
-    echo "created"
+    echo "ready"
     exit 0
   fi
-  if [[ "$*" == *"print(count === 0 ? \"empty\" : \"present\")"* ]]; then
+  if [[ "$*" == *"print(\"partial\")"* ]]; then
     if [[ "${FAKE_MONGODB_USERS_PRESENT:-0}" == "1" ]]; then
-      echo "present"
+      echo "complete"
+    elif [[ "${FAKE_MONGODB_USERS_PARTIAL:-0}" == "1" ]]; then
+      echo "partial"
+    elif [[ "${FAKE_MONGODB_USERS_FOREIGN:-0}" == "1" ]]; then
+      echo "foreign"
     else
       echo "empty"
     fi

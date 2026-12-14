@@ -519,6 +519,20 @@ FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_FAIL=1 run "${SERVICE}" production api v1
 assert_nonzero "${STATUS}" "refuses a service deploy when Docker cannot be queried"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=docker-unavailable" "audits the unreadable Docker"
 
+echo "- an unreadable authentication state fails closed"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_MONGO_AUTH_INSPECT_FAIL=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a deploy that cannot read the MongoDB authentication state"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the auth-inspect failure"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=auth-inspect" "names the auth-inspect step"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up after an unreadable auth state"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_INSPECT_FAIL=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy that cannot read the MongoDB authentication state"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the service auth-inspect failure"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API after an unreadable auth state"
+
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 FAKE_MONGO_INSPECT_FAIL=1 run "${STACK}" production

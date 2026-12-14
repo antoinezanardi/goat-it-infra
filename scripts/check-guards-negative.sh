@@ -79,6 +79,16 @@ insert_after_service() { # file service line
   mv "${tmp}" "${file}"
 }
 
+insert_after_line() { # file needle line
+  local file="$1" needle="$2" line="$3" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v needle="${needle}" -v line="${line}" '
+    { print }
+    index($0, needle) { print line }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
 replace_service_network() { # file service replacement
   local file="$1" service="$2" replacement="$3" tmp
   tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
@@ -225,7 +235,17 @@ case_tree mongo-plaintext-root
 replace_first_line "${TMP}/mongo-plaintext-root/compose/production/docker-compose.yml" \
   'MONGO_INITDB_ROOT_USERNAME_FILE: "/run/secrets/mongodb_root_username"' \
   'MONGO_INITDB_ROOT_USERNAME: "root"'
-expect_failure "consistency guard rejects plaintext MongoDB root credentials" "without plaintext root values" mongo-plaintext-root check-consistency.sh
+expect_failure "consistency guard rejects plaintext MongoDB root credentials" "without plaintext root or application credentials" mongo-plaintext-root check-consistency.sh
+
+case_tree mongo-plaintext-service-root
+insert_after_line "${TMP}/mongo-plaintext-service-root/compose/production/docker-compose.yml" \
+  'HOME: "/tmp"' '      MONGODB_ROOT_PASSWORD: "plain"'
+expect_failure "consistency guard rejects a plaintext root credential on the MongoDB service" "without plaintext root or application credentials" mongo-plaintext-service-root check-consistency.sh
+
+case_tree mongo-application-credentials
+insert_after_line "${TMP}/mongo-application-credentials/compose/production/docker-compose.yml" \
+  'HOME: "/tmp"' '      MONGODB_USERNAME: "goat-it-app"'
+expect_failure "consistency guard rejects application credentials on the MongoDB service" "without plaintext root or application credentials" mongo-application-credentials check-consistency.sh
 
 case_tree mongo-secret-mode
 replace_first_line "${TMP}/mongo-secret-mode/compose/production/docker-compose.yml" '        mode: 0400' '        mode: 0444'
@@ -240,6 +260,18 @@ replace_first_line "${TMP}/api-missing-mongo-password/compose/production/docker-
   '      MONGODB_PASSWORD: "${MONGODB_PASSWORD:?MONGODB_PASSWORD is required}"' \
   '      MONGODB_PASSWORD: ""'
 expect_failure "consistency guard rejects an API without MongoDB credentials" "api must receive MONGODB_USERNAME and MONGODB_PASSWORD" api-missing-mongo-password check-consistency.sh
+
+case_tree api-root-credentials
+insert_after_line "${TMP}/api-root-credentials/compose/production/docker-compose.yml" \
+  'MONGODB_PASSWORD: "${MONGODB_PASSWORD:?MONGODB_PASSWORD is required}"' \
+  '      MONGODB_ROOT_PASSWORD: "plain"'
+expect_failure "consistency guard rejects root credentials on the API" "api must not receive MongoDB root credentials" api-root-credentials check-consistency.sh
+
+case_tree web-admin-mongo-credentials
+insert_after_line "${TMP}/web-admin-mongo-credentials/compose/production/docker-compose.yml" \
+  'NUXT_GOAT_IT_API_BASE_URL: "http://goat-it-api-production:9696"' \
+  '      MONGODB_USERNAME: "goat-it-app"'
+expect_failure "consistency guard rejects MongoDB credentials on web-admin" "web-admin must not receive MongoDB credentials" web-admin-mongo-credentials check-consistency.sh
 
 case_tree wildcard-cors
 replace_literal "${TMP}/wildcard-cors/compose/production/docker-compose.yml" \

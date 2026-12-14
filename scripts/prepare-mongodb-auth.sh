@@ -62,17 +62,56 @@ case "${mongo_auth_status}" in
     ;;
 esac
 
-if ! users_output="$(docker exec "${MONGO_CONTAINER}" mongosh --nodb --quiet --eval '
-  const admin = connect("mongodb://127.0.0.1:27017/admin");
-  const count = admin.getSiblingDB("admin").getUsers().length + admin.getSiblingDB("goat-it").getUsers().length;
-  print(count === 0 ? "empty" : "present");
-' 2>&1)"; then
+root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
+root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
+app_user="$(env_file_value "${ENV_FILE}" MONGODB_USERNAME)"
+app_password="$(env_file_value "${ENV_FILE}" MONGODB_PASSWORD)"
+
+if ! users_output="$(
+  (
+    export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_USERNAME="${app_user}"
+    exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_USERNAME "${MONGO_CONTAINER}" \
+      mongosh --nodb --quiet --eval '
+        const admin = connect("mongodb://127.0.0.1:27017/admin");
+        const adminNames = admin.getSiblingDB("admin").getUsers().map(user => user.user);
+        const appNames = admin.getSiblingDB("goat-it").getUsers().map(user => user.user);
+        const names = adminNames.concat(appNames);
+        const rootName = process.env.MONGODB_ROOT_USERNAME;
+        const appName = process.env.MONGODB_USERNAME;
+        if (names.some(name => name !== rootName && name !== appName)) {
+          print("foreign");
+        } else if (names.includes(rootName) && names.includes(appName)) {
+          print("complete");
+        } else if (names.includes(rootName) || names.includes(appName)) {
+          print("partial");
+        } else {
+          print("empty");
+        }
+      ' 2>&1
+  )
+)"; then
   reject_audit "mongodb-auth-prep-refused" "detail=users-unreadable"
-  die "Cannot read the MongoDB users on ${MONGO_CONTAINER}: ${users_output}"
+  die "Cannot read the MongoDB users on ${MONGO_CONTAINER}"
 fi
-if [[ "$(printf '%s\n' "${users_output}" | tail -n 1)" != "empty" ]]; then
-  reject_audit "mongodb-auth-prep-refused" "detail=users-exist"
-  die "MongoDB on ${MONGO_CONTAINER} already contains users; refusing to create them again"
+users_state="$(printf '%s\n' "${users_output}" | tail -n 1)"
+case "${users_state}" in
+  empty | partial)
+    ;;
+  complete)
+    reject_audit "mongodb-auth-prep-refused" "detail=users-exist"
+    die "MongoDB on ${MONGO_CONTAINER} already contains the configured users; run ensure-mongodb-app-user.sh or deploy instead"
+    ;;
+  foreign)
+    reject_audit "mongodb-auth-prep-refused" "detail=foreign-users"
+    die "MongoDB on ${MONGO_CONTAINER} already contains other users; refusing to modify the user set"
+    ;;
+  *)
+    reject_audit "mongodb-auth-prep-refused" "detail=users-unverified"
+    die "Cannot classify the MongoDB user set on ${MONGO_CONTAINER}"
+    ;;
+esac
+if [[ "${users_state}" == "partial" ]]; then
+  echo "A partial configured user set exists; completing the missing user and aligning credentials..."
 fi
 
 if [[ "$(docker inspect --format '{{.State.Running}}' "${API_CONTAINER}" 2> /dev/null || printf 'false')" == "true" ]]; then
@@ -86,11 +125,6 @@ if ! "${SCRIPT_DIR}/backup-mongodb.sh" "${ENVIRONMENT}"; then
   die "The pre-migration backup failed; no user was created"
 fi
 
-root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
-root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
-app_user="$(env_file_value "${ENV_FILE}" MONGODB_USERNAME)"
-app_password="$(env_file_value "${ENV_FILE}" MONGODB_PASSWORD)"
-
 if ! users_created="$(
   (
     export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_ROOT_PASSWORD="${root_password}"
@@ -99,30 +133,54 @@ if ! users_created="$(
       -e MONGODB_USERNAME -e MONGODB_PASSWORD "${MONGO_CONTAINER}" \
       mongosh --nodb --quiet --eval '
         const admin = connect("mongodb://127.0.0.1:27017/admin");
-        if (admin.getSiblingDB("admin").getUsers().length > 0 || admin.getSiblingDB("goat-it").getUsers().length > 0) {
-          print("users-exist");
+        const adminDb = admin.getSiblingDB("admin");
+        const appDb = admin.getSiblingDB("goat-it");
+        const rootName = process.env.MONGODB_ROOT_USERNAME;
+        const appName = process.env.MONGODB_USERNAME;
+        const adminNames = adminDb.getUsers().map(user => user.user);
+        const appNames = appDb.getUsers().map(user => user.user);
+        if (adminNames.concat(appNames).some(name => name !== rootName && name !== appName)) {
+          print("foreign");
           quit(1);
         }
-        admin.getSiblingDB("admin").createUser({
-          user: process.env.MONGODB_ROOT_USERNAME,
-          pwd: process.env.MONGODB_ROOT_PASSWORD,
-          roles: [{ role: "root", db: "admin" }],
-          mechanisms: ["SCRAM-SHA-256"],
-        });
-        admin.getSiblingDB("goat-it").createUser({
-          user: process.env.MONGODB_USERNAME,
-          pwd: process.env.MONGODB_PASSWORD,
-          roles: [{ role: "readWrite", db: "goat-it" }],
-          mechanisms: ["SCRAM-SHA-256"],
-        });
-        print("created");
+        const rootRoles = [{ role: "root", db: "admin" }];
+        const appRoles = [{ role: "readWrite", db: "goat-it" }];
+        if (adminNames.includes(rootName)) {
+          adminDb.updateUser(rootName, {
+            pwd: process.env.MONGODB_ROOT_PASSWORD,
+            roles: rootRoles,
+            mechanisms: ["SCRAM-SHA-256"],
+          });
+        } else {
+          adminDb.createUser({
+            user: rootName,
+            pwd: process.env.MONGODB_ROOT_PASSWORD,
+            roles: rootRoles,
+            mechanisms: ["SCRAM-SHA-256"],
+          });
+        }
+        if (appNames.includes(appName)) {
+          appDb.updateUser(appName, {
+            pwd: process.env.MONGODB_PASSWORD,
+            roles: appRoles,
+            mechanisms: ["SCRAM-SHA-256"],
+          });
+        } else {
+          appDb.createUser({
+            user: appName,
+            pwd: process.env.MONGODB_PASSWORD,
+            roles: appRoles,
+            mechanisms: ["SCRAM-SHA-256"],
+          });
+        }
+        print("ready");
       ' 2>&1
   )
 )"; then
   reject_audit "mongodb-auth-prep-refused" "detail=user-creation-failed"
-  die "Cannot create the MongoDB users on ${MONGO_CONTAINER}: ${users_created}"
+  die "Cannot create the MongoDB users on ${MONGO_CONTAINER}"
 fi
-if [[ "$(printf '%s\n' "${users_created}" | tail -n 1)" != "created" ]]; then
+if [[ "$(printf '%s\n' "${users_created}" | tail -n 1)" != "ready" ]]; then
   reject_audit "mongodb-auth-prep-refused" "detail=user-creation-unverified"
   die "The MongoDB user creation on ${MONGO_CONTAINER} returned an unexpected result"
 fi

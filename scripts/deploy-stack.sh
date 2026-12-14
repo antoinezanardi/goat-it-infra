@@ -121,7 +121,7 @@ if [[ "${MIGRATIONS_SKIPPED_NO_MONGODB}" -eq 1 ]]; then
   # credentials created by the image, then take the first backup and apply the initial
   # migrations before the API is started against an empty schema.
   "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${FIRST_BOOT_TIMEOUT}" mongodb
-  "${SCRIPT_DIR}/ensure-mongodb-app-user.sh" "${ENVIRONMENT}"
+  "${SCRIPT_DIR}/ensure-mongodb-app-user.sh" "${ENVIRONMENT}" --lock-held
   migrate_api
 fi
 audit "deploy-stack up env=${ENVIRONMENT} commit=${COMMIT} wait=${WAIT_TIMEOUT}s"

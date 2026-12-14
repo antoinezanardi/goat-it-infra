@@ -451,13 +451,13 @@ mongodb_root_docker_exec() {
 }
 
 # Reports whether the running MongoDB container was started with access control: 0 when enabled,
-# 1 when disabled or the container cannot be inspected, 2 when Docker cannot be queried.
+# 1 when disabled, 2 when Docker cannot inspect it.
 mongodb_auth_enabled() {
   local command
   if ! command="$(docker inspect --format '{{json .Config.Cmd}}' "${MONGO_CONTAINER}" 2> /dev/null)"; then
     return 2
   fi
-  if jq -e 'type == "array" and any(.[]; type == "string" and (. == "--auth" or . == "--auth=true" or (startswith("--auth=") or startswith("--keyFile"))))' <<< "${command}" > /dev/null 2>&1; then
+  if jq -e 'type == "array" and any(.[]; type == "string" and (. == "--auth" or . == "--auth=true" or . == "--keyFile" or startswith("--keyFile=")))' <<< "${command}" > /dev/null 2>&1; then
     return 0
   fi
   return 1
@@ -962,7 +962,8 @@ ensure_mongodb_auth() {
     1)
       ;;
     *)
-      return 0
+      audit "auth-migration FAILED env=${ENVIRONMENT} target=scram reason=inspect-failed"
+      die "Cannot inspect the MongoDB authentication state on ${MONGO_CONTAINER}; the API was not recreated"
       ;;
   esac
   audit "auth-migration mongodb env=${ENVIRONMENT} target=scram"
@@ -1051,14 +1052,22 @@ migrate_api() {
   fi
 
   # Verify the users before the backup or the container recreation can change anything. An
-  # authenticated container skips this unauthenticated check.
+  # authenticated container skips this unauthenticated check; an unreadable state fails closed.
   local mongo_auth_status=0
   mongodb_auth_enabled || mongo_auth_status=$?
-  if [[ "${mongo_auth_status}" -eq 1 ]]; then
-    if ! require_mongodb_users_for_auth_migration; then
-      exit 1
-    fi
-  fi
+  case "${mongo_auth_status}" in
+    0)
+      ;;
+    1)
+      if ! require_mongodb_users_for_auth_migration; then
+        exit 1
+      fi
+      ;;
+    *)
+      audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=auth-inspect"
+      die "Cannot inspect the MongoDB authentication state on ${MONGO_CONTAINER}; the API was not recreated"
+      ;;
+  esac
 
   if ! "${SCRIPT_DIR}/backup-mongodb.sh" "${ENVIRONMENT}"; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup"

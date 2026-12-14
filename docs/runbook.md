@@ -686,7 +686,7 @@ secret file is mounted and the healthcheck resumes with the new value:
     mongosh --username "$(cat /run/secrets/mongodb_root_username)" \
       --password "$(cat /run/secrets/mongodb_root_password)" \
       --authenticationDatabase admin --quiet \
-      --eval "db.changeUserPassword(\"$(cat /run/secrets/mongodb_root_username)\", process[\"env\"][\"NEW_ROOT_PASSWORD\"])"
+      --eval "db.getSiblingDB(\"admin\").changeUserPassword(\"$(cat /run/secrets/mongodb_root_username)\", process[\"env\"][\"NEW_ROOT_PASSWORD\"])"
   '
 )
 source scripts/lib/common.sh
@@ -800,15 +800,19 @@ environment's origin. A missing value stops `docker compose config` before any c
 ### Enabling MongoDB authentication
 
 This is the one-time transition from an unauthenticated MongoDB to `--auth`. The API image must
-already support `MONGODB_USERNAME`/`MONGODB_PASSWORD` (released before this change reaches the
-environment). The network split must already be deployed; the authentication change can be combined
-with the first stack deploy that applies it.
+already support `MONGODB_USERNAME`/`MONGODB_PASSWORD`. The network split must already be deployed;
+the authentication change can be combined with the first stack deploy that applies it.
 
 1. Update the environment's mode-600 env file with the four MongoDB variables (`openssl rand -hex
    32` for both passwords). Do not deploy yet.
-2. Pause automatic config/service deploys for preproduction (`INFRA_DEPLOY_ENABLED=false`) or use a
-   separately reviewed checkout of the authentication commit; the merge to `main` triggers the
-   preproduction config deploy, and the users must exist before MongoDB restarts with `--auth`.
+2. Pause automatic config/service deploys for preproduction (`INFRA_DEPLOY_ENABLED=false`) until the
+   preparation and stack deploy are complete. Once the authentication commit is on `main`, sync the
+   host checkout to it without deploying so the helper scripts are available:
+   ```bash
+   ./scripts/sync-checkout.sh
+   ```
+   The kill switch keeps the preproduction merge from deploying before the users exist. On
+   production, sync the checkout to the same commit before the production preparation.
 3. Take a fresh verified backup and verify the restore path on that pre-change stack:
    ```bash
    ./scripts/backup-mongodb.sh preproduction
@@ -819,9 +823,10 @@ with the first stack deploy that applies it.
    ```bash
    ./scripts/prepare-mongodb-auth.sh preproduction
    ```
-   The script refuses an already authenticated instance, an existing user set, a failed backup or a
-   failed user creation. Do not run it twice after a partial failure; inspect the users and clean up
-   a partial creation before retrying.
+   The script refuses an already authenticated instance, a complete or foreign user set, a failed
+   backup or a failed user creation. If creation fails after one of the two configured users
+   exists, rerunning the helper completes only the missing configured user and aligns both user
+   records with the env file; a foreign user set is refused without modification.
 5. Deploy the authentication-enabled stack:
    ```bash
    ./scripts/deploy-stack.sh preproduction
@@ -1106,7 +1111,7 @@ inert while authentication is disabled.
    ./scripts/deploy-stack.sh production
    ./scripts/health-check.sh production all
    ```
-4. The new MongoDB credential variables can stay in the mode-600 env file; the pre-authentication
+4. The MongoDB credential variables can stay in the mode-600 env file; the pre-authentication
    Compose files ignore them. Remove them only after the rollback is confirmed and the API no longer
    uses them.
 
@@ -1163,10 +1168,12 @@ Procedure per environment:
      up -d --no-deps --wait --wait-timeout 120 mongodb
    ```
 6. Verify `db.version()`, the counts (`questions` 1100, `question_themes` 17,
-   `migration_changelog` 3), the indexes and `db.runCommand({validate: "<collection>"})`.
+   `migration_changelog` 3), the indexes and `db.runCommand({validate: "<collection>"})` through
+   an authenticated `mongosh` session using the mounted root secret files; unauthenticated queries
+   are refused once `--auth` is active.
 7. Set FCV only after the burn-in (major and minor upgrades only; skip for a same-series patch):
    `db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})` (or `"8.3"` at the
-   intermediate step).
+   intermediate step) over an authenticated session.
 8. Start the API and run `./scripts/health-check.sh <environment>`.
 9. Take and verify a fresh backup with `./scripts/backup-mongodb.sh <environment>`.
 
