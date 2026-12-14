@@ -126,10 +126,13 @@ commit recreates them with the same names and subnets. Compose also recreates th
 only the network attachment changes.
 
 The first stack deploy after the split takes the normal verified backup, then recreates MongoDB alone
-on the backend before the migrations and the full `up`; no manual step is needed for that direction.
-Until a stack deploy has applied the layout, a service deploy is refused because recreating one
-service would leave the stack split across two networks. Do the production stack deploy before the
-next production app release.
+on the backend after that backup and before the migrations and the full `up`; no manual step is
+needed for that direction. From the MongoDB recreation until the full `up` succeeds, the previous API
+cannot reach MongoDB; if the migration fails, fix it and re-run `deploy-stack.sh`, or use the
+rollback step below. Until a stack deploy has applied the layout, a service deploy is refused because
+recreating one service would leave the stack split across two networks. Do the production stack
+deploy before the next production app release. Until that production deploy, the nightly proxy-trust
+check fails for production; that is the expected signal to run it.
 
 A configuration rollback to a commit that predates the edge/backend layout needs one extra step: the
 old deploy script runs its migration one-off container on the legacy network before `up`, while the
@@ -147,7 +150,9 @@ docker compose --env-file /home/debian/goat-it-secrets/production.env \
 ```
 
 The old Compose `up` reattaches MongoDB to the legacy network; the old deploy can then back up and
-migrate. The full `up` recreates the rest of the stack on the legacy network.
+migrate. The full `up` recreates the rest of the stack on the legacy network. After the rollback is
+confirmed, the new `<env>-edge` and `<env>-backend` networks are empty and can be removed with
+`docker network rm`; a later split deploy recreates them.
 
 ### Manually, from a workstation
 

@@ -90,7 +90,7 @@ fi
 
 # Report the one-time reattachment that migrate_api performs after its verified backup. This is
 # informational: the deploy backs up first, then recreates MongoDB on the backend.
-if [[ -n "$(docker ps -a --filter "name=${MONGO_CONTAINER}" --format '{{.Names}}' 2> /dev/null)" ]]; then
+if grep -Fxq "${MONGO_CONTAINER}" < <(docker ps -a --filter "name=${MONGO_CONTAINER}" --format '{{.Names}}' 2> /dev/null); then
   if ! docker inspect --format '{{json .NetworkSettings.Networks}}' "${MONGO_CONTAINER}" 2> /dev/null \
     | jq -e --arg network "${BACKEND_NETWORK_NAME}" 'has($network)' > /dev/null 2>&1; then
     echo "MongoDB will be reattached to ${BACKEND_NETWORK_NAME} after the verified backup."

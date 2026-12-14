@@ -581,7 +581,7 @@ check_public_listeners() {
 # TRUST_PROXY guard in check-consistency.sh. A wrong endpoint silently merges every client behind the
 # backend gateway for the API's rate limits.
 check_proxy_trust() { # environment
-  local environment="$1" rules target
+  local environment="$1" rules target safe_target
   load_environment "${environment}"
   if ! rules="$(sudo -n iptables -t nat -S DOCKER 2>&1)"; then
     warn "**proxy trust ${environment}** — cannot read the Docker NAT rules without sudo"
@@ -615,7 +615,8 @@ raise SystemExit(0 if address in network else 1)
 ' "${target}" "${EDGE_SUBNET}"; then
     pass "**proxy trust ${environment}** — published port ${API_PORT} targets the edge network ${EDGE_SUBNET}"
   else
-    fail "**proxy trust ${environment}** — published port ${API_PORT} targets ${target}, outside the edge network ${EDGE_SUBNET}; TRUST_PROXY and rate limiting are wrong"
+    safe_target="$(sanitize_text "${target}")"
+    fail "**proxy trust ${environment}** — published port ${API_PORT} targets ${safe_target}, outside the edge network ${EDGE_SUBNET}; TRUST_PROXY and rate limiting are wrong"
   fi
 }
 

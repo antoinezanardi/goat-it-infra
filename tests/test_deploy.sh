@@ -210,6 +210,16 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-migr
 assert_before "mongodump" "up -d --no-deps" "backs up before reattaching MongoDB"
 assert_before "up -d --no-deps" "run --rm --no-deps api" "reattaches MongoDB before migrating"
 
+echo "- a failed MongoDB reattachment stops before the migration"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_NETWORKS='{"goat-it-network-production":{}}' \
+  FAKE_DOCKER_FAIL_ON="up -d --no-deps --wait --wait-timeout 120 mongodb" \
+  run "${STACK}" production
+assert_nonzero "${STATUS}" "stops when MongoDB cannot be reattached"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-migration FAILED env=production target=goat-it-production-backend" "audits the failed reattachment"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "does not start the migration container"
+
 echo "- tag state: a service deploy survives a later config deploy"
 : > "${FAKE_DOCKER_LOG}"
 run "${SERVICE}" production api v1.2.3

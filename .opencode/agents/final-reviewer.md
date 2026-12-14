@@ -321,7 +321,10 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - `sync-checkout.sh` accepts only commits on `origin/main`; production requires `--require-tip`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the deploy
-  and leaves the old API running. `web-admin`/`web-game` deploys never migrate. A stack deploy with
+  and leaves the old API running; the exception is the one-time network-layout deploy, which
+  reattaches MongoDB after the verified backup, so a failed migration there leaves the old API
+  without a MongoDB route until fixed or rolled back. `web-admin`/`web-game` deploys never migrate.
+  A stack deploy with
   no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up and migrates
   it before the rest of the stack; an API service deploy refuses that situation. After a network
   layout change, the verified backup runs first and `ensure_mongodb_backend_network` recreates

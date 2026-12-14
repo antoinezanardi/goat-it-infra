@@ -806,8 +806,11 @@ ensure_mongodb_backend_network() {
     return 0
   fi
   audit "network-migration mongodb env=${ENVIRONMENT} target=${BACKEND_NETWORK_NAME}"
-  echo "MongoDB is not attached to ${BACKEND_NETWORK_NAME}; recreating it before the backup and migrations..."
-  "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${timeout}" mongodb
+  echo "MongoDB is not attached to ${BACKEND_NETWORK_NAME}; recreating it after the verified backup and before the migrations..."
+  if ! "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${timeout}" mongodb; then
+    audit "network-migration FAILED env=${ENVIRONMENT} target=${BACKEND_NETWORK_NAME}"
+    die "Cannot reattach MongoDB to ${BACKEND_NETWORK_NAME}; the API was not recreated"
+  fi
 }
 
 # A service deploy recreates one container on the current Compose networks. If the running API is
