@@ -907,7 +907,8 @@ month, after the daily backups and before the 04:37 UTC audit. The script:
 - picks the newest local preproduction archive and requires its sidecar;
 - verifies the sidecar environment, size and sha256, and `gzip -t`;
 - starts a throwaway MongoDB container from the running image with `--network none`, a tmpfs data
-  directory, `--user 999:999`, `--cap-drop ALL` and no published port;
+  directory, `--user 999:999`, `--cap-drop ALL` and no published port, with mongod's 500 MB
+  index-build free-space floor disabled because the sized tmpfs cannot provide it;
 - restores into a scratch database with `mongorestore --archive --gzip --drop --stopOnError`;
 - compares the restored collection counts and the latest migration with the sidecar (a missing
   collection, an archive migration older than the sidecar, or a first migration in an archive whose

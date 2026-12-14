@@ -229,6 +229,8 @@ start_mongo() {
     || fail_run "Cannot inspect the running MongoDB container ${MONGO_CONTAINER}"
   [[ -n "${image}" ]] || fail_run "Cannot resolve the MongoDB image from ${MONGO_CONTAINER}"
   docker rm -f "${CONTAINER_NAME}" > /dev/null 2>&1 || true
+  # The sized tmpfs cannot offer the 500 MB of free space mongod requires before an index build, so
+  # the documented 0 disables that floor for this throwaway copy. A real lack of space still fails.
   CONTAINER_ID="$(docker run -d --rm --name "${CONTAINER_NAME}" --network none --pull=never \
     --user 999:999 --cap-drop ALL --security-opt no-new-privileges --read-only \
     --memory 768m --pids-limit 256 --stop-timeout 30 \
@@ -236,7 +238,8 @@ start_mongo() {
     --tmpfs "/data/configdb:rw,noexec,nosuid,nodev,size=64m,uid=999,gid=999,mode=0700" \
     --tmpfs "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777" \
     "${image}" mongod --dbpath /data/db --bind_ip 127.0.0.1 --port 27017 \
-    --wiredTigerCacheSizeGB 0.256 --setParameter diagnosticDataCollectionEnabled=false)" \
+    --wiredTigerCacheSizeGB 0.256 --setParameter diagnosticDataCollectionEnabled=false \
+    --setParameter indexBuildMinAvailableDiskSpaceMB=0)" \
     || fail_run "Cannot start the throwaway MongoDB container"
   [[ -n "${CONTAINER_ID}" ]] || fail_run "Docker did not return a throwaway container ID"
   local attempt

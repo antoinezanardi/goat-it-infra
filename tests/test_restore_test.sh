@@ -51,6 +51,7 @@ assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--cap-drop ALL" "drops every capa
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--user 999:999" "runs as the MongoDB user"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--pull=never" "never pulls an image"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--tmpfs /data/db" "uses a tmpfs data directory"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--setParameter indexBuildMinAvailableDiskSpaceMB=0" "disables the index-build free-space floor on the tmpfs"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--nsFrom=goat-it.*" "remaps the source namespace"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "docker rm -f goat-it-restore-test-preproduction" "removes the throwaway container"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "exec goat-it-mongodb-preproduction" "never execs the live MongoDB container"
