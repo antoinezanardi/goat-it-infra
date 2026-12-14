@@ -91,8 +91,17 @@ make secrets # gitleaks working tree + history
 - Every service declares `mem_limit`, `cpus`, `pids_limit`, `init` and a `stop_grace_period`. App
   services are `read_only`, `user: "1000:1000"`, `cap_drop: [ALL]` and only mount one sized `/tmp`
   tmpfs; MongoDB is `user: "999:999"`, `cap_drop: [ALL]`, has no `cap_add` and runs with
-  `--wiredTigerCacheSizeGB 0.6`. `check-consistency.sh` and `scripts/check-guards-negative.sh`
+  `--wiredTigerCacheSizeGB 0.6 --auth`. `check-consistency.sh` and `scripts/check-guards-negative.sh`
   enforce the profile.
+- MongoDB authenticates with SCRAM. The root credentials are environment-backed Compose secrets
+  (`MONGODB_ROOT_USERNAME` / `MONGODB_ROOT_PASSWORD`) mounted in the MongoDB container as uid/gid
+  `999`, mode `0400`, and read through `MONGO_INITDB_ROOT_USERNAME_FILE` /
+  `MONGO_INITDB_ROOT_PASSWORD_FILE`. The API and migrations use the least-privilege application user
+  (`MONGODB_USERNAME` / `MONGODB_PASSWORD`, `readWrite` on `goat-it`). The deploy scripts validate
+  all four credentials (`validate_mongodb_credentials`), and backup, restore, user provisioning and
+  the one-time authentication transition use the root user without putting passwords in Docker
+  command arguments. `check-consistency.sh` enforces the secret layout and forbids root credentials
+  on the API; keep `env/*.env.example`, Compose and `scripts/check-env-examples.sh` in step.
 - Production Compose requires the three image tag variables with `${VAR:?}`; it has no `latest`
   fallback. `CORS_ORIGIN` is the public website origin of the environment (`https://goat-it.fr`
   production, `https://staging.goat-it.fr` preproduction), never `*`; the deploy scripts validate the
@@ -208,9 +217,15 @@ make secrets # gitleaks working tree + history
   backup or migration stops the deploy and leaves the old API running; the exception is the one-time
   network-layout deploy, which reattaches MongoDB to the new backend after the verified backup, so a
   failed migration there leaves the old API without a MongoDB route until the deploy is fixed or
-  rolled back. `web-admin`/`web-game` deploys never migrate. A stack deploy with no MongoDB container
-  starts MongoDB alone, audits the first-boot probe, then backs up and migrates it before the rest
-  of the stack; an API service deploy refuses that situation.
+  rolled back. On the one-time authentication transition (`ensure_mongodb_auth`), the deploy
+  verifies the configured root and application users on the unauthenticated instance before the
+  backup, refuses when they are missing, then recreates MongoDB with `--auth` after the verified
+  backup and before the migrations. `web-admin`/`web-game` deploys never migrate. A stack deploy with
+  no MongoDB container starts MongoDB alone, audits the first-boot probe, provisions the application
+  user with `ensure-mongodb-app-user.sh`, then backs up and migrates it before the rest of the stack;
+  an API service deploy refuses that situation. `prepare-mongodb-auth.sh` performs the one-time user
+  creation on an unauthenticated instance; `ensure-mongodb-app-user.sh` creates or updates the
+  application user for first boot, disaster recovery and password rotation.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`; the broker requires
   `--require-tip` for production and refuses each guard with an audited reason. Don't bypass them.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly
@@ -229,7 +244,9 @@ make secrets # gitleaks working tree + history
   restored configuration and reloads only if that test passes.
 - `scripts/restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and
   an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
-  verifies the archive size and sha256. `scripts/restore-test.sh` restores into a throwaway
+  verifies the archive size and sha256. Backups and scratch restores detect whether the running
+  MongoDB uses `--auth`, require the validated root credentials when it does, and use the process
+  environment or a temporary config file instead of Docker command arguments. `scripts/restore-test.sh` restores into a throwaway
   `--network none` container and writes `restore-test-<environment>.json` in the state directory;
   the nightly audit reads the preproduction result. The sidecar records collection counts and the
   latest `migration_changelog` entry; old sidecars without them are reported, not failed.

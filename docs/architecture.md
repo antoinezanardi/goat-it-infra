@@ -14,7 +14,7 @@ flowchart LR
     nginx -->|127.0.0.1:9696 / 9494| api[api]
     game -->|edge| api
     admin -->|edge| api
-    api -->|backend, internal| mongo[(mongodb<br/>no published port)]
+    api -->|backend, internal, auth| mongo[(mongodb<br/>SCRAM auth, no published port)]
   end
 ```
 
@@ -26,7 +26,9 @@ flowchart LR
 - `web-admin` and `web-game` run server-side (Nuxt/Nitro) and call the API over the **edge**
   network; their API keys never reach a browser. MongoDB is attached to the **backend** network
   only, and the web containers cannot resolve or reach it. The backend is `internal: true`: it has
-  no default route, so the API keeps its outbound path through the edge.
+  no default route, so the API keeps its outbound path through the edge. MongoDB requires SCRAM
+  authentication; its root credentials are delivered through mode-0400 environment-backed secret
+  files and the API connects as a `readWrite` user on `goat-it`.
 - `scripts/check-network-subnets.sh` runs before a stack deploy and refuses a subnet overlap with
   the co-located project. `TRUST_PROXY` is the edge gateway, never the backend gateway.
 - Every service has explicit memory, CPU and PID limits, `init: true` and a stop grace period. The
@@ -66,9 +68,12 @@ flowchart LR
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. The migration holds the per-environment backup
   lock, so a backup cannot sample the migration state and dump on either side of it. A failed backup
-  or migration stops before the old API container is replaced. A stack deploy with no MongoDB
-  container starts MongoDB alone, audits the first-boot probe, then backs up and migrates the
-  now-healthy database before starting the rest of the stack. A production config deploy also
+  or migration stops before the old API container is replaced. On the one-time authentication
+  transition, the deploy verifies the configured users on the running instance, recreates MongoDB
+  with `--auth` after the verified backup and before the migrations, and refuses when the users are
+  missing. A stack deploy with no MongoDB container starts MongoDB alone, audits the first-boot
+  probe, provisions the application user with the root credentials created by the image, then backs
+  up and migrates the now-healthy database before starting the rest of the stack. A production config deploy also
   refuses a recorded app digest that no longer matches the local image; a config deploy in either
   environment refuses an unplanned MongoDB image change.
 - A service deploy captures the running image before pulling. If `up --wait` or `health-check.sh`
@@ -104,7 +109,7 @@ flowchart LR
 | Thing | Location | In Git? |
 |---|---|---|
 | Compose stacks, Nginx vhosts and shared snippets, scripts, workflows | this repository | yes |
-| Secrets (`production.env`, `preproduction.env`) | `/home/debian/goat-it-secrets/` | never |
+| Secrets (`production.env`, `preproduction.env`, including the MongoDB credentials) | `/home/debian/goat-it-secrets/` | never |
 | Deployed image tags, deployment history, lock, restore-test result | `/home/debian/goat-it-state/` | never |
 | TLS certificates and keys | `/etc/letsencrypt/` | never |
 | Basic Auth file for the admin vhost | `/etc/nginx/.htpasswd_admin` | never |

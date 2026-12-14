@@ -21,6 +21,24 @@ load_backup_env_settings
 
 command -v jq > /dev/null 2>&1 || die "jq is required to write the backup sidecar"
 command -v sha256sum > /dev/null 2>&1 || die "sha256sum is required to write the backup sidecar"
+require_secret_file "${ENV_FILE}" "${SECRETS_DIR}"
+refuse_placeholders "${ENV_FILE}"
+
+# The running container's command determines whether the dump must authenticate. An unauthenticated
+# instance is only valid during the one-time authentication migration; once --auth is active the
+# configured root credentials are mandatory and validated.
+mongo_auth_status=0
+mongodb_auth_enabled || mongo_auth_status=$?
+case "${mongo_auth_status}" in
+  0)
+    validate_mongodb_credentials "${ENV_FILE}"
+    ;;
+  1)
+    ;;
+  *)
+    die "Cannot determine whether MongoDB authentication is enabled on ${MONGO_CONTAINER}"
+    ;;
+esac
 
 # A per-environment ping URL wins over the shared one.
 readonly PING_URL_VARIABLE="GOAT_IT_BACKUP_PING_URL_${ENVIRONMENT^^}"
@@ -68,7 +86,12 @@ fi
 # failure fails the backup before any archive is written.
 METADATA_SCRIPT="$(cat <<JS
 try {
-  const database = db.getSiblingDB("${DATABASE}");
+  const username = process.env.MONGODB_ROOT_USERNAME || "";
+  const pass = process.env.MONGODB_ROOT_PASSWORD || "";
+  const connection = connect(username && pass
+    ? "mongodb://" + encodeURIComponent(username) + ":" + encodeURIComponent(pass) + "@127.0.0.1:27017/admin?authSource=admin"
+    : "mongodb://127.0.0.1:27017");
+  const database = connection.getSiblingDB("${DATABASE}");
   const collections = {};
   for (const name of database.getCollectionNames().sort()) {
     if (name.startsWith("system.")) {
@@ -88,8 +111,14 @@ try {
 }
 JS
 )"
-if ! METADATA_OUTPUT="$(docker exec "${MONGO_CONTAINER}" mongosh --quiet --eval "${METADATA_SCRIPT}" 2>&1)"; then
-  die "Cannot read the backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+if [[ "${mongo_auth_status}" -eq 0 ]]; then
+  if ! METADATA_OUTPUT="$(mongodb_root_docker_exec "${MONGO_CONTAINER}" mongosh --nodb --quiet --eval "${METADATA_SCRIPT}" 2>&1)"; then
+    die "Cannot read the backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+  fi
+else
+  if ! METADATA_OUTPUT="$(docker exec "${MONGO_CONTAINER}" mongosh --nodb --quiet --eval "${METADATA_SCRIPT}" 2>&1)"; then
+    die "Cannot read the backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+  fi
 fi
 METADATA_JSON="$(printf '%s\n' "${METADATA_OUTPUT}" | tail -n 1)"
 if ! jq -e 'has("collections") and has("migration")' <<< "${METADATA_JSON}" > /dev/null 2>&1; then
@@ -97,7 +126,16 @@ if ! jq -e 'has("collections") and has("migration")' <<< "${METADATA_JSON}" > /d
 fi
 
 echo "Dumping '${DATABASE}' from ${MONGO_CONTAINER}..."
-docker exec "${MONGO_CONTAINER}" mongodump --db "${DATABASE}" --archive --gzip > "${PARTIAL_FILE}"
+if [[ "${mongo_auth_status}" -eq 0 ]]; then
+  if ! mongodb_root_docker_exec "${MONGO_CONTAINER}" sh -c \
+    'printf "%s\n" "$MONGODB_ROOT_PASSWORD" | mongodump --username "$MONGODB_ROOT_USERNAME" --authenticationDatabase admin --db goat-it --archive --gzip' > "${PARTIAL_FILE}"; then
+    die "MongoDB dump failed for ${MONGO_CONTAINER}"
+  fi
+else
+  if ! docker exec "${MONGO_CONTAINER}" mongodump --db "${DATABASE}" --archive --gzip > "${PARTIAL_FILE}"; then
+    die "MongoDB dump failed for ${MONGO_CONTAINER}"
+  fi
+fi
 
 [[ -s "${PARTIAL_FILE}" ]] || die "Backup is empty: nothing was kept"
 gzip -t "${PARTIAL_FILE}" || die "Backup failed the gzip integrity test: nothing was kept"

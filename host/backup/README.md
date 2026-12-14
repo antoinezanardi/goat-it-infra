@@ -163,9 +163,9 @@ still refuses the live `goat-it` database and the system databases. Prefer `rest
 it never touches the live MongoDB.
 
 ```bash
-# Only for a restore-mongodb.sh scratch restore:
-docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.getCollectionNames()'
-docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.dropDatabase()'
+# Only for a restore-mongodb.sh scratch restore (authenticated as the MongoDB root user):
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin goat-it-restore --quiet --eval "db.getCollectionNames()"'
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin goat-it-restore --quiet --eval "db.dropDatabase()"'
 ```
 
 Keep the transferred archive and sidecar at mode `600` in the private restore directory. Rehearse at

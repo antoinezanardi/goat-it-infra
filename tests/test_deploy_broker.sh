@@ -3,6 +3,8 @@
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 new_sandbox
+write_secrets production 600
+write_secrets preproduction 600
 ROOT="${SANDBOX}/broker"
 mkdir -p "${ROOT}/scripts/lib"
 cp "${REPO}/scripts/lib/common.sh" "${ROOT}/scripts/lib/common.sh"

@@ -217,6 +217,30 @@ case_tree mongo-cache
 replace_literal "${TMP}/mongo-cache/compose/production/docker-compose.yml" '--wiredTigerCacheSizeGB' '--cache-disabled'
 expect_failure "consistency guard rejects a missing WiredTiger cache cap" "wiredTigerCacheSizeGB" mongo-cache check-consistency.sh
 
+case_tree mongo-no-auth
+replace_literal "${TMP}/mongo-no-auth/compose/production/docker-compose.yml" '"--wiredTigerCacheSizeGB", "0.6", "--auth"' '"--wiredTigerCacheSizeGB", "0.6"'
+expect_failure "consistency guard rejects MongoDB without --auth" "--auth" mongo-no-auth check-consistency.sh
+
+case_tree mongo-plaintext-root
+replace_first_line "${TMP}/mongo-plaintext-root/compose/production/docker-compose.yml" \
+  'MONGO_INITDB_ROOT_USERNAME_FILE: "/run/secrets/mongodb_root_username"' \
+  'MONGO_INITDB_ROOT_USERNAME: "root"'
+expect_failure "consistency guard rejects plaintext MongoDB root credentials" "without plaintext root values" mongo-plaintext-root check-consistency.sh
+
+case_tree mongo-secret-mode
+replace_first_line "${TMP}/mongo-secret-mode/compose/production/docker-compose.yml" '        mode: 0400' '        mode: 0444'
+expect_failure "consistency guard rejects a readable MongoDB secret" "uid/gid 999 and mode 0400" mongo-secret-mode check-consistency.sh
+
+case_tree mongo-secret-uid
+replace_first_line "${TMP}/mongo-secret-uid/compose/production/docker-compose.yml" '        uid: "999"' '        uid: "0"'
+expect_failure "consistency guard rejects a root-owned MongoDB secret" "uid/gid 999 and mode 0400" mongo-secret-uid check-consistency.sh
+
+case_tree api-missing-mongo-password
+replace_first_line "${TMP}/api-missing-mongo-password/compose/production/docker-compose.yml" \
+  '      MONGODB_PASSWORD: "${MONGODB_PASSWORD:?MONGODB_PASSWORD is required}"' \
+  '      MONGODB_PASSWORD: ""'
+expect_failure "consistency guard rejects an API without MongoDB credentials" "api must receive MONGODB_USERNAME and MONGODB_PASSWORD" api-missing-mongo-password check-consistency.sh
+
 case_tree wildcard-cors
 replace_literal "${TMP}/wildcard-cors/compose/production/docker-compose.yml" \
   'CORS_ORIGIN: "${CORS_ORIGIN:?CORS_ORIGIN is required}"' 'CORS_ORIGIN: "*"'
@@ -273,6 +297,14 @@ expect_success "env-example guard recognises \${VAR:+...}" env-alternate check-e
 case_tree env-missing
 printf '\nx-probe: "${UNKNOWN_VARIABLE}"\n' >> "${TMP}/env-missing/compose/preproduction/docker-compose.yml"
 expect_failure "env-example guard rejects an undocumented variable" "Variables differ from those required" env-missing check-env-examples.sh
+
+case_tree env-missing-mongodb-password
+replace_first_line "${TMP}/env-missing-mongodb-password/env/production.env.example" 'MONGODB_PASSWORD=CHANGE_ME' ''
+expect_failure "env-example guard rejects a missing MongoDB password variable" "Variables differ from those required" env-missing-mongodb-password check-env-examples.sh
+
+case_tree env-secret-environment
+printf '\nsecrets:\n  extra_secret:\n    environment: UNDOCUMENTED_SECRET\n' >> "${TMP}/env-secret-environment/compose/production/docker-compose.yml"
+expect_failure "env-example guard recognises a secret environment variable" "Variables differ from those required" env-secret-environment check-env-examples.sh
 
 if (( FAILURES != 0 )); then
   echo "Negative guard tests failed." >&2

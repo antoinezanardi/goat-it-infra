@@ -119,6 +119,8 @@ services:
       MONGODB_HOST: "goat-it-mongodb-production"
       MONGODB_PORT: "27017"
       MONGODB_DATABASE: "goat-it"
+      MONGODB_USERNAME: "${MONGODB_USERNAME:?MONGODB_USERNAME is required}"
+      MONGODB_PASSWORD: "${MONGODB_PASSWORD:?MONGODB_PASSWORD is required}"
       FALLBACK_LOCALE: "fr"
       API_KEY_HMAC_SECRET: "${API_KEY_HMAC_SECRET:?API_KEY_HMAC_SECRET is required}"
       ADMIN_API_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
@@ -163,13 +165,32 @@ services:
     environment:
       # Keep mongosh healthcheck history and logs out of the data volume.
       HOME: "/tmp"
+      # The image reads the root credentials from its mounted secret files on a fresh volume.
+      MONGO_INITDB_ROOT_USERNAME_FILE: "/run/secrets/mongodb_root_username"
+      MONGO_INITDB_ROOT_PASSWORD_FILE: "/run/secrets/mongodb_root_password"
     # Without a container limit the default cache is about 1.37 GiB on this host; with the 1.5 GiB
     # limit the computed default can fall to the 0.256 GB floor, so the 0.6 GiB value is explicit.
-    command: ["--wiredTigerCacheSizeGB", "0.6"]
+    command: ["--wiredTigerCacheSizeGB", "0.6", "--auth"]
     volumes:
       - goat_it_production_mongodb_data_container_production:/data/db
+    secrets:
+      - source: mongodb_root_username
+        target: mongodb_root_username
+        uid: "999"
+        gid: "999"
+        mode: 0400
+      - source: mongodb_root_password
+        target: mongodb_root_password
+        uid: "999"
+        gid: "999"
+        mode: 0400
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test:
+        - CMD-SHELL
+        - >-
+          MONGODB_ROOT_USERNAME="$$(cat /run/secrets/mongodb_root_username)"
+          MONGODB_ROOT_PASSWORD="$$(cat /run/secrets/mongodb_root_password)"
+          mongosh --nodb --quiet --eval 'const user = encodeURIComponent(process.env.MONGODB_ROOT_USERNAME); const pass = encodeURIComponent(process.env.MONGODB_ROOT_PASSWORD); const connection = connect("mongodb://" + user + ":" + pass + "@127.0.0.1:27017/admin?authSource=admin"); if (connection.adminCommand({ ping: 1 }).ok !== 1) { quit(1); }'
       interval: 10s
       timeout: 5s
       retries: 5
@@ -179,6 +200,14 @@ services:
     restart: unless-stopped
     logging: *default-logging
     security_opt: *default-security
+
+# Root credentials are delivered as mode-0400 files inside the MongoDB container instead of
+# plaintext environment values. The official image reads them through its _FILE variables.
+secrets:
+  mongodb_root_username:
+    environment: MONGODB_ROOT_USERNAME
+  mongodb_root_password:
+    environment: MONGODB_ROOT_PASSWORD
 
 networks:
   # Public-facing edge: the web apps, the API and the loopback-published ports. Its gateway is

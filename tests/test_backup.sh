@@ -3,10 +3,13 @@
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 new_sandbox
+write_secrets production 600
+write_secrets preproduction 600
 export GOAT_IT_BACKUP_DIR="${SANDBOX}/backups"
 BACKUP="${REPO}/scripts/backup-mongodb.sh"
 RESTORE="${REPO}/scripts/restore-mongodb.sh"
 DIR="${GOAT_IT_BACKUP_DIR}/production"
+DUMMY_FILLER="$(printf 'x%.0s' {1..40})"
 
 install_counter_date() {
   cat > "${SANDBOX}/bin/date" <<'FAKE'
@@ -49,6 +52,18 @@ assert_status "1" "$(jq -r '.migration.migrationBlock' "${SIDECAR}")" "records t
 for archive in "${DIR}"/*.archive.gz; do
   assert_file "${archive}.json" "publishes no archive without its sidecar"
 done
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "-e MONGODB_ROOT_USERNAME" "passes the root credentials through the process environment"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "${DUMMY_FILLER}" "never puts the root password in the Docker command line"
+assert_not_contains "${OUT}" "${DUMMY_FILLER}" "never prints the root password"
+
+echo "- an unauthenticated legacy container dumps without credentials"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+sed -i '/^MONGODB_/d' "${GOAT_IT_SECRETS_DIR}/production.env"
+FAKE_MONGO_AUTH_DISABLED=1 run "${BACKUP}" production
+assert_status 0 "${STATUS}" "writes a backup before authentication is enabled"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump --db goat-it" "uses the unauthenticated dump for a legacy container"
+write_secrets production 600
+rm -f "${SANDBOX}/mongo-auth-enabled"
 
 echo "- an orphan sidecar is pruned"
 printf '{}' > "${DIR}/goat-it-orphan.archive.gz.json"
@@ -292,7 +307,10 @@ run "${RESTORE}" production "${FILE}" goat-it
 assert_nonzero "${STATUS}" "refuses the live database"
 run "${RESTORE}" production "${FILE}"
 assert_status 0 "${STATUS}" "restores into the scratch database by default"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--nsTo=goat-it-restore.*" "targets goat-it-restore"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "goat-it-restore.*" "targets goat-it-restore"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "-e MONGODB_ROOT_USERNAME" "authenticates the scratch restore with the root credentials"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--config" "keeps the restore password in a temporary config file"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "${DUMMY_FILLER}" "never puts the restore password in the Docker command line"
 run "${RESTORE}" production "${FILE}" admin
 assert_nonzero "${STATUS}" "refuses a MongoDB system database"
 assert_contains "${OUT}" "system database" "explains the system database refusal"

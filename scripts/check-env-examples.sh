@@ -16,20 +16,34 @@ fail() {
 
 secret_placeholder() {
   case "$1" in
-    API_KEY_HMAC_SECRET | ADMIN_API_KEY | GAME_API_KEY) echo "CHANGE_ME" ;;
+    API_KEY_HMAC_SECRET | ADMIN_API_KEY | GAME_API_KEY | MONGODB_ROOT_USERNAME | MONGODB_ROOT_PASSWORD | MONGODB_USERNAME | MONGODB_PASSWORD) echo "CHANGE_ME" ;;
     SENTRY_DSN | NUXT_PUBLIC_SENTRY_DSN) echo "https://CHANGE_ME@sentry.invalid/0" ;;
     *) return 1 ;;
   esac
 }
 
 # Variables the Compose files reference in any interpolation form: ${VAR}, ${VAR:?},
-# ${VAR:-...}, ${VAR:+...}. Commented lines are ignored.
+# ${VAR:-...}, ${VAR:+...}, plus top-level secret environments (`environment: VAR`). Commented
+# lines are ignored.
 required_variables() {
-  sed -E 's/[[:space:]]+#.*$//' "${REPO_ROOT}"/compose/*/docker-compose.yml \
-    | grep -v '^[[:space:]]*#' \
-    | grep -o -E '\$\{[A-Z_][A-Z0-9_]*[^}]*\}' \
-    | sed -E 's/^\$\{([A-Z_][A-Z0-9_]*).*/\1/' \
-    | sort -u
+  {
+    sed -E 's/[[:space:]]+#.*$//' "${REPO_ROOT}"/compose/*/docker-compose.yml \
+      | grep -v '^[[:space:]]*#' \
+      | grep -o -E '\$\{[A-Z_][A-Z0-9_]*[^}]*\}' \
+      | sed -E 's/^\$\{([A-Z_][A-Z0-9_]*).*/\1/' || true
+    sed -E 's/[[:space:]]+#.*$//' "${REPO_ROOT}"/compose/*/docker-compose.yml \
+      | grep -v '^[[:space:]]*#' \
+      | awk '
+        /^secrets:/ { in_secrets = 1; next }
+        /^[^[:space:]]/ { in_secrets = 0 }
+        in_secrets && /^[[:space:]]+environment:[[:space:]]*[A-Z_][A-Z0-9_]*[[:space:]]*$/ {
+          line = $0
+          sub(/^[[:space:]]+environment:[[:space:]]*/, "", line)
+          sub(/[[:space:]]+$/, "", line)
+          print line
+        }
+      '
+  } | sort -u
 }
 
 for environment in production preproduction; do

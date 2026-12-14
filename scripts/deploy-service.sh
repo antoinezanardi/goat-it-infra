@@ -55,6 +55,7 @@ require_secret_file "${ENV_FILE}" "${SECRETS_DIR}"
 refuse_placeholders "${ENV_FILE}"
 validate_api_keys "${ENV_FILE}"
 validate_cors_origin "${ENV_FILE}"
+validate_mongodb_credentials "${ENV_FILE}"
 ensure_state_dir
 acquire_lock "${STATE_DIR}/deploy.lock" "deploy-service"
 

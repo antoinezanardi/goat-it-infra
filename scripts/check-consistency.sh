@@ -144,9 +144,45 @@ for environment in production preproduction; do
       (([.volumes[]? | select(.type == "bind")] | length) > 0) or
       (([.volumes[]? | select(.type == "volume" and .target == "/data/db")] | length) != 1) or
       (([.command[]? | select(. == "--wiredTigerCacheSizeGB")] | length) != 1) or
-      (([.command[]? | select(. == "0.6")] | length) != 1)
+      (([.command[]? | select(. == "0.6")] | length) != 1) or
+      (([.command[]? | select(. == "--auth")] | length) != 1)
     ) | "mongodb"' <<< "${rendered}")"
-  [[ -z "${mongo_profile}" ]] || fail "${label}: mongodb must run as 999:999 with HOME=/tmp, cap_drop ALL, without cap_add or bind mounts, and with --wiredTigerCacheSizeGB 0.6"
+  [[ -z "${mongo_profile}" ]] || fail "${label}: mongodb must run as 999:999 with HOME=/tmp, cap_drop ALL, without cap_add or bind mounts, and with --wiredTigerCacheSizeGB 0.6 --auth"
+
+  # 5c-bis. MongoDB authenticates with the root credentials delivered through two environment-backed
+  # secret files owned by uid/gid 999 (mode 0400), referenced through the image's _FILE variables.
+  mongo_auth_profile="$(jq -r --arg service "mongodb" '
+    . as $root |
+    .services.mongodb as $mongo |
+    (($mongo.healthcheck.test // []) | join(" ")) as $healthcheck |
+    $mongo |
+    select(
+      (($root.secrets.mongodb_root_username.environment // "") != "MONGODB_ROOT_USERNAME") or
+      (($root.secrets.mongodb_root_password.environment // "") != "MONGODB_ROOT_PASSWORD") or
+      (([$root.secrets | keys[]] | sort) != ["mongodb_root_password", "mongodb_root_username"]) or
+      (.environment.MONGO_INITDB_ROOT_USERNAME_FILE // "") != "/run/secrets/mongodb_root_username" or
+      (.environment.MONGO_INITDB_ROOT_PASSWORD_FILE // "") != "/run/secrets/mongodb_root_password" or
+      (.environment | has("MONGO_INITDB_ROOT_USERNAME") or has("MONGO_INITDB_ROOT_PASSWORD")) or
+      (([.secrets[]? | select(.source == "mongodb_root_username" and .target == "mongodb_root_username" and .uid == "999" and .gid == "999" and .mode == "0400")] | length) != 1) or
+      (([.secrets[]? | select(.source == "mongodb_root_password" and .target == "mongodb_root_password" and .uid == "999" and .gid == "999" and .mode == "0400")] | length) != 1) or
+      (([.secrets[]?] | length) != 2) or
+      (($healthcheck | contains("/run/secrets/mongodb_root_username")) | not) or
+      (($healthcheck | contains("/run/secrets/mongodb_root_password")) | not)
+    ) | $service' <<< "${rendered}")"
+  [[ -z "${mongo_auth_profile}" ]] || fail "${label}: mongodb must use its root credentials through the two environment secrets, _FILE variables, uid/gid 999 and mode 0400, without plaintext root values"
+
+  other_secrets_services="$(jq -r '.services | to_entries[] | select(.key != "mongodb" and ((.value.secrets // []) | length) > 0) | .key' <<< "${rendered}")"
+  [[ -z "${other_secrets_services}" ]] || fail "${label}: only mongodb may mount secrets (found: ${other_secrets_services})"
+
+  # 5c-ter. The API receives the least-privilege application credentials; the web containers never do.
+  api_mongo_credentials="$(jq -r '.services.api.environment | select((.MONGODB_USERNAME // "") != "" and (.MONGODB_PASSWORD // "") != "") | "ok"' <<< "${rendered}")"
+  [[ "${api_mongo_credentials}" == "ok" ]] || fail "${label}: api must receive MONGODB_USERNAME and MONGODB_PASSWORD"
+  api_root_credentials="$(jq -r '.services.api.environment | to_entries[] | select(.key | test("^MONGODB_ROOT_")) | .key' <<< "${rendered}")"
+  [[ -z "${api_root_credentials}" ]] || fail "${label}: api must not receive MongoDB root credentials (found: ${api_root_credentials})"
+  for service in web-admin web-game; do
+    web_mongo_credentials="$(jq -r --arg service "${service}" '.services[$service].environment | to_entries[] | select(.key | test("^MONGODB_")) | .key' <<< "${rendered}")"
+    [[ -z "${web_mongo_credentials}" ]] || fail "${label}: ${service} must not receive MongoDB credentials (found: ${web_mongo_credentials})"
+  done
 
   # 5d. The API has an explicit heap cap and the environment's public CORS origin (never "*").
   api_profile="$(jq -r --arg cors "${CORS_ORIGIN}" '

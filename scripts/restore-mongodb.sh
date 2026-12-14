@@ -17,6 +17,23 @@ if [[ -z "${ENVIRONMENT_ARG}" || -z "${BACKUP_FILE}" || $# -gt 3 ]]; then
 fi
 load_environment "${ENVIRONMENT_ARG}" || { usage; exit 2; }
 
+require_secret_file "${ENV_FILE}" "${SECRETS_DIR}"
+refuse_placeholders "${ENV_FILE}"
+command -v jq > /dev/null 2>&1 || die "jq is required to inspect the MongoDB authentication state"
+
+mongo_auth_status=0
+mongodb_auth_enabled || mongo_auth_status=$?
+case "${mongo_auth_status}" in
+  0)
+    validate_mongodb_credentials "${ENV_FILE}"
+    ;;
+  1)
+    ;;
+  *)
+    die "Cannot determine whether MongoDB authentication is enabled on ${MONGO_CONTAINER}"
+    ;;
+esac
+
 [[ -f "${BACKUP_FILE}" && -r "${BACKUP_FILE}" ]] || die "Backup file is missing or unreadable: ${BACKUP_FILE}"
 [[ "${TARGET_DB}" =~ ^[A-Za-z0-9_-]+$ ]] || usage_error "Invalid target database name: ${TARGET_DB}"
 
@@ -70,12 +87,25 @@ else
 fi
 
 echo "Restoring ${BACKUP_FILE} into database '${TARGET_DB}' on ${MONGO_CONTAINER}..."
-docker exec -i "${MONGO_CONTAINER}" mongorestore \
-  --archive \
-  --gzip \
-  --drop \
-  --nsFrom="goat-it.*" \
-  --nsTo="${TARGET_DB}.*" < "${BACKUP_FILE}"
+if [[ "${mongo_auth_status}" -eq 0 ]]; then
+  if ! mongodb_root_docker_exec -i "${MONGO_CONTAINER}" sh -c "
+    set -eu
+    umask 077
+    config=\"\$(mktemp)\"
+    trap 'rm -f \"\${config}\"' EXIT
+    printf \"password: '%s'\n\" \"\${MONGODB_ROOT_PASSWORD}\" > \"\${config}\"
+    mongorestore --config \"\${config}\" --username \"\${MONGODB_ROOT_USERNAME}\" --authenticationDatabase admin \
+      --archive --gzip --drop --nsFrom='goat-it.*' --nsTo='${TARGET_DB}.*'
+  " < "${BACKUP_FILE}"; then
+    die "MongoDB restore failed for ${BACKUP_FILE}"
+  fi
+else
+  docker exec -i "${MONGO_CONTAINER}" mongorestore \
+    --archive \
+    --gzip \
+    --drop \
+    --nsFrom="goat-it.*" \
+    --nsTo="${TARGET_DB}.*" < "${BACKUP_FILE}"
+fi
 
-echo "Restore finished. Verify with:"
-echo "  docker exec ${MONGO_CONTAINER} mongosh ${TARGET_DB} --quiet --eval 'db.getCollectionNames()'"
+echo "Restore finished. Verify with an authenticated MongoDB session (see docs/runbook.md)."
