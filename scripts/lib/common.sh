@@ -115,6 +115,16 @@ load_environment() {
       WEB_ADMIN_PORT=3006
       WEB_GAME_PORT=3007
       CORS_ORIGIN="https://goat-it.fr"
+      # The edge network carries the web apps, the API and the loopback-published ports; its
+      # gateway is the peer the API trusts (TRUST_PROXY). The backend network is internal and
+      # carries only the API and MongoDB.
+      EDGE_NETWORK_NAME="goat-it-production-edge"
+      EDGE_SUBNET="172.21.0.0/16"
+      EDGE_GATEWAY="172.21.0.1"
+      BACKEND_NETWORK_NAME="goat-it-production-backend"
+      BACKEND_SUBNET="172.23.0.0/24"
+      BACKEND_GATEWAY="172.23.0.1"
+      TRUST_PROXY="${EDGE_GATEWAY}"
       VHOST_API="api.goat-it.fr"
       VHOST_WEB_ADMIN="admin.goat-it.fr"
       VHOST_WEB_GAME="goat-it.fr"
@@ -131,6 +141,13 @@ load_environment() {
       WEB_ADMIN_PORT=3004
       WEB_GAME_PORT=3005
       CORS_ORIGIN="https://staging.goat-it.fr"
+      EDGE_NETWORK_NAME="goat-it-preproduction-edge"
+      EDGE_SUBNET="172.22.0.0/16"
+      EDGE_GATEWAY="172.22.0.1"
+      BACKEND_NETWORK_NAME="goat-it-preproduction-backend"
+      BACKEND_SUBNET="172.24.0.0/24"
+      BACKEND_GATEWAY="172.24.0.1"
+      TRUST_PROXY="${EDGE_GATEWAY}"
       VHOST_API="api.staging.goat-it.fr"
       VHOST_WEB_ADMIN="admin.staging.goat-it.fr"
       VHOST_WEB_GAME="staging.goat-it.fr"
@@ -493,6 +510,40 @@ acquire_lock() {
   fi
 }
 
+# Holds the per-environment backup lock while a migration runs, on a descriptor of its own:
+# acquire_lock reuses descriptor 9, so calling it again in this process would close the deploy lock
+# the caller already holds. backup-mongodb.sh takes the same lock for its metadata sample and dump,
+# so a backup can no longer record a migration the archive does not contain, or the reverse. The
+# backup must run first: it takes and releases this same lock. Returns 1 on timeout so the caller can
+# audit the failure with its own step; every other failure is fatal.
+acquire_backup_lock() {
+  local root="${GOAT_IT_BACKUP_DIR:-${DEFAULT_BACKUP_DIR}}" dir lock_file timeout="${GOAT_IT_DEPLOY_LOCK_TIMEOUT:-600}"
+  dir="${root}/${ENVIRONMENT}"
+  lock_file="${dir}/.backup.lock"
+  command -v flock >/dev/null 2>&1 || die "flock is required"
+  [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_DEPLOY_LOCK_TIMEOUT must be a positive integer"
+  install -d -m 700 "${root}" "${dir}" || die "Cannot create the backup directory: ${dir}"
+  # install -d does not tighten an existing directory.
+  chmod 700 "${root}" "${dir}" || die "Cannot restrict the backup directory: ${dir}"
+  # Open the file first so an unwritable lock path produces a reachable error.
+  if ! : >> "${lock_file}" 2>/dev/null; then
+    die "Cannot open the backup lock file ${lock_file}"
+  fi
+  exec 7>"${lock_file}"
+  if ! flock -n 7; then
+    echo "Waiting for ${lock_file} (up to ${timeout}s)..." >&2
+    if ! flock -w "${timeout}" 7; then
+      exec 7>&-
+      return 1
+    fi
+  fi
+  return 0
+}
+
+release_backup_lock() {
+  exec 7>&-
+}
+
 syslog_note() {
   if command -v logger >/dev/null 2>&1; then
     logger -t goat-it-infra -- "$*" || true
@@ -773,6 +824,56 @@ verify_production_image_digests() {
   done
 }
 
+# Recreates the running MongoDB container alone when it is still attached to a legacy network.
+# migrate_api takes the verified backup first, then starts a one-off API container on the current
+# edge/backend networks. On the first deploy after a network split the old MongoDB container would
+# share no network with it, so this recreates MongoDB on the current layout before the migrations.
+# The data volume is preserved; `up --wait` ensures the recreated container is healthy.
+ensure_mongodb_backend_network() {
+  local timeout="${GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT:-120}" networks
+  [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT must be a positive integer"
+  if ! networks="$(docker inspect --format '{{json .NetworkSettings.Networks}}' "${MONGO_CONTAINER}" 2> /dev/null)"; then
+    # No running container (first boot) or not inspectable: migrate_api's own health check decides.
+    return 0
+  fi
+  if jq -e --arg network "${BACKEND_NETWORK_NAME}" 'has($network)' <<< "${networks}" > /dev/null 2>&1; then
+    return 0
+  fi
+  audit "network-migration mongodb env=${ENVIRONMENT} target=${BACKEND_NETWORK_NAME}"
+  echo "MongoDB is not attached to ${BACKEND_NETWORK_NAME}; recreating it after the verified backup and before the migrations..."
+  if ! "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${timeout}" mongodb; then
+    audit "network-migration FAILED env=${ENVIRONMENT} target=${BACKEND_NETWORK_NAME}"
+    die "Cannot reattach MongoDB to ${BACKEND_NETWORK_NAME}; the API was not recreated"
+  fi
+}
+
+# A service deploy recreates one container on the current Compose networks. If the running API is
+# still on the legacy single network, the stack deploy has not applied the split yet: recreating one
+# service would leave the stack split across two networks. Refuse until a stack deploy fixes it.
+# An inspection that fails or an API container that is absent is not a valid layout either: docker
+# inspect cannot tell a transient failure from a missing container, so the absent case is confirmed
+# with docker ps first. Only a readable API network layout may pass.
+require_service_network_layout() {
+  local networks containers
+  if ! networks="$(docker inspect --format '{{json .NetworkSettings.Networks}}' "${API_CONTAINER}" 2> /dev/null)"; then
+    if ! containers="$(docker ps -a --format '{{.Names}}' 2> /dev/null)"; then
+      audit "network-layout refused env=${ENVIRONMENT} reason=docker-unavailable"
+      die "Cannot inspect Docker while checking the ${API_CONTAINER} network layout; the service was not recreated."
+    fi
+    if ! grep -Fxq "${API_CONTAINER}" <<< "${containers}"; then
+      audit "network-layout refused env=${ENVIRONMENT} reason=api-container-absent"
+      die "The API container ${API_CONTAINER} does not exist; run deploy-stack.sh so the whole stack joins the edge/backend layout before a service deploy."
+    fi
+    audit "network-layout refused env=${ENVIRONMENT} reason=api-inspect-failed"
+    die "Cannot read the ${API_CONTAINER} network layout; the service was not recreated."
+  fi
+  if jq -e --arg network "${EDGE_NETWORK_NAME}" 'has($network)' <<< "${networks}" > /dev/null 2>&1; then
+    return 0
+  fi
+  audit "network-layout refused env=${ENVIRONMENT} reason=legacy-api-network"
+  die "The running API is not attached to ${EDGE_NETWORK_NAME}; run deploy-stack.sh to apply the edge/backend layout before a service deploy."
+}
+
 # Applies the API's versioned MongoDB migrations before the API container is recreated.
 # The caller must already hold the deploy lock. A verified backup is always taken first.
 # Sets MIGRATIONS_APPLIED for the caller: 0 when nothing was pending, N when N migrations were
@@ -828,6 +929,10 @@ migrate_api() {
     die "MongoDB backup failed; the API was not recreated"
   fi
 
+  # The backup above reads the running MongoDB on its current network. Only then reattach it to the
+  # backend, so the one-off API container below can resolve it on the new layout.
+  ensure_mongodb_backend_network
+
   echo "Checking API migrations for ${ENVIRONMENT} (${api_image})..."
   if ! status_output="$("${COMPOSE[@]}" run --rm --no-deps api sh -c \
     './node_modules/.bin/migrate-mongo status --file configs/migrations/migrate-mongo.config.mjs')"; then
@@ -849,11 +954,19 @@ migrate_api() {
   fi
 
   echo "Applying API migrations for ${ENVIRONMENT} (${api_image})..."
+  # Hold the per-environment backup lock across the migration: backup-mongodb.sh takes the same lock
+  # for its metadata sample and dump, so no backup can sample the migration state on one side of the
+  # migration and dump on the other.
+  if ! acquire_backup_lock; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup-lock"
+    die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
+  fi
   if ! "${COMPOSE[@]}" run --rm --no-deps api sh -c \
     './node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=migrate"
     die "API migrations failed; the previous API container was left running"
   fi
+  release_backup_lock
   audit "migrate ok env=${ENVIRONMENT} image=${api_image} applied=${MIGRATIONS_APPLIED}"
 }
 

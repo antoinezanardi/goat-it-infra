@@ -12,11 +12,12 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | A secrets file is readable by others | Deploy scripts require mode 600/400, owner = caller, non-writable directory; they stop otherwise (VPS) |
 | A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values; public Actions logs and artifacts contain no secret values by design |
 | Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline; the plaintext sidecar holds metadata only (VPS) |
-| A restore crosses environments or targets a system database | `restore-mongodb.sh` always refuses the live `goat-it` database and `admin`/`config`/`local`; when a sidecar is present it refuses an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` and verifies size and sha256, and it warns for an archive without a sidecar (VPS) |
+| A restore crosses environments or targets a system database | `restore-mongodb.sh` always refuses the live `goat-it` database and `admin`/`config`/`local`; when a sidecar is present it refuses an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` and verifies size and sha256, and it warns for an archive without a sidecar (VPS). `restore-test.sh` restores into a disposable `--network none` container and never points at the live MongoDB |
 | A service is exposed by mistake | CI fails unless every published port is bound to `127.0.0.1`, MongoDB publishes nothing, and no service is privileged, uses host namespaces, or mounts `/` or the Docker socket |
+| A compromised web container reads or drops MongoDB | Web-admin and web-game attach to the edge network only; MongoDB attaches to an `internal: true` backend network with only the API; the web containers cannot resolve or reach it. `check-consistency.sh` enforces the membership, and `check-network-subnets.sh` refuses an overlapping subnet on the shared host |
 | Admin brute force or a single-source request flood | The production admin is behind Basic Auth; the `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for 1 hour and doubles repeats up to a week; both admin vhosts apply `limit_req` at 1 request/second per IP with an 80-request burst and `429` (VPS) |
 | A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
-| Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the Compose network gateway |
+| Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the **edge** network gateway; the API does not trust the internal backend gateway |
 | A third-party site calls the API from a browser | `CORS_ORIGIN` is the environment's public website origin; the API accepts one origin, and the deploy scripts refuse `*` and the other environment's origin |
 | A deployed container receives an unintended environment value | The deploy scripts pass the secrets file with `--env-file` and clear every variable it defines from the caller's environment before Compose interpolates; API keys must not contain `$`, so a Compose expression cannot stand in for a key (VPS) |
 | The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
@@ -29,7 +30,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | An unreviewed or stale commit is deployed | Every deploy names an explicit commit that must be on `origin/main`; config deploys to production additionally require the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS); service deploys require `--require-tip` in the broker |
 | The checkout fetches from a different host | `sync-checkout.sh` accepts only the reviewed repository path and, for SSH origins, the host recorded in `/home/debian/goat-it-secrets/infra-origin.host`; the host-local file is never committed, and an HTTPS origin is pinned to `github.com` (VPS) |
 | A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production config deploys are a manual dispatch with a typed SHA, production service deploys are release-driven and only accept `vX.Y.Z`, and both use the 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
-| Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited. The broker passes the deploy-lock descriptor to its direct workers so the lock survives a broker exit; only the deploy lock is bypassed, so the per-environment backup lock still serialises backups |
+| Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited. The broker passes the deploy-lock descriptor to its direct workers so the lock survives a broker exit; only the deploy lock is bypassed, so the per-environment backup lock still serialises backups and the API migrations that hold it |
 | A fork pull request runs unreviewed code | Outside-collaborator workflow approval; read-only `GITHUB_TOKEN`; the validation workflow holds no secrets; deploy workflows only run from `main` or a manual dispatch |
 | A compromised workflow token | Workflows run with `contents: read`; credentials are not persisted by checkout; the App token is short-lived and scoped per job |
 | A supply-chain change | Actions pinned by SHA (repository setting `sha_pinning_required` is on), nginx image pinned by digest, Renovate keeps pins current, zizmor audits workflows, CodeQL analyses the workflows and the Python helper |
@@ -60,6 +61,24 @@ usage is well below them. Their sum, 3.75 GiB, leaves almost nothing for the hos
 project, so the 2 GB swap and the nightly memory-pressure check remain the backstop. `pids_limit`
 counts threads as well as processes, and the 64 MiB `/tmp` tmpfs counts against the app's memory
 limit.
+
+## Network isolation
+
+Each environment has an edge bridge and an internal backend bridge:
+
+| Environment | Edge | Backend |
+| --- | --- | --- |
+| production | `goat-it-production-edge`, `172.21.0.0/16`, gateway `172.21.0.1` | `goat-it-production-backend`, `172.23.0.0/24`, `internal: true` |
+| preproduction | `goat-it-preproduction-edge`, `172.22.0.0/16`, gateway `172.22.0.1` | `goat-it-preproduction-backend`, `172.24.0.0/24`, `internal: true` |
+
+The edge carries web-admin, web-game, the API and the loopback-published ports; its gateway is
+`TRUST_PROXY`, never the backend gateway. The backend carries only the API and MongoDB: it has no
+default route, and the web containers cannot resolve or reach MongoDB. `scripts/check-consistency.sh`
+enforces the network names, subnets, gateways and membership; `scripts/check-network-subnets.sh`
+refuses a subnet overlap with the co-located project before a stack deploy. The nightly audit also
+asserts that the published API port DNATs to an address inside the edge subnet: Docker does not
+document which endpoint of a multi-network container receives a published port, so this runtime
+check backs the static `TRUST_PROXY` guard.
 
 ## GitHub controls (public repository)
 
@@ -133,8 +152,10 @@ remain.
 
 ## Not covered yet
 
-- MongoDB has no authentication and the API has no variable to authenticate; the databases share one
-  Compose network with the internet-facing applications.
+- MongoDB has no authentication and the API has no variable to authenticate. MongoDB is reachable
+  only from the API over the internal backend network; a compromised web container cannot resolve or
+  reach it. Enabling authentication remains a tracked hardening item until the API supports
+  credentials.
 - Request limiting covers the two admin vhosts (`1r/s`, burst 80, `429`); the game and API vhosts
   are not rate-limited yet. The `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes
   for an hour and doubles repeats up to a week (see `host/fail2ban/README.md`).
@@ -142,8 +163,8 @@ remain.
   enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
   tag with its registry digest. MongoDB is pinned by tag and digest in both Compose files, which are
   the source of truth for the intended patch version. Logs are bounded, `no-new-privileges` is on,
-  and the runtime profile is enforced. Network segmentation and MongoDB authentication are not
-  implemented yet.
+  and the runtime profile is enforced. Network segmentation is in place; MongoDB authentication is
+  not implemented yet.
 - Docker Engine, containerd, Compose and Buildx are host packages updated manually in the monthly
   maintenance window; `unattended-upgrades` does not cover the Docker apt origin because a package
   upgrade restarts the daemon.
@@ -160,6 +181,11 @@ ss -lunp | grep -E ':5355\b'               # no LLMNR listener
 docker ps --format '{{.Names}}  {{.Ports}}' # no 0.0.0.0 bindings
 docker inspect --format '{{.Name}} mem={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}}' goat-it-api-production goat-it-web-admin-production goat-it-web-game-production goat-it-mongodb-production
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}} {{.PIDs}}'
+docker network inspect goat-it-production-edge --format '{{json .IPAM.Config}}'      # 172.21.0.0/16, gateway 172.21.0.1
+docker network inspect goat-it-production-backend --format '{{.Internal}}'          # true
+docker exec goat-it-api-production node -e "require('dns').lookup('goat-it-mongodb-production',(e,a)=>console.log(e?e.code:a))"          # an address
+docker exec goat-it-web-admin-production node -e "require('dns').lookup('goat-it-mongodb-production',(e,a)=>console.log(e?e.code:a))"    # ENOTFOUND
+jq . /home/debian/goat-it-state/restore-test-preproduction.json                    # status ok, counts, migration
 docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.adminCommand({hostInfo:1}).system.memLimitMB'
 docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.serverStatus().wiredTiger.cache["maximum bytes configured"]'
 sudo ufw status verbose                    # default deny incoming; 22, 80, 443 allowed

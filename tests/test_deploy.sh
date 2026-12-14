@@ -181,6 +181,7 @@ run "${STACK}" production
 assert_status 0 "${STATUS}" "deploys with valid secrets"
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
 assert_contains "${LOG}" "up -d --remove-orphans" "runs compose up"
+assert_before "docker network ls" "up -d --remove-orphans" "runs the subnet preflight before the stack"
 assert_contains "${LOG}" "--wait --wait-timeout 180" "waits for container healthchecks"
 assert_not_contains "${LOG}" " pull " "does not pull by default"
 assert_not_contains "${LOG}" " down" "never runs compose down"
@@ -198,6 +199,26 @@ if grep -qE 'service=mongodb image=mongo:[^ ]+@sha256:[0-9a-f]+@sha256:' "${GOAT
 else
   ok "does not append a second digest to a pinned MongoDB image"
 fi
+
+echo "- a legacy MongoDB network is reattached before backups and migrations"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_NETWORKS='{"goat-it-network-production":{}}' run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys after reattaching MongoDB"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps --wait --wait-timeout 120 mongodb" "recreates MongoDB alone on the new network"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-migration mongodb env=production target=goat-it-production-backend" "audits the network migration"
+assert_before "mongodump" "up -d --no-deps" "backs up before reattaching MongoDB"
+assert_before "up -d --no-deps" "run --rm --no-deps api" "reattaches MongoDB before migrating"
+
+echo "- a failed MongoDB reattachment stops before the migration"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_NETWORKS='{"goat-it-network-production":{}}' \
+  FAKE_DOCKER_FAIL_ON="up -d --no-deps --wait --wait-timeout 120 mongodb" \
+  run "${STACK}" production
+assert_nonzero "${STATUS}" "stops when MongoDB cannot be reattached"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-migration FAILED env=production target=goat-it-production-backend" "audits the failed reattachment"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "does not start the migration container"
 
 echo "- tag state: a service deploy survives a later config deploy"
 : > "${FAKE_DOCKER_LOG}"
@@ -384,6 +405,40 @@ assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not re
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo" "does not migrate without MongoDB"
 rm -f "${SANDBOX}/mongo-started"
 
+echo "- a service deploy refuses the legacy network layout"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_NETWORKS='{"goat-it-network-production":{}}' run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy before the stack applies the network split"
+assert_contains "${OUT}" "run deploy-stack.sh" "tells the operator to apply the stack layout"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=legacy-api-network" "audits the network-layout refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service on the new networks"
+
+echo "- an unreadable API layout fails closed"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_NAMES=goat-it-api-production run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy it cannot verify"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=api-inspect-failed" "audits the failed API inspection"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull" "refuses before pulling"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service it cannot verify"
+
+echo "- a service deploy refuses an absent API container"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_NAMES="" run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy without an API container"
+assert_contains "${OUT}" "run deploy-stack.sh" "tells the operator to apply the stack layout"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=api-container-absent" "audits the absent API container"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "pull" "refuses before pulling"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service without an API"
+
+echo "- an unreadable Docker refuses the layout check"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_FAIL=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy when Docker cannot be queried"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=docker-unavailable" "audits the unreadable Docker"
+
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 FAKE_MONGO_INSPECT_FAIL=1 run "${STACK}" production
@@ -441,6 +496,48 @@ assert_nonzero "${STATUS}" "times out while another deployment holds the lock"
 assert_contains "${OUT}" "Timed out after 1s" "explains the lock timeout"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "lock timeout context=deploy-stack" "audits the lock timeout"
 kill "${HOLDER}" 2> /dev/null || true
+
+echo "- the migration backup lock does not release the deploy lock"
+BACKUP_LOCK_DIR="${GOAT_IT_BACKUP_DIR}/production"
+(
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  load_environment production
+  exec 9> "${GOAT_IT_STATE_DIR}/deploy.lock"
+  flock 9
+  acquire_backup_lock
+  sleep 3
+) &
+HOLDER=$!
+sleep 1
+flock -n "${GOAT_IT_STATE_DIR}/deploy.lock" true
+assert_nonzero "$?" "keeps the deploy lock held while the backup lock is taken"
+flock -n "${BACKUP_LOCK_DIR}/.backup.lock" true
+assert_nonzero "$?" "holds the backup lock around the migration window"
+kill "${HOLDER}" 2> /dev/null || true
+wait "${HOLDER}" 2> /dev/null || true
+
+echo "- the migration holds and releases the backup lock"
+BACKUP_LOCK_DIR="${GOAT_IT_BACKUP_DIR}/production"
+mkdir -p "${BACKUP_LOCK_DIR}"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_CHECK_BACKUP_LOCK="${BACKUP_LOCK_DIR}/.backup.lock" run "${SERVICE}" production api v1.2.6
+assert_status 0 "${STATUS}" "completes a service deploy with the migration lock"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "backup-lock-held" "holds the backup lock during migrate-mongo up"
+flock -n "${BACKUP_LOCK_DIR}/.backup.lock" true
+assert_status 0 "$?" "releases the backup lock after the migration"
+
+echo "- a migration waits for the backup lock"
+rm -f "${BACKUP_LOCK_DIR}/.backup.lock.pid"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_HOLD_BACKUP_LOCK="${BACKUP_LOCK_DIR}/.backup.lock" GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "waits for a concurrent backup before migrating"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo status" "reaches the migration status"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the failed migration"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=backup-lock" "names the backup-lock step"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "does not migrate during a backup"
+kill "$(cat "${BACKUP_LOCK_DIR}/.backup.lock.pid" 2> /dev/null)" 2> /dev/null || true
 
 echo "- env-file values follow Compose comment and quote rules"
 clean_env_value() {

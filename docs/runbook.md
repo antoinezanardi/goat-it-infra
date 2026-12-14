@@ -69,6 +69,9 @@ you roll back (see section 5). `deploy-stack.sh`:
 - takes the global deploy lock, waiting up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) for a
   running deploy; a timeout fails before any change;
 - validates the Compose model with the environment file;
+- runs `scripts/check-network-subnets.sh`, which refuses a subnet overlap with any other Docker
+  network (including the co-located project) and a stale Goat It network whose subnet or gateway no
+  longer matches `scripts/lib/common.sh`;
 - in production, refuses an app tag that is not `vX.Y.Z` and a recorded image digest that no longer
   matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check);
 - refuses a Compose change to the MongoDB image in either environment unless
@@ -89,6 +92,68 @@ you roll back (see section 5). `deploy-stack.sh`:
   `/home/debian/goat-it-state/deploy-history.log`;
 - does **not** pull images unless you pass `--pull` (only `api`, `web-admin`, `web-game`);
 - does **not** run `docker compose down`, and does **not** prune images.
+
+### Network rollout
+
+Each stack declares two networks: `edge` (web-admin, web-game, the API and the loopback-published
+ports) and an `internal: true` `backend` (the API and MongoDB only). `TRUST_PROXY` is the edge
+gateway, never the backend gateway.
+
+A host that still carries the single-network layout has the old edge names
+`goat-it-production_goat-it-network-production` and
+`goat-it-preproduction_goat-it-network-preproduction`. After both new stacks are verified, remove
+only those two networks:
+
+```bash
+# `-edge`/`-backend` are the managed networks; remove only the legacy `*_goat-it-network_*` names.
+docker network ls --format '{{.Name}}' | grep -E '^goat-it-(production|preproduction)(_|-)'
+docker network rm goat-it-preproduction_goat-it-network-preproduction
+docker network rm goat-it-production_goat-it-network-production
+```
+
+Never run `docker network prune` on this shared host. Verify the new layout before removing them:
+
+```bash
+docker network inspect goat-it-preproduction-edge --format '{{json .IPAM.Config}}'      # 172.22.0.0/16
+docker network inspect goat-it-preproduction-backend --format '{{.Internal}}'          # true
+docker exec goat-it-api-preproduction node -e "require('dns').lookup('goat-it-mongodb-preproduction',(e,a)=>console.log(e?e.code:a))"
+docker exec goat-it-web-admin-preproduction node -e "require('dns').lookup('goat-it-mongodb-preproduction',(e,a)=>console.log(e?e.code:a))"  # ENOTFOUND
+sudo iptables -t nat -S DOCKER | grep -E '9494|9696'   # the DNAT target is on the edge subnet
+```
+
+A rollback before the old networks are removed reuses them; after removal, redeploying the previous
+commit recreates them with the same names and subnets. Compose also recreates the containers when
+only the network attachment changes.
+
+The first stack deploy after the split takes the normal verified backup, then recreates MongoDB alone
+on the backend after that backup and before the migrations and the full `up`; no manual step is
+needed for that direction. From the MongoDB recreation until the full `up` succeeds, the previous API
+cannot reach MongoDB; if the migration fails, fix it and re-run `deploy-stack.sh`, or use the
+rollback step below. Until a stack deploy has applied the layout, a service deploy is refused because
+recreating one service would leave the stack split across two networks; it is also refused when the
+API container is absent or its network layout cannot be read, because the same split cannot be ruled
+out. Do the production stack deploy before the next production app release. Until that production
+deploy, the nightly proxy-trust check fails for production; that is the expected signal to run it.
+
+A configuration rollback to a commit that predates the edge/backend layout needs one extra step: the
+old deploy script runs its migration one-off container on the legacy network before `up`, while the
+running MongoDB is still on the backend. After `sync-checkout.sh <old-sha>`, take a verified backup
+and recreate MongoDB on the old Compose network before the old deploy:
+
+```bash
+./scripts/backup-mongodb.sh production
+STATE_ENV=/home/debian/goat-it-state/production.images.env
+docker compose --env-file /home/debian/goat-it-secrets/production.env \
+  $([[ -f "$STATE_ENV" ]] && printf -- '--env-file %s' "$STATE_ENV") \
+  -f compose/production/docker-compose.yml -p goat-it-production \
+  up -d --no-deps --wait mongodb
+./scripts/deploy-stack.sh production
+```
+
+The old Compose `up` reattaches MongoDB to the legacy network; the old deploy can then back up and
+migrate. The full `up` recreates the rest of the stack on the legacy network. After the rollback is
+confirmed, the new `<env>-edge` and `<env>-backend` networks are empty and can be removed with
+`docker network rm`; a later split deploy recreates them.
 
 ### Manually, from a workstation
 
@@ -125,6 +190,12 @@ stat -c '%a %U %n' /home/debian/goat-it-secrets/infra-origin.host
 From an application release, the app workflow triggers `deploy-service.yml` in this repository
 through a short-lived `goat-it-shepherd` installation token. Only this repository holds the VPS SSH
 keys. The broker waits for the service deploy and then the app workflow runs its public health check.
+
+A service deploy is refused when the running API is not attached to the edge network: the stack has
+not applied the edge/backend layout yet, and recreating one service would leave the stack split
+across two networks. It is also refused when the API container is absent or its network layout
+cannot be read, because the same split cannot be ruled out. Run `deploy-stack.sh <environment>`
+first.
 
 Manual break-glass command:
 
@@ -219,7 +290,9 @@ before recreating the API:
 
 1. verify the MongoDB container is healthy;
 2. run `backup-mongodb.sh <environment>` and stop if the backup fails;
-3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container;
+3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container, holding the
+   per-environment backup lock across `up` so a backup cannot sample the migration state before it
+   and dump after it;
 4. only if both succeed, recreate the API and run the health checks.
 
 A failed migration exits non-zero before the API is touched; the previous API keeps serving. A
@@ -687,8 +760,14 @@ verified with `gzip -t`, then pruned by age and count after the new backup is ve
 production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. `GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT` are process environment
 variables (for example in the cron wrapper); `backup.env` accepts only the off-site keys listed
 below. Each archive has a sidecar
-(`<archive>.json`) with the environment, database, size, sha256 and creation time; the sidecar is
-pruned with its archive.
+(`<archive>.json`) with the environment, database, size, sha256, creation time, collection counts
+and the latest `migration_changelog` entry; the sidecar is pruned with its archive. The counts and
+migration are sampled immediately before the dump. A plain write in between can make a restored
+count slightly higher or put a newer migration in the archive than the sidecar recorded, which the
+restore test reports as a warning rather than a failure. A deploy migration cannot land in that
+window: `deploy-stack.sh` and an `api` service deploy hold the backup lock across `migrate-mongo up`.
+An archive whose first migration appeared after a sidecar recorded none, or whose migration is older
+than the sidecar, fails the restore test.
 
 Backups on the same disk do not survive losing the VPS. The encrypted off-site copy and the
 dead-man's switch are described below. A backup is not real until a restore has been rehearsed.
@@ -753,8 +832,9 @@ sudo -u debian rclone --config /home/debian/goat-it-secrets/rclone.conf \
   lsl b2:goat-it-backups/preproduction
 ```
 
-A restore drill downloads and decrypts a copy on a trusted machine, then restores it into a scratch
-database with `restore-mongodb.sh`; the exact steps are in `host/backup/README.md`. Rehearse at least
+A restore drill downloads and decrypts a copy on a trusted machine, then passes the plaintext archive
+to `restore-test.sh --archive` for the isolated throwaway container; the exact steps are in
+`host/backup/README.md`. Rehearse at least
 once per quarter and after any key rotation. Rotating the age identity requires re-encrypting the
 current copies or keeping the old identity until the old copies expire.
 
@@ -797,7 +877,7 @@ backup to confirm the new URL.
 ```bash
 gzip -t /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
 sha256sum /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz
-jq '{environment, database, size, sha256}' \
+jq '{environment, database, size, sha256, collections: (.collection_counts | length), migration: .migration.fileName}' \
   /home/debian/backups/goat-it/production/goat-it-<timestamp>.archive.gz.json
 ```
 
@@ -818,6 +898,54 @@ restore is refused unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` is set; use tha
 drill. Do not restore production data into preproduction: `admin.staging.goat-it.fr` is intentionally
 open for contributor testing and is not an access boundary; see
 [accepted risks](security-model.md#accepted-risks).
+
+### Automated monthly restore test
+
+The `debian` crontab runs `scripts/restore-test.sh preproduction` at 03:45 UTC on the first of the
+month, after the daily backups and before the 04:37 UTC audit. The script:
+
+- picks the newest local preproduction archive and requires its sidecar;
+- verifies the sidecar environment, size and sha256, and `gzip -t`;
+- starts a throwaway MongoDB container from the running image with `--network none`, a tmpfs data
+  directory, `--user 999:999`, `--cap-drop ALL` and no published port;
+- restores into a scratch database with `mongorestore --archive --gzip --drop --stopOnError`;
+- compares the restored collection counts and the latest migration with the sidecar (a missing
+  collection, an archive migration older than the sidecar, or a first migration in an archive whose
+  sidecar recorded none fails; document-count drift and a newer archive migration warn; an older
+  sidecar without the fields is reported as unchecked);
+- writes `/home/debian/goat-it-state/restore-test-preproduction.json` (mode 600), which the nightly
+  audit reads, and removes the container; a container that survives removal fails the run.
+
+Run it manually after a fresh backup to validate the sidecar fields:
+
+```bash
+./scripts/backup-mongodb.sh preproduction
+./scripts/restore-test.sh preproduction
+jq . /home/debian/goat-it-state/restore-test-preproduction.json
+```
+
+`GOAT_IT_RESTORE_TEST_MAX_ARCHIVE_AGE_HOURS` (default 72) bounds the newest local archive in the
+automated mode; `GOAT_IT_RESTORE_TEST_TMPFS_MB` (default 256, maximum 320) sizes the throwaway data
+tmpfs. A larger data tmpfs can make the container run out of its 768 MiB memory budget.
+
+The audit warns when no result exists, warns at 31 days, fails at 35 days, fails a `failed` result,
+and fails a `running` result older than two hours. A failed check opens or updates the single
+`ops audit` issue. The script never restores into the live MongoDB.
+
+The manual off-site drill is separate and still required: decrypt the newest off-site copy on a
+trusted machine, then pass the plaintext archive to the same isolated container:
+
+```bash
+# On the trusted machine: download, decrypt and transfer with mode 600.
+ssh <vps-alias> 'install -d -m 700 /home/debian/backups/goat-it/restore'
+scp -p <file>.archive.gz <file>.archive.gz.json <vps-alias>:/home/debian/backups/goat-it/restore/
+ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<file>.archive.gz*'
+ssh <vps-alias> '/home/debian/goat-it-infra/scripts/restore-test.sh production --archive /home/debian/backups/goat-it/restore/<file>.archive.gz'
+```
+
+`--archive` skips the 72-hour freshness limit and still verifies the sidecar. Remove the plaintext
+copy from the trusted machine and the VPS after the drill. Rehearse at least once per quarter and
+after any age key rotation.
 
 ### Live restore (destructive)
 
@@ -926,12 +1054,14 @@ issue with the `goat-it-shepherd` App token (issues only).
 | TLS protocols | TLS 1.0/1.1 is refused and TLS 1.2/1.3 succeed | — | a legacy protocol is accepted, a current protocol is refused, or the local client cannot probe |
 | DNS | `scripts/check-dns.sh` exits 0: the managed names agree, no AAAA is published, and DS/CAA/MX/SPF/DMARC are present | — | a query fails, a name disagrees, an AAAA appears, or a required record is missing or wrong |
 | Off-site backup | the newest B2 `*.archive.gz.age` object per environment is at most 26 hours old and non-empty | — | the directory is empty, listing fails, the newest archive is empty or older |
+| Restore test | the preproduction `restore-test-preproduction.json` is `ok` and younger than 31 days | no result recorded yet, 31-34 days old, or a run in progress for at most 120 minutes | a `failed` result, a `running` result older than 120 minutes, or an `ok` result 35 days or older |
 | Disks | `/`, the backup root and `/var/lib/docker` are under 80% used, de-duplicated by device | 80-89% used | 90% or more used |
 | Secret files | `production.env`, `preproduction.env`, `backup.env` and `rclone.conf` are regular files, mode 600/400, owned by `debian`, in a non-group/world-writable directory | — | a file is missing, symlinked, has another mode or owner, its directory is writable, or its directory mode cannot be read |
 | Deploy history | `deploy-history.log` is under 10 MiB | 10-49 MiB | 50 MiB or more |
 | fail2ban | the service is active and `nginx-admin-goat` and `sshd` are loaded | the runtime state cannot be read without sudo, but the configuration and jail files are valid | the service is inactive, a jail is missing, or the configuration test fails |
 | Firewall | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | — | the unit is inactive, filtering is disabled, or `/etc/ufw/ufw.conf` is unreadable |
 | Public listeners | only 22/80/443 and loopback/DHCP sockets listen | — | any other public socket listens |
+| Proxy trust | the published API port DNAT target is inside the edge subnet for both environments | the Docker NAT rules cannot be read without sudo, or no rule is found | the target is outside the edge subnet |
 | Swap | at least one swap device is active | — | no active swap device |
 | Memory pressure | `some avg10` under 10% and `full avg10` under 1% | `some avg10` at least 10% or `full avg10` at least 1% | `some avg10` at least 50% or `full avg10` at least 10% |
 | Pending reboot | no `/var/run/reboot-required` or younger than 7 days | pending for 7-13 days | pending for 14 days or more |
@@ -947,6 +1077,10 @@ issue with the `goat-it-shepherd` App token (issues only).
 
 The 26-hour off-site window covers the daily 03:15/03:20 UTC backup plus the two-hour healthchecks.io
 grace: a single missed backup fails the next audit instead of waiting for the dead-man's switch.
+
+The restore-test thresholds are 31 days (warning) and 35 days (failure), with a two-hour stuck-run
+limit. A missing result is a warning so the audit stays green between the deploy and the first
+monthly run; a failed, stuck or stale result fails the audit and opens the `ops audit` issue.
 
 `deploy-history.log` rotates in `scripts/lib/common.sh` before an append at 5 MiB, keeping five
 generations; `audit-tail` reads the current file and `.1`. The audit row above is the backstop that
@@ -1147,6 +1281,7 @@ replaying the migration.
 | A container was OOM-killed | Check `docker inspect --format '{{.State.OOMKilled}}' <container>`; raise the limit in both Compose files, update the runtime table and the guard, then re-validate |
 | `required variable is missing` | Add the variable to the server env file |
 | `Timed out after 600s waiting for ...deploy.lock` | A deploy is holding the lock; inspect `deploy-history.log` for `lock waiting`/`lock acquired`, wait, or re-dispatch. Raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` only if the wait is expected |
+| `Timed out waiting for the per-environment backup lock` | A backup is still running when the migrations start; `deploy-history.log` names `step=backup-lock`. Wait for the backup, then re-dispatch, or raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` if the wait is expected |
 | `Deploy rejected: production-tag-policy` | Use a `vX.Y.Z` release tag for production (section 2) |
 | `Deploy rejected: require-tip` | Dispatch production from the current `main` tip; the audited break-glass is `GOAT_IT_DEPLOY_ALLOW_NON_TIP=1` |
 | `The Compose MongoDB image changed` | Follow section 7; set `GOAT_IT_ALLOW_MONGODB_CHANGE=1` only for the planned deploy |
@@ -1160,7 +1295,7 @@ replaying the migration.
 | API unhealthy | `docker logs --tail 200 goat-it-api-production`; `curl http://127.0.0.1:9696/health` |
 | Nginx test fails | The script restores the previous files; inspect `/var/backups/goat-it-nginx/` |
 | `admin.goat-it.fr` answers 500 | `/etc/nginx/.htpasswd_admin` is missing or unreadable by Nginx |
-| Rate limits merge clients | Recheck `TRUST_PROXY` against the Compose network gateway |
+| Rate limits merge clients | Recheck `TRUST_PROXY` against the edge network gateway |
 | Web containers show unhealthy | Check `docker inspect --format '{{json .State.Health}}' <container>`; the Compose override probes `127.0.0.1` |
 | Config deploy reverted an image | Should not happen: check `/home/debian/goat-it-state/<env>.images.env` |
 | `logrotate.timer` is not active | `systemctl status logrotate.timer`; install `logrotate` and enable the timer |
@@ -1174,15 +1309,18 @@ replaying the migration.
 | `unexpected public sockets` in the audit | `ss -tulnH`; bind the service to loopback or add the intended public rule; see section 13 |
 | `Goat It override is missing` in the audit | Reinstall `host/logrotate/btmp`; keep it when the package reports a modified conffile |
 
-### Check the Compose network gateway
+### Check the edge network gateway
 
 ```bash
-docker network inspect goat-it-production_goat-it-network-production \
-  --format '{{(index .IPAM.Config 0).Gateway}}'
+docker network inspect goat-it-production-edge --format '{{(index .IPAM.Config 0).Gateway}}'
 ```
 
-The value must match `TRUST_PROXY` in `compose/production/docker-compose.yml` (CI enforces this
-for the committed files). The preproduction equivalent is `172.18.0.1`.
+The value must match `TRUST_PROXY` in `compose/production/docker-compose.yml` (CI enforces this for
+the committed files). Preproduction uses `goat-it-preproduction-edge` with gateway `172.22.0.1`.
+The internal backend gateways (`172.23.0.1` production, `172.24.0.1` preproduction) are never
+trusted. The nightly audit also asserts that the published API port DNATs to an address inside the
+edge subnet; a target in the backend fails the audit. See Network rollout for the membership and
+isolation checks.
 
 ## 11. Break-glass
 

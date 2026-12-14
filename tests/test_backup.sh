@@ -42,6 +42,20 @@ assert_status "production" "$(jq -r '.environment' "${SIDECAR}")" "records the e
 assert_status "goat-it" "$(jq -r '.database' "${SIDECAR}")" "records the database"
 assert_status "$(stat -c '%s' "${FILE}")" "$(jq -r '.size' "${SIDECAR}")" "records the archive size"
 assert_status "$(sha256sum "${FILE}" | awk '{print $1}')" "$(jq -r '.sha256' "${SIDECAR}")" "records the archive sha256"
+assert_status "3" "$(jq -r '.collection_counts.questions' "${SIDECAR}")" "records the collection counts"
+assert_status "1" "$(jq -r '.collection_counts.migration_changelog' "${SIDECAR}")" "counts the migration changelog collection"
+assert_status "20260101000000-init.ts" "$(jq -r '.migration.fileName' "${SIDECAR}")" "records the latest migration file"
+assert_status "1" "$(jq -r '.migration.migrationBlock' "${SIDECAR}")" "records the migration block"
+for archive in "${DIR}"/*.archive.gz; do
+  assert_file "${archive}.json" "publishes no archive without its sidecar"
+done
+
+echo "- an orphan sidecar is pruned"
+printf '{}' > "${DIR}/goat-it-orphan.archive.gz.json"
+chmod 600 "${DIR}/goat-it-orphan.archive.gz.json"
+run "${BACKUP}" production
+assert_status 0 "${STATUS}" "writes a backup beside an orphan sidecar"
+assert_no_file "${DIR}/goat-it-orphan.archive.gz.json" "prunes a sidecar whose archive is absent"
 
 echo "- same-second backups do not overwrite"
 cat > "${SANDBOX}/bin/date" <<'FAKE'
@@ -68,6 +82,23 @@ FAKE_MONGODUMP_MODE=empty run "${BACKUP}" production
 assert_nonzero "${STATUS}" "rejects an empty dump"
 assert_file "${DIR}/goat-it-OLD.archive.gz" "does not prune when the new backup failed"
 assert_status "" "$(first_file "${DIR}" '*.partial')" "failed dumps leave no partial file"
+
+echo "- a failed metadata query fails the backup"
+cat > "${SANDBOX}/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then
+  echo "20260102T000000Z"
+else
+  /bin/date "$@"
+fi
+FAKE
+chmod +x "${SANDBOX}/bin/date"
+FAKE_MONGOSH_MODE=fail run "${BACKUP}" production
+assert_nonzero "${STATUS}" "fails when the backup metadata cannot be read"
+assert_contains "${OUT}" "Cannot read the backup metadata" "explains the metadata failure"
+assert_no_file "${DIR}/goat-it-20260102T000000Z.archive.gz" "writes no archive when the metadata query fails"
+assert_no_file "${DIR}/goat-it-20260102T000000Z.archive.gz.json" "writes no sidecar when the metadata query fails"
+install_counter_date
 
 echo "- retention"
 run "${BACKUP}" production

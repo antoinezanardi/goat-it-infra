@@ -23,3 +23,9 @@ MAILTO=""
 
 15 3 * * * /home/debian/goat-it-secrets/backup-alert.sh production
 20 3 * * * /home/debian/goat-it-secrets/backup-alert.sh preproduction
+
+# Monthly restore test of the newest local preproduction archive. It runs after the daily backups
+# and before the 04:37 UTC nightly audit; the result is read by scripts/operations-audit.sh. The log
+# is rotated by host/logrotate/goat-it-backups. The script never publishes a port and removes the
+# throwaway container on every exit; a container that survives removal fails the run.
+45 3 1 * * /home/debian/goat-it-infra/scripts/restore-test.sh preproduction >> /home/debian/backups/goat-it/preproduction-restore.log 2>&1

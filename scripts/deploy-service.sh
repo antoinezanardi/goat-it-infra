@@ -67,6 +67,7 @@ fi
 if [[ "${ENVIRONMENT}" == "production" ]]; then
   validate_production_app_images "${SERVICE}"
 fi
+require_service_network_layout
 
 # Capture the exact image that is running now, before a pull can move a mutable tag. The rollback
 # reference is the registry manifest digest, not the Docker image ID: <tag>@sha256:<manifest> is

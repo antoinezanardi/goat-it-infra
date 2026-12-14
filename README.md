@@ -73,10 +73,11 @@ is introduced, add it here and to both Compose stacks.
 ## <a name="architecture">🏗️ Architecture</a>
 
 At a glance: only host Nginx is exposed; every container port is published on `127.0.0.1` and
-MongoDB publishes nothing. The two environments have separate Compose projects, networks and
-MongoDB volumes. Every service has explicit memory, CPU and PID limits. The app containers run
-non-root with a read-only root filesystem, `cap_drop: [ALL]` and a bounded `/tmp` tmpfs; MongoDB runs
-as uid 999 with `cap_drop: [ALL]` and an explicit WiredTiger cache. See the
+MongoDB publishes nothing. The two environments have separate Compose projects, edge and internal
+backend networks, and MongoDB volumes. Web-admin and web-game share only the edge network; MongoDB
+is on the backend with the API. Every service has explicit memory, CPU and PID limits. The app
+containers run non-root with a read-only root filesystem, `cap_drop: [ALL]` and a bounded `/tmp`
+tmpfs; MongoDB runs as uid 999 with `cap_drop: [ALL]` and an explicit WiredTiger cache. See the
 [security model](docs/security-model.md#container-runtime-limits).
 
 ```mermaid
@@ -86,9 +87,9 @@ flowchart LR
     nginx -->|127.0.0.1:3007 / 3005| game[web-game]
     nginx -->|127.0.0.1:3006 / 3004<br/>production: Basic Auth| admin[web-admin]
     nginx -->|127.0.0.1:9696 / 9494| api[api]
-    game --> api
-    admin --> api
-    api --> mongo[(mongodb<br/>no published port)]
+    game -->|edge| api
+    admin -->|edge| api
+    api -->|backend, internal| mongo[(mongodb<br/>no published port)]
   end
 ```
 
@@ -208,8 +209,9 @@ secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 ./scripts/deploy-stack.sh production
 ```
 
-`deploy-stack.sh` validates the Compose model, verifies MongoDB, takes a verified backup, applies
-pending API migrations, runs `docker compose up -d --remove-orphans`, and checks health. It does
+`deploy-stack.sh` validates the Compose model, refuses a Docker subnet overlap with the co-located
+project, verifies MongoDB, takes a verified backup, applies pending API migrations, runs
+`docker compose up -d --remove-orphans`, and checks health. It does
 **not** pull images (unless you pass `--pull`, which pulls only `api`, `web-admin` and `web-game`,
 never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
 failed backup or migration stops the deploy before the API is recreated. On a host with no MongoDB
@@ -302,7 +304,8 @@ production admin `401`. Both admin vhosts apply a per-IP `limit_req` (1 request/
 ```
 
 Backups are private (`600`), verified with `gzip -t`, and paired with a sidecar (`environment`,
-`database`, `size`, `sha256`, creation time) before pruning by age and count. A VPS-only
+`database`, `size`, `sha256`, creation time, collection counts and the latest migration) before
+pruning by age and count. A VPS-only
 `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted off-site copy: the post
 hook encrypts the archive with `age` using a public key only and uploads it and the plaintext
 metadata sidecar to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only
@@ -312,8 +315,11 @@ environments through `backup-alert.sh`; failures are also logged and mailed to t
 mailbox, and the wrapper refuses to run while its alert address is still a placeholder. The restore
 script verifies the sidecar, refuses the live `goat-it` database and the MongoDB system databases.
 
-See the [runbook](docs/runbook.md#7-mongodb-backups) for the off-site layout and the
-[backup reference](host/backup/README.md) for key handling and the restore drill.
+A monthly cron restores the newest local preproduction archive into a throwaway `--network none`
+container, verifies the collection counts and migration, and writes a result the nightly audit reads.
+The encrypted off-site copy still needs the age identity, so it is covered by the quarterly manual
+drill instead. See the [runbook](docs/runbook.md#7-mongodb-backups) for both procedures and the
+[backup reference](host/backup/README.md) for key handling.
 
 ## <a name="security">🛡️ Security</a>
 
@@ -337,8 +343,9 @@ The full threat model, the controls and the accepted risks are in
   preproduction admin. It holds no production data; never restore production data into
   preproduction. It is rate-limited at the Nginx edge. See
   [accepted risks](docs/security-model.md#accepted-risks).
-- MongoDB has no authentication and is reachable only from its Compose network; this remains a
-  tracked hardening item, not an internet-facing service.
+- MongoDB has no authentication yet; it is reachable only from the API over the internal backend
+  network, and the web containers cannot resolve it. Authentication remains a tracked hardening
+  item, not an internet-facing service.
 
 Report a vulnerability through the private channel described in [SECURITY.md](SECURITY.md); do not
 open a public issue with exploit details.

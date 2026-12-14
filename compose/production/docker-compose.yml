@@ -35,7 +35,7 @@ services:
       NUXT_GOAT_IT_API_BASE_URL: "http://goat-it-api-production:9696"
       NUXT_GOAT_IT_API_ADMIN_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
     networks:
-      - goat-it-network-production
+      - edge
     volumes:
       - type: tmpfs
         target: /tmp
@@ -78,7 +78,7 @@ services:
       NUXT_GOAT_IT_API_GAME_KEY: "${GAME_API_KEY:?GAME_API_KEY is required}"
       NUXT_PUBLIC_SENTRY_DSN: "${NUXT_PUBLIC_SENTRY_DSN:?NUXT_PUBLIC_SENTRY_DSN is required}"
     networks:
-      - goat-it-network-production
+      - edge
     volumes:
       - type: tmpfs
         target: /tmp
@@ -114,7 +114,7 @@ services:
     environment:
       SERVER_HOST: "0.0.0.0"
       SERVER_PORT: "9696"
-      TRUST_PROXY: "172.19.0.1"
+      TRUST_PROXY: "172.21.0.1"
       CORS_ORIGIN: "${CORS_ORIGIN:?CORS_ORIGIN is required}"
       MONGODB_HOST: "goat-it-mongodb-production"
       MONGODB_PORT: "27017"
@@ -128,7 +128,8 @@ services:
       SENTRY_DSN: "${SENTRY_DSN:?SENTRY_DSN is required}"
       SENTRY_ENVIRONMENT: "production"
     networks:
-      - goat-it-network-production
+      - edge
+      - backend
     volumes:
       - type: tmpfs
         target: /tmp
@@ -174,18 +175,31 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - goat-it-network-production
+      - backend
     restart: unless-stopped
     logging: *default-logging
     security_opt: *default-security
 
 networks:
-  goat-it-network-production:
+  # Public-facing edge: the web apps, the API and the loopback-published ports. Its gateway is
+  # TRUST_PROXY, because the host Nginx reaches the API through this network.
+  edge:
+    name: goat-it-production-edge
     driver: bridge
     ipam:
       config:
-        - subnet: 172.19.0.0/16
-          gateway: 172.19.0.1
+        - subnet: 172.21.0.0/16
+          gateway: 172.21.0.1
+  # Internal backend: only the API and MongoDB. It has no default route and the web containers
+  # cannot resolve or reach MongoDB across it.
+  backend:
+    name: goat-it-production-backend
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.23.0.0/24
+          gateway: 172.23.0.1
 
 # Fixed volume name, kept so the database is reused. Do NOT rename it: Compose would
 # silently create a new, empty volume and the application would start on an empty database.

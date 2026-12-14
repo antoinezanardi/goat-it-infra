@@ -79,6 +79,18 @@ insert_after_service() { # file service line
   mv "${tmp}" "${file}"
 }
 
+replace_service_network() { # file service replacement
+  local file="$1" service="$2" replacement="$3" tmp
+  tmp="$(mktemp "${TMP}/mutate.XXXXXX")"
+  awk -v svc="${service}" -v repl="${replacement}" '
+    $0 ~ /^  [A-Za-z0-9_-]+:/ { inside = ($0 == "  " svc ":"); in_networks = 0 }
+    inside && $0 ~ /^    networks:$/ { in_networks = 1; print; next }
+    in_networks && $0 ~ /^      - / { print "      - " repl; in_networks = 0; next }
+    { print }
+  ' "${file}" > "${tmp}"
+  mv "${tmp}" "${file}"
+}
+
 run_guard() { # tree script
   set +e
   OUT="$("${TMP}/$1/scripts/$2" 2>&1)"
@@ -170,6 +182,27 @@ expect_failure "consistency guard rejects a public port" "ports not bound to 127
 case_tree privileged
 insert_after_service "${TMP}/privileged/compose/production/docker-compose.yml" api '    privileged: true'
 expect_failure "consistency guard rejects a privileged service" "privileged settings" privileged check-consistency.sh
+
+echo "- network segmentation"
+case_tree backend-not-internal
+replace_literal "${TMP}/backend-not-internal/compose/production/docker-compose.yml" '    internal: true' '    internal: false'
+expect_failure "consistency guard rejects a backend with a default route" "backend network must be internal" backend-not-internal check-consistency.sh
+
+case_tree web-admin-on-backend
+replace_service_network "${TMP}/web-admin-on-backend/compose/production/docker-compose.yml" web-admin backend
+expect_failure "consistency guard rejects a web app on the backend" "web-admin must be attached to the edge network only" web-admin-on-backend check-consistency.sh
+
+case_tree mongodb-on-edge
+replace_service_network "${TMP}/mongodb-on-edge/compose/production/docker-compose.yml" mongodb edge
+expect_failure "consistency guard rejects MongoDB on the edge" "mongodb must be attached to the backend network only" mongodb-on-edge check-consistency.sh
+
+case_tree backend-trust-proxy
+replace_literal "${TMP}/backend-trust-proxy/compose/production/docker-compose.yml" 'TRUST_PROXY: "172.21.0.1"' 'TRUST_PROXY: "172.23.0.1"'
+expect_failure "consistency guard rejects the backend gateway in TRUST_PROXY" "TRUST_PROXY (172.23.0.1) != edge gateway (172.21.0.1)" backend-trust-proxy check-consistency.sh
+
+case_tree edge-subnet
+replace_literal "${TMP}/edge-subnet/compose/production/docker-compose.yml" 'subnet: 172.21.0.0/16' 'subnet: 172.25.0.0/16'
+expect_failure "consistency guard rejects a drifted edge subnet" "edge subnet differs from scripts/lib/common.sh" edge-subnet check-consistency.sh
 
 echo "- MongoDB and CORS"
 case_tree mongo-root

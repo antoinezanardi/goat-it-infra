@@ -138,6 +138,15 @@ if [[ "$1" == "ps" && "$*" == *"--filter"* ]]; then
   exit 0
 fi
 
+# docker ps used to check presence by exact container name (one name per line, no leading slash).
+if [[ "$1" == "ps" ]]; then
+  [[ "${FAKE_DOCKER_PS_FAIL:-0}" == "1" ]] && exit 1
+  for name in ${FAKE_DOCKER_PS_NAMES:-}; do
+    echo "${name}"
+  done
+  exit 0
+fi
+
 # compose ps -q <service>
 if [[ "$1" == "compose" && "$*" == *" ps -q "* ]]; then
   if [[ "$*" == *" ps -q mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
@@ -157,6 +166,12 @@ fi
 
 # migrate-mongo status: migrate-mongo prints PENDING in the Applied At column.
 if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
+  # Start a backup-lock holder after the backup step, so the migration that follows meets the lock.
+  if [[ -n "${FAKE_HOLD_BACKUP_LOCK:-}" ]]; then
+    ( exec 9> "${FAKE_HOLD_BACKUP_LOCK}"; flock 9; sleep 30 ) < /dev/null > /dev/null 2>&1 &
+    echo "$!" > "${FAKE_HOLD_BACKUP_LOCK}.pid"
+    sleep 1
+  fi
   if [[ "${FAKE_MIGRATION_STATUS_MALFORMED:-0}" == "1" ]]; then
     echo "unexpected migrate-mongo output"
     exit 0
@@ -171,6 +186,35 @@ if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
   exit 0
 fi
 
+# Record whether the API migration holds the per-environment backup lock. A fresh open conflicts with
+# the caller's lock, so the probe says held while the migration runs.
+if [[ "$1" == "compose" && "$*" == *"migrate-mongo up"* && -n "${FAKE_CHECK_BACKUP_LOCK:-}" ]]; then
+  if flock -n "${FAKE_CHECK_BACKUP_LOCK}" true; then
+    echo "backup-lock-free" >> "${FAKE_DOCKER_LOG}"
+  else
+    echo "backup-lock-held" >> "${FAKE_DOCKER_LOG}"
+  fi
+  exit 0
+fi
+
+if [[ "$1" == "inspect" && "$*" == *".NetworkSettings.Networks"* ]]; then
+  default_api_networks='{"goat-it-production-edge":{},"goat-it-preproduction-edge":{}}'
+  default_mongo_networks='{"goat-it-production-backend":{},"goat-it-preproduction-backend":{}}'
+  if [[ "$*" == *"goat-it-api-"* || "$*" == *"cid-api"* ]]; then
+    [[ "${FAKE_API_INSPECT_FAIL:-0}" == "1" ]] && exit 1
+    echo "${FAKE_API_NETWORKS:-${default_api_networks}}"
+    exit 0
+  fi
+  if [[ "$*" == *"goat-it-mongodb-"* ]]; then
+    if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
+      exit 1
+    fi
+    echo "${FAKE_MONGO_NETWORKS:-${default_mongo_networks}}"
+    exit 0
+  fi
+  echo '{}'
+  exit 0
+fi
 if [[ "$1" == "inspect" && "$*" == *"State.Health.Status"* ]]; then
   if [[ "$*" == *"goat-it-mongodb-"* && "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]]; then
     exit 1
@@ -248,7 +292,67 @@ if [[ "$1" == "exec" && "$*" == *mongodump* ]]; then
   esac
   exit 0
 fi
-if [[ "$1" == "exec" && "$*" == *mongorestore* ]]; then cat > /dev/null; fi
+if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
+  [[ "${FAKE_MONGOSH_MODE:-ok}" == "fail" ]] && {
+    echo "fake mongosh: forced failure" >&2
+    exit 1
+  }
+  if [[ "$*" == *adminCommand* ]]; then
+    echo "1"
+    exit 0
+  fi
+  if [[ "$*" == *goat-it-restore-test* ]]; then
+    [[ "${FAKE_RESTORE_MONGO_MODE:-ok}" == "fail" ]] && {
+      echo "fake mongosh: forced metadata failure" >&2
+      exit 1
+    }
+    default_restore_metadata='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":1}}'
+    printf '%s\n' "${FAKE_RESTORE_METADATA:-${default_restore_metadata}}"
+    exit 0
+  fi
+  default_metadata='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":1}}'
+  printf '%s\n' "${FAKE_MONGO_METADATA:-${default_metadata}}"
+  exit 0
+fi
+if [[ "$1" == "exec" && "$*" == *mongorestore* ]]; then
+  cat > /dev/null
+  [[ "${FAKE_MONGORESTORE_MODE:-ok}" == "fail" ]] && {
+    echo "fake mongorestore: forced failure" >&2
+    exit 1
+  }
+  # The real tool prefixes the aggregate summary with a local timestamp; FAKE_RESTORE_SUMMARY_PREFIX
+  # can be set to an empty string to cover the unprefixed form.
+  prefix="${FAKE_RESTORE_SUMMARY_PREFIX-$(date -u +%Y-%m-%dT%H:%M:%S.000-0500) }"
+  echo "${prefix}${FAKE_RESTORE_DOCUMENTS:-3} document(s) restored successfully. ${FAKE_RESTORE_FAILED_DOCUMENTS:-0} document(s) failed to restore."
+  exit 0
+fi
+if [[ "$1" == "rm" ]]; then
+  [[ "${FAKE_DOCKER_RM_FAIL:-0}" == "1" ]] && exit 1
+  exit 0
+fi
+if [[ "$1" == "run" ]]; then
+  echo "cid-restore-test"
+  exit 0
+fi
+if [[ "$1" == "network" && "$2" == "ls" ]]; then
+  [[ "${FAKE_DOCKER_NETWORK_LIST_FAIL:-0}" == "1" ]] && exit 1
+  printf '%s\n' ${FAKE_NETWORK_NAMES:-}
+  exit 0
+fi
+if [[ "$1" == "network" && "$2" == "inspect" ]]; then
+  [[ "${FAKE_DOCKER_NETWORK_INSPECT_FAIL:-0}" == "1" ]] && exit 1
+  name="${3:-}"
+  if [[ -n "${FAKE_NETWORK_CONFIG_FILE:-}" && -r "${FAKE_NETWORK_CONFIG_FILE}" ]]; then
+    while IFS=$'\t' read -r configured_name configured_json; do
+      if [[ "${configured_name}" == "${name}" ]]; then
+        printf '%s' "${configured_json}"
+        exit 0
+      fi
+    done < "${FAKE_NETWORK_CONFIG_FILE}"
+  fi
+  echo '[]'
+  exit 0
+fi
 exit 0
 FAKE
   cat > "${SANDBOX}/bin/curl" <<'FAKE'

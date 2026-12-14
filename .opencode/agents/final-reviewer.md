@@ -262,8 +262,17 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - **Tags and CORS:** production requires the three image tags with `${VAR:?}` and has no `latest`
   fallback; `CORS_ORIGIN` is the environment's public origin, never `*`, and the deploy scripts
   compare it with the per-environment constant.
-- **Proxy trust:** `TRUST_PROXY` equals the Compose network gateway (`172.19.0.1` production,
-  `172.18.0.1` preproduction), and the two environments keep different subnets.
+- **Proxy trust:** `TRUST_PROXY` equals the **edge** network gateway (`172.21.0.1` production,
+  `172.22.0.1` preproduction), never the internal backend gateway; the two environments keep
+  different subnets.
+- **Network isolation:** each stack declares the `edge` and `internal: true` `backend` networks with
+  the names/subnets/gateways from `scripts/lib/common.sh`; web-admin and web-game attach to the edge
+  only, MongoDB to the backend only, and the API to both. `scripts/check-network-subnets.sh` runs
+  before `deploy-stack.sh` and refuses an overlap with the co-located project.
+- **Restore test:** `scripts/restore-test.sh` restores into a throwaway `--network none` container,
+  never the live MongoDB; the preproduction state file is read by the nightly audit with the
+  documented warn/fail thresholds; the sidecar records collection counts and the latest migration,
+  and older sidecars without them are accepted as unchecked.
 - **Forwarded headers:** every managed vhost deliberately overwrites `X-Forwarded-For` with
   `$remote_addr` and pins the upstream `Host` to its canonical name; do not "fix" them to trust
   client-supplied values.
@@ -311,10 +320,18 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   per-environment backup lock stays effective.
 - `sync-checkout.sh` accepts only commits on `origin/main`; production requires `--require-tip`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
-  `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the deploy
-  and leaves the old API running. `web-admin`/`web-game` deploys never migrate. A stack deploy with
-  no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up and migrates
-  it before the rest of the stack; an API service deploy refuses that situation.
+  `migrate-mongo status/up` before recreating the API. The migration holds the per-environment
+  backup lock, so a backup cannot sample the migration state and dump on either side of it. A failed
+  backup or migration stops the deploy and leaves the old API running; the exception is the one-time
+  network-layout deploy, which reattaches MongoDB after the verified backup, so a failed migration
+  there leaves the old API without a MongoDB route until fixed or rolled back.
+  `web-admin`/`web-game` deploys never migrate. A stack deploy with no MongoDB container starts
+  MongoDB alone, audits the first-boot probe, then backs up and migrates it before the rest of the
+  stack; an API service deploy refuses that situation. After a network
+  layout change, the verified backup runs first and `ensure_mongodb_backend_network` recreates
+  MongoDB alone on the backend before the migrations; a service deploy is refused while the running
+  API is still on a legacy network, when the API container is absent, and when its network layout
+  cannot be read.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`.
@@ -324,7 +341,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   before reloading.
 - `restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and an
   environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
-  verifies the archive size and sha256. Production data never goes into preproduction.
+  verifies the archive size and sha256. `restore-test.sh` restores into a throwaway `--network none`
+  container, never the live MongoDB, and writes the state file the nightly audit reads. Production data never goes into preproduction.
 
 ### 4. CI and workflows
 
@@ -404,10 +422,10 @@ could not verify is marked ⚠️ unverified.
 - [requirement 2]: ✅ | ❌ | ⚠️ [file:line]
 
 **Cross-file invariants:**
-- [ports / exposure / runtime profile / TRUST_PROXY / tags/CORS / probes / vhosts / env examples / thresholds]: ✅ | ❌ | ⚠️ [file:line]
+- [ports / exposure / runtime profile / edge-backend isolation / TRUST_PROXY / tags/CORS / probes / vhosts / env examples / thresholds]: ✅ | ❌ | ⚠️ [file:line]
 
 **Deploy model:**
-- [stack / service / broker / sync / backup+migrate / apply-nginx / restore]: ✅ | ❌ | ⚠️ [file:line]
+- [stack / service / server preflight / broker / sync / backup+migrate / apply-nginx / restore / restore-test]: ✅ | ❌ | ⚠️ [file:line]
 
 **CI and workflows:**
 - [run expressions / SHA pins / deploy gates / production SHA / triggers]: ✅ | ❌ | ⚠️ [file:line]
@@ -441,7 +459,11 @@ holds:
 - the runtime profile is dropped or weakened (missing limits/init/stop grace, a writable app root,
   a non-1000 app user, a missing `cap_drop: [ALL]`, a `/tmp` tmpfs not spelled `mode: 0o1777`,
   MongoDB not `999:999` with `HOME=/tmp`, or a missing WiredTiger cache cap);
-- `TRUST_PROXY` no longer matches the network gateway, or both environments share a subnet;
+- `TRUST_PROXY` no longer matches the edge network gateway, the backend is not `internal: true`, a
+  web container is attached to the backend, MongoDB is attached to the edge, or both environments
+  share/overlap a subnet;
+- `restore-test.sh` can target the live MongoDB, or the nightly audit no longer reads the restore-test
+  state file;
 - a deploy path can run `down`, pull MongoDB, bypass the `origin/main`/tip guards, or break the
   lock, state-file, backup-before-migrate or rollback contract;
 - `${{ }}` appears in a `run:` body, or an action is not pinned by full SHA;

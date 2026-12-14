@@ -64,10 +64,46 @@ for environment in production preproduction; do
     [[ " ${NGINX_VHOST_FILES[*]} " == *" ${vhost} "* ]] || fail "${label}: ${vhost} is not in NGINX_VHOST_FILES"
   done
 
-  # 4. TRUST_PROXY must be the network gateway, or rate limits silently merge all clients.
+  # 3c. The edge and backend networks match scripts/lib/common.sh, and the services are attached
+  # exactly where they belong: web apps on the edge only, MongoDB on the internal backend only.
+  [[ "$(jq -r '.networks.edge.name // empty' <<< "${rendered}")" == "${EDGE_NETWORK_NAME}" ]] \
+    || fail "${label}: edge network name differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.networks.edge.driver // empty' <<< "${rendered}")" == "bridge" ]] \
+    || fail "${label}: edge network must use the bridge driver"
+  [[ "$(jq -r '.networks.edge.ipam.config[0].subnet // empty' <<< "${rendered}")" == "${EDGE_SUBNET}" ]] \
+    || fail "${label}: edge subnet differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.networks.edge.ipam.config[0].gateway // empty' <<< "${rendered}")" == "${EDGE_GATEWAY}" ]] \
+    || fail "${label}: edge gateway differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.networks.backend.name // empty' <<< "${rendered}")" == "${BACKEND_NETWORK_NAME}" ]] \
+    || fail "${label}: backend network name differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.networks.backend.driver // empty' <<< "${rendered}")" == "bridge" ]] \
+    || fail "${label}: backend network must use the bridge driver"
+  [[ "$(jq -r '.networks.backend.internal // false' <<< "${rendered}")" == "true" ]] \
+    || fail "${label}: backend network must be internal"
+  [[ "$(jq -r '.networks.backend.ipam.config[0].subnet // empty' <<< "${rendered}")" == "${BACKEND_SUBNET}" ]] \
+    || fail "${label}: backend subnet differs from scripts/lib/common.sh"
+  [[ "$(jq -r '.networks.backend.ipam.config[0].gateway // empty' <<< "${rendered}")" == "${BACKEND_GATEWAY}" ]] \
+    || fail "${label}: backend gateway differs from scripts/lib/common.sh"
+
+  api_networks="$(jq -r '.services.api.networks | keys | sort | join(",")' <<< "${rendered}")"
+  [[ "${api_networks}" == "backend,edge" ]] \
+    || fail "${label}: api must be attached to the edge and backend networks (found: ${api_networks})"
+  for service in web-admin web-game; do
+    service_networks="$(jq -r --arg service "${service}" '.services[$service].networks | keys | sort | join(",")' <<< "${rendered}")"
+    [[ "${service_networks}" == "edge" ]] \
+      || fail "${label}: ${service} must be attached to the edge network only (found: ${service_networks})"
+  done
+  mongo_networks="$(jq -r '.services.mongodb.networks | keys | sort | join(",")' <<< "${rendered}")"
+  [[ "${mongo_networks}" == "backend" ]] \
+    || fail "${label}: mongodb must be attached to the backend network only (found: ${mongo_networks})"
+
+  # 4. TRUST_PROXY must be the edge network gateway: that is the peer the host Nginx reaches
+  # through the published port. The internal backend gateway must never be trusted.
   trust_proxy="$(jq -r '.services.api.environment.TRUST_PROXY' <<< "${rendered}")"
-  gateway="$(jq -r '[.networks[].ipam.config[0].gateway] | first' <<< "${rendered}")"
-  [[ "${trust_proxy}" == "${gateway}" ]] || fail "${label}: TRUST_PROXY (${trust_proxy}) != network gateway (${gateway})"
+  [[ "${trust_proxy}" == "${EDGE_GATEWAY}" ]] \
+    || fail "${label}: TRUST_PROXY (${trust_proxy}) != edge gateway (${EDGE_GATEWAY})"
+  [[ "${trust_proxy}" != "${BACKEND_GATEWAY}" ]] \
+    || fail "${label}: TRUST_PROXY must not trust the internal backend gateway"
 
   # 5. Every service has bounded logs, cannot gain privileges and declares the runtime profile.
   profile_missing="$(jq -r '
@@ -149,11 +185,26 @@ for environment in production preproduction; do
   done
 done
 
-# 7. The two environments never share a subnet.
-subnets="$(for environment in production preproduction; do
-  render "${environment}" | jq -r '.networks[].ipam.config[0].subnet'
-done | sort | uniq -d)"
-[[ -z "${subnets}" ]] || fail "production and preproduction share the subnet ${subnets}"
+# 7. The two environments never share or overlap a subnet, including their internal backend.
+environment_subnets=()
+while IFS= read -r subnet; do
+  [[ -n "${subnet}" ]] && environment_subnets+=("${subnet}")
+done < <(for environment in production preproduction; do
+  render "${environment}" | jq -r '.networks | to_entries[] | .value.ipam.config[0].subnet'
+done)
+if ! python3 -c '
+import ipaddress
+import sys
+
+networks = [ipaddress.ip_network(subnet, strict=False) for subnet in sys.argv[1:]]
+for index, first in enumerate(networks):
+    for second in networks[index + 1:]:
+        if first.overlaps(second):
+            print(f"{first} overlaps {second}")
+            sys.exit(1)
+' "${environment_subnets[@]}"; then
+  fail "production and preproduction subnets overlap"
+fi
 
 # 8. Both environments pin the same MongoDB image: a patch release moves both stacks together.
 mongo_pins="$(for environment in production preproduction; do
