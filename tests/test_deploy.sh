@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2030,SC2031  # rotation and common.sh probes run in subshells on purpose
 # shellcheck source=lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
@@ -480,5 +481,130 @@ assert_not_contains "$(compose_argv API_TAG)" "-u API_TAG" "keeps the tag export
 assert_contains "$(compose_argv API_TAG)" "-u WEB_ADMIN_TAG" "still unsets the other tag variables"
 printf 'CORS_ORIGIN=https://goat-it.fr\nADMIN_API_KEY=short' > "${SANDBOX}/no-newline.env"
 assert_contains "$(compose_argv '' "${SANDBOX}/no-newline.env")" "-u ADMIN_API_KEY" "clears the last key of an env file without a final newline"
+
+echo "- deploy-stack wait timeout"
+GOAT_IT_DEPLOY_WAIT_TIMEOUT=0 run "${STACK}" production
+assert_status 2 "${STATUS}" "rejects a non-positive stack wait timeout"
+: > "${FAKE_DOCKER_LOG}"
+GOAT_IT_DEPLOY_WAIT_TIMEOUT=42 run "${STACK}" production
+assert_status 0 "${STATUS}" "accepts a custom stack wait timeout"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--wait-timeout 42" "passes the stack wait timeout to Compose"
+
+echo "- path overrides"
+GOAT_IT_ALLOW_PATH_OVERRIDES=0 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a state path override without the flag"
+assert_contains "${OUT}" "GOAT_IT_STATE_DIR is not allowed here" "names the refused override"
+
+echo "- deploy history rotation"
+rotation_state="${SANDBOX}/rotation-state"
+mkdir -m 700 "${rotation_state}"
+(
+  export GOAT_IT_STATE_DIR="${rotation_state}"
+  export GOAT_IT_AUDIT_LOG_MAX_BYTES=512
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  for ((i = 0; i < 40; i++)); do
+    audit "rotation line ${i}"
+  done
+  audit $'injected\nforged line'
+  audit_tail 2
+)
+assert_file "${rotation_state}/deploy-history.log.1" "rotates the deploy history"
+assert_file "${rotation_state}/deploy-history.log.2" "keeps more than one generation"
+assert_contains "$(cat "${rotation_state}/deploy-history.log")" "injected forged line" "replaces a newline in an audit value"
+if grep -q '^forged line' "${rotation_state}/deploy-history.log"; then
+  ko "a newline cannot forge a second audit line"
+else
+  ok "a newline cannot forge a second audit line"
+fi
+
+echo "- deploy history rotation rechecks the size under the lock"
+recheck_state="${SANDBOX}/rotation-recheck"
+mkdir -m 700 "${recheck_state}"
+(
+  export GOAT_IT_STATE_DIR="${recheck_state}"
+  export GOAT_IT_AUDIT_LOG_MAX_BYTES=1
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  printf 'stale size line\n' > "${recheck_state}/deploy-history.log"
+  # file_size runs inside a command substitution, so a shell variable counter would reset in each
+  # subshell; a marker file makes the first (stale) call return an oversized value and the second
+  # (under the rotation lock) the real one.
+  size_marker="${recheck_state}/size-calls"
+  file_size() {
+    if [[ -e "${size_marker}" ]]; then
+      printf '0'
+    else
+      : > "${size_marker}"
+      printf '1'
+    fi
+  }
+  rotate_audit_log "${recheck_state}/deploy-history.log"
+)
+assert_no_file "${recheck_state}/deploy-history.log.1" "skips a rotation based on a stale pre-lock size"
+
+echo "- audit tail tolerates a missing current log"
+tail_state="${SANDBOX}/tail-state"
+mkdir -m 700 "${tail_state}"
+printf 'previous rotation line\n' > "${tail_state}/deploy-history.log.1"
+tail_output="$(
+  set -o pipefail
+  export GOAT_IT_STATE_DIR="${tail_state}"
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  audit_tail 5
+)" && tail_status=0 || tail_status=$?
+assert_status 0 "${tail_status}" "audit_tail succeeds while the current log is absent"
+assert_contains "${tail_output}" "previous rotation line" "reads the previous rotation"
+
+echo "- image reference parsing"
+image_repo_port="$(
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  repo_from_image 'registry:5000/repo:tag'
+)"
+image_repo_plain="$(
+  source "${REPO}/scripts/lib/common.sh"
+  repo_from_image 'repo:tag'
+)"
+image_repo_digest="$(
+  source "${REPO}/scripts/lib/common.sh"
+  repo_from_image 'registry:5000/repo@sha256:abc'
+)"
+image_tag="$(
+  source "${REPO}/scripts/lib/common.sh"
+  image_tag_from_reference 'registry:5000/repo:tag'
+)"
+assert_status "registry:5000/repo" "${image_repo_port}" "keeps a registry port when stripping the tag"
+assert_status "repo" "${image_repo_plain}" "strips a plain tag"
+assert_status "registry:5000/repo" "${image_repo_digest}" "strips a digest without a tag"
+assert_status "tag" "${image_tag}" "reads the tag after a registry port"
+if (
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  image_tag_from_reference 'registry:5000/repo'
+) > /dev/null; then
+  ko "does not read a registry port as a tag"
+else
+  ok "does not read a registry port as a tag"
+fi
+
+echo "- health-check retry validation"
+GOAT_IT_HEALTH_RETRY_DELAY=abc run "${REPO}/scripts/health-check.sh" production
+assert_status 2 "${STATUS}" "rejects a non-numeric health retry delay"
+assert_contains "${OUT}" "GOAT_IT_HEALTH_RETRY_DELAY must be a non-negative integer" "explains the health retry delay"
+
+echo "- secret-file parent chain"
+parent_root="${SANDBOX}/secret-parent"
+mkdir -m 777 "${parent_root}"
+mkdir -m 700 "${parent_root}/child"
+: > "${parent_root}/child/production.env"
+chmod 600 "${parent_root}/child/production.env"
+problem="$(
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  secret_file_problem "${parent_root}/child/production.env" "${parent_root}" || true
+)"
+assert_contains "${problem}" "directory-mode=777" "checks the parent directories for group/other write"
 
 finish_tests

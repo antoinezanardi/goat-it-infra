@@ -6,6 +6,10 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 
 readonly MAX_ATTEMPTS=10
 RETRY_DELAY_SECONDS="${GOAT_IT_HEALTH_RETRY_DELAY:-3}"
+if [[ ! "${RETRY_DELAY_SECONDS}" =~ ^[0-9]+$ ]]; then
+  echo "GOAT_IT_HEALTH_RETRY_DELAY must be a non-negative integer" >&2
+  exit 2
+fi
 readonly RETRY_DELAY_SECONDS
 
 usage() {

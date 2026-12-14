@@ -27,6 +27,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | TLS policy drifts or is silently weakened | `nginx/snippets/goat-it-tls.conf` owns TLS 1.2/1.3, the ECDSA cipher list, session tickets off and no OCSP/DHE; CI parses the real snippet and the nightly audit probes TLS 1.0/1.1 refusal and TLS 1.2/1.3 acceptance |
 | DNS points elsewhere, a CA issues without authorisation, or mail is spoofed | `scripts/check-dns.sh` (nightly audit) requires the managed names to resolve to one address, no AAAA, a DNSSEC DS record, a CAA record that allows only Let's Encrypt, and MX/SPF/DMARC on the zone; [dns.md](dns.md) records the zone and the replacement procedure |
 | An unreviewed or stale commit is deployed | Every deploy names an explicit commit that must be on `origin/main`; config deploys to production additionally require the tip of `main` and a typed SHA matching the dispatched commit (workflow and VPS); service deploys require `--require-tip` in the broker |
+| The checkout fetches from a different host | `sync-checkout.sh` accepts only the reviewed repository path and, for SSH origins, the host recorded in `/home/debian/goat-it-secrets/infra-origin.host`; the host-local file is never committed, and an HTTPS origin is pinned to `github.com` (VPS) |
 | A bad merge runs on the VPS with root-equivalent access | The `main` ruleset requires validation; the maintainer reviews `scripts/`, `.github/`, `compose/` and `nginx/`; production config deploys are a manual dispatch with a typed SHA, production service deploys are release-driven and only accept `vX.Y.Z`, and both use the 10-minute wait timer; the VPS re-checks the commit (review + workflow + VPS) |
 | Two deployments race | A global lock on the VPS (`deploy.lock`) with a bounded wait (`GOAT_IT_DEPLOY_LOCK_TIMEOUT`, default 600s); wait and timeout are audited. The broker passes the deploy-lock descriptor to its direct workers so the lock survives a broker exit; only the deploy lock is bypassed, so the per-environment backup lock still serialises backups |
 | A fork pull request runs unreviewed code | Outside-collaborator workflow approval; read-only `GITHUB_TOKEN`; the validation workflow holds no secrets; deploy workflows only run from `main` or a manual dispatch |
@@ -90,9 +91,14 @@ limit.
 SSH accepts public keys only: password and keyboard-interactive authentication and root login are
 disabled by a drop-in that sorts before the cloud-init one (`host/ssh/`), and an `sshd` fail2ban jail
 bans repeated failures. The authorized keys are the maintainer key, a recovery key kept in the
-maintainer's password manager, and one deploy key per environment. If SSH is lost, the provider's web
-console accepts the `debian` password, and the provider's rescue mode is the last resort. cloud-init
-writes its drop-in once per instance, so re-check `sshd -T` after any VPS reinstall.
+maintainer's password manager, and two deploy keys restricted to the deploy dispatcher. The deploy
+keys carry `restrict,command="/home/debian/goat-it-bin/ssh-entrypoint.sh"`: no PTY, no agent, port
+or X11 forwarding, no `~/.ssh/rc`, and the root-owned dispatcher accepts only `deploy`, `audit` and
+`audit-tail`. A stolen CI key cannot run an arbitrary command. It remains a shell as `debian`, who
+is in the `docker` group (root-equivalent), so the key restriction limits a stolen key and does not
+contain a compromised host account. If SSH is lost, the provider's web console accepts the `debian`
+password, and the provider's rescue mode is the last resort. cloud-init writes its drop-in once per
+instance, so re-check `sshd -T` after any VPS reinstall.
 
 ## Accepted risks
 
@@ -127,8 +133,6 @@ remain.
 
 ## Not covered yet
 
-- The SSH deploy key gives a shell as `debian`, who is in the `docker` group (root-equivalent). A
-  forced-command key restricted to the deploy entrypoints would limit a stolen key.
 - MongoDB has no authentication and the API has no variable to authenticate; the databases share one
   Compose network with the internet-facing applications.
 - Request limiting covers the two admin vhosts (`1r/s`, burst 80, `429`); the game and API vhosts

@@ -23,9 +23,11 @@ fail() {
 make_tree() { # destination
   local dest="$1"
   mkdir -p "${dest}/scripts/lib" "${dest}/compose/production" "${dest}/compose/preproduction" \
-    "${dest}/env" "${dest}/nginx/sites-available" "${dest}/nginx/snippets" "${dest}/.github/workflows"
+    "${dest}/env" "${dest}/nginx/sites-available" "${dest}/nginx/snippets" "${dest}/.github/workflows" \
+    "${dest}/tests"
   cp "${ROOT}"/scripts/check-consistency.sh "${ROOT}"/scripts/check-env-examples.sh "${dest}/scripts/"
   cp "${ROOT}"/scripts/lib/common.sh "${ROOT}"/scripts/lib/images.sh "${dest}/scripts/lib/"
+  cp "${ROOT}/tests/run.sh" "${dest}/tests/"
   cp "${ROOT}"/compose/production/docker-compose.yml "${dest}/compose/production/"
   cp "${ROOT}"/compose/preproduction/docker-compose.yml "${dest}/compose/preproduction/"
   cp "${ROOT}"/env/*.env.example "${dest}/env/"
@@ -201,6 +203,24 @@ replace_literal "${TMP}/latest-inline-comment/compose/production/docker-compose.
   'image: "antoinezanardi/goat-it-web-admin:${WEB_ADMIN_TAG:?WEB_ADMIN_TAG is required}"' \
   'image: "antoinezanardi/goat-it-web-admin:latest" # ${WEB_ADMIN_TAG:?WEB_ADMIN_TAG is required}'
 expect_failure "consistency guard reads the image line, not an inline comment" "WEB_ADMIN_TAG must be required" latest-inline-comment check-consistency.sh
+
+case_tree hardcoded-test-image
+replace_literal "${TMP}/hardcoded-test-image/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
+  '"debian:12@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image/tests/run.sh"
+expect_failure "consistency guard rejects a numeric hardcoded Debian image" "must not hardcode a Debian image" hardcoded-test-image check-consistency.sh
+
+case_tree hardcoded-test-image-digest
+replace_literal "${TMP}/hardcoded-test-image-digest/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
+  '"debian@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image-digest/tests/run.sh"
+expect_failure "consistency guard rejects a digest-only hardcoded Debian image" "must not hardcode a Debian image" hardcoded-test-image-digest check-consistency.sh
+
+case_tree hardcoded-test-image-other
+replace_literal "${TMP}/hardcoded-test-image-other/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
+  '"ubuntu:24.04"'
+printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image-other/tests/run.sh"
+expect_failure "consistency guard rejects a hardcoded image behind a TESTS_DEBIAN_IMAGE comment" "must pass the TESTS_DEBIAN_IMAGE image argument" hardcoded-test-image-other check-consistency.sh
 
 echo "- env-example guard"
 case_tree env-comment

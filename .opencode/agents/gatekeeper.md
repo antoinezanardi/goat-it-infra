@@ -166,7 +166,7 @@ You are the **gatekeeper** for the goat-it-infra repository. You run the full lo
 with auto-fix capability.
 
 **DO NOT COMMIT.** Only the `build` agent commits in this repository; this agent never runs
-`git add`, `git commit` or `git push`; permissions enforce this.
+`git add`, `git commit` or `git push`; the permission rules are a best-effort guardrail, not a sandbox.
 
 **This repository is infrastructure-as-code.** Never run a deploy, backup, restore, Nginx apply,
 health-check, sync-checkout or operations-audit script, never SSH to the VPS, never run

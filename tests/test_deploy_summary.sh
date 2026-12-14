@@ -155,4 +155,26 @@ else
   ko "records an empty audit line list"
 fi
 
+echo "- sanitizes markdown values"
+AUDIT_CONTENT="$(cat <<'AUDIT'
+2026-12-09T04:00:00Z user=debian deploy-broker start env=production kind=service target=api commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa correlation=test-sanitize
+2026-12-09T04:00:01Z user=debian deploy-service ok env=production service=api tag=v1.2.3 digest=sha256:cccc
+2026-12-09T04:00:02Z user=debian deploy-broker ok env=production kind=service target=api commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa correlation=test-sanitize
+AUDIT
+)"
+export AUDIT_CONTENT
+export ENVIRONMENT=production
+export SERVICE=api
+export REQUESTED_TAG='v9.9.9` | <b>'
+export CORRELATION_ID=test-sanitize
+export BROKER_RESULT=success
+export BROKER_RUN_URL='https://example.invalid/run/x`y'
+reset_summary
+run_summary
+assert_status 0 "${STATUS}" "builds a summary from unsafe values"
+assert_not_contains "$(cat "${SUMMARY}")" "<b>" "escapes angle brackets in the step summary"
+assert_not_contains "$(cat "${SUMMARY}")" 'v9.9.9`' "escapes backticks in the requested tag"
+assert_not_contains "$(cat "${SUMMARY}")" 'run/x`y' "escapes backticks in the broker URL"
+assert_contains "$(jq -r '.requested_tag' "${OUTPUT}")" 'v9.9.9` | <b>' "keeps the raw value in the JSON artifact"
+
 finish_tests

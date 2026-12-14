@@ -51,7 +51,7 @@ jobs:
         id: shepherd
         uses: ./.github/actions/create-shepherd-token
         with:
-          app-id: ${{ secrets.GOAT_IT_SHEPHERD_APP_ID }}
+          client-id: ${{ secrets.GOAT_IT_SHEPHERD_CLIENT_ID }}
           private-key: ${{ secrets.GOAT_IT_SHEPHERD_PRIVATE_KEY }}
           # The reporting script opens, updates and closes the audit failure and warning issues.
           repositories: goat-it-infra
@@ -69,7 +69,7 @@ jobs:
           known-hosts: ${{ secrets.PRODUCTION_SERVER_SSH_KNOWN_HOSTS }}
           capture-output: true
           remote-command: >-
-            /home/debian/goat-it-infra/scripts/operations-audit.sh ${{ inputs.simulate_failure && '--simulate-failure' || '' }} ${{ inputs.simulate_warning && '--simulate-warning' || '' }} ${{ inputs.simulate_abort && '--simulate-abort' || '' }}
+            audit ${{ inputs.simulate_failure && '--simulate-failure' || '' }} ${{ inputs.simulate_warning && '--simulate-warning' || '' }} ${{ inputs.simulate_abort && '--simulate-abort' || '' }}
 
       - name: Report the audit result 🧾
         if: ${{ !cancelled() && steps.shepherd.outcome == 'success' }}

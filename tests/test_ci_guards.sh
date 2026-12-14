@@ -37,7 +37,205 @@ run python3 "${CHECKER}" "${ROOT}"
 assert_status 0 "${STATUS}" "accepts a gated deploy job"
 
 echo "- the deploy gate checker accepts a read-only job without the broker"
-assert_contains "${OUT}" "Every deploy-broker job is gated" "scans without a false positive"
+assert_contains "${OUT}" "Every deploy job is gated" "scans without a false positive"
+
+echo "- the deploy gate checker accepts a gated structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-good.yml" <<'YAML'
+name: StructuredGood
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: >-
+            deploy ${{ github.sha }} production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_status 0 "${STATUS}" "accepts a gated structured deploy job"
+rm "${ROOT}/.github/workflows/structured-good.yml"
+
+echo "- the deploy gate checker rejects an ungated structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-bad.yml" <<'YAML'
+name: StructuredBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: deploy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the ungated structured job"
+rm "${ROOT}/.github/workflows/structured-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated expression-based service deploy"
+cat > "${ROOT}/.github/workflows/structured-expression-bad.yml" <<'YAML'
+name: StructuredExpressionBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: deploy ${{ github.sha }} ${{ inputs.environment }} service api v1.0.0 --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated expression-based structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the expression-based ungated job"
+rm "${ROOT}/.github/workflows/structured-expression-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated quoted structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-quoted-bad.yml" <<'YAML'
+name: StructuredQuotedBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: "deploy ${{ github.sha }} production stack --correlation test-1"
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated quoted structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the quoted ungated job"
+rm "${ROOT}/.github/workflows/structured-quoted-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated folded-and-split structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-folded-bad.yml" <<'YAML'
+name: StructuredFoldedBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: >-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated folded-and-split structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the folded ungated job"
+rm "${ROOT}/.github/workflows/structured-folded-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated indentation-indicator structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-indent-bad.yml" <<'YAML'
+name: StructuredIndentBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: >2-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated indentation-indicator structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the indentation-indicator job"
+rm "${ROOT}/.github/workflows/structured-indent-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated quoted-key structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-quoted-key-bad.yml" <<'YAML'
+name: StructuredQuotedKeyBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          "remote-command": >-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated quoted-key structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the quoted-key job"
+rm "${ROOT}/.github/workflows/structured-quoted-key-bad.yml"
+
+echo "- the deploy gate checker rejects an ungated anchored structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-anchored-bad.yml" <<'YAML'
+name: StructuredAnchoredBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: &deploy_command >-
+            deploy ${{ github.sha }}
+            production stack --correlation test-1
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "rejects an ungated anchored structured deploy job"
+assert_contains "${OUT}" "deploy job 'deploy' does not gate on" "names the anchored job"
+rm "${ROOT}/.github/workflows/structured-anchored-bad.yml"
+
+echo "- the deploy gate checker fails closed on an uninspectable remote-command form"
+cat > "${ROOT}/.github/workflows/structured-uninspectable-bad.yml" <<'YAML'
+name: StructuredUninspectableBad
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: "deploy ${{ github.sha }} production stack
+            --correlation test-1"
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_nonzero "${STATUS}" "fails closed on an uninspectable remote-command form"
+assert_contains "${OUT}" "remote-command form this checker cannot inspect" "explains the unsupported form"
+rm "${ROOT}/.github/workflows/structured-uninspectable-bad.yml"
+
+echo "- the deploy gate checker accepts a gated quoted structured deploy job"
+cat > "${ROOT}/.github/workflows/structured-quoted-good.yml" <<'YAML'
+name: StructuredQuotedGood
+on: workflow_dispatch
+jobs:
+  deploy:
+    if: vars.INFRA_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy
+        uses: ./.github/actions/deploy
+        with:
+          remote-command: "deploy ${{ github.sha }} production stack --correlation test-1"
+YAML
+run python3 "${CHECKER}" "${ROOT}"
+assert_status 0 "${STATUS}" "accepts a gated quoted structured deploy job"
+rm "${ROOT}/.github/workflows/structured-quoted-good.yml"
 
 echo "- the deploy gate checker rejects an ungated broker job"
 cat > "${ROOT}/.github/workflows/bad.yml" <<'YAML'

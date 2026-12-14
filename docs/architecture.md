@@ -43,9 +43,9 @@ flowchart LR
   main -->|push| pre[deploy-preproduction.yml]
   main -.->|manual dispatch + typed SHA| prod[deploy-production.yml]
   main -.->|app release + vX.Y.Z tag| svc[deploy-service.yml]
-  pre -->|SSH| vps[(VPS)]
-  prod -->|SSH| vps
-  svc -->|SSH through the broker| vps
+  pre -->|SSH forced command| vps[(VPS)]
+  prod -->|SSH forced command| vps
+  svc -->|SSH through the restricted dispatcher| vps
   vps --> sync[sync-checkout.sh<br/>commit must be on main]
   sync --> stack[deploy-stack.sh<br/>checks, lock, audit log]
 ```
@@ -70,6 +70,11 @@ flowchart LR
   `<tag>@sha256:<registry-manifest>`, re-asserts health and exits non-zero. The broker stays red.
   A previous rollback is digest-pinned and remains a valid rollback target. API deploys that applied
   a migration skip the automatic rollback and escalate instead.
+- Both CI deploy keys are forced-command keys. sshd runs only the root-owned
+  `/home/debian/goat-it-bin/ssh-entrypoint.sh`, which accepts `deploy`, `audit` and `audit-tail`,
+  validates the arguments, adds `--require-tip` for production and execs the broker or the audit
+  script. A stolen CI key cannot get a shell. The dispatcher is installed from
+  `scripts/ssh-entrypoint.sh`; see the runbook.
 - The broker runs `deploy-broker.sh`, which holds the global deploy lock across `sync-checkout.sh`
   and the deploy. A second run waits up to `GOAT_IT_DEPLOY_LOCK_TIMEOUT` (default 600s) and is
   audited; the shared checkout cannot change under a running deploy. Production and preproduction

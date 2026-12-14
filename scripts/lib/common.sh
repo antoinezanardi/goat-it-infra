@@ -5,13 +5,19 @@
 # Compose files, vhosts). scripts/check-consistency.sh verifies them against Compose and Nginx.
 # shellcheck disable=SC2034  # variables are consumed by the scripts that source this file
 
+# Secrets, backups and state files rely on this mode. The library is for scripts only: sourcing it
+# in an interactive shell would change that shell's umask.
 umask 077
 
 GOAT_IT_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_DIR="$(cd -- "${GOAT_IT_LIB_DIR}/.." && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-SECRETS_DIR="${GOAT_IT_SECRETS_DIR:-/home/debian/goat-it-secrets}"
-STATE_DIR="${GOAT_IT_STATE_DIR:-/home/debian/goat-it-state}"
+readonly DEFAULT_SECRETS_DIR="/home/debian/goat-it-secrets"
+readonly DEFAULT_STATE_DIR="/home/debian/goat-it-state"
+readonly DEFAULT_INFRA_ROOT="/home/debian/goat-it-infra"
+readonly DEFAULT_BACKUP_DIR="/home/debian/backups/goat-it"
+SECRETS_DIR="${GOAT_IT_SECRETS_DIR:-${DEFAULT_SECRETS_DIR}}"
+STATE_DIR="${GOAT_IT_STATE_DIR:-${DEFAULT_STATE_DIR}}"
 
 readonly PLACEHOLDER_PATTERN='CHANGE_ME|changeme|replace-with|examplePublicKey|sentry\.invalid|(^|=)v0\.0\.0[[:space:]]*$'
 readonly PRODUCTION_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -63,8 +69,39 @@ reject_audit() {
   audit "REJECTED env=${ENVIRONMENT:-unknown} reason=${reason}${detail:+ ${detail}}"
 }
 
+# Refuses a non-default state, secrets, checkout or backup path unless the test harness or a
+# planned migration explicitly allows it. Splitting the state directory silently splits the lock
+# and the audit trail, so the default is a hard requirement. The refusal is written to the default
+# state directory, never to the untrusted override it is refusing.
+refuse_path_overrides() {
+  local name value default allowed="${GOAT_IT_ALLOW_PATH_OVERRIDES:-0}" audit_file
+  for name in GOAT_IT_STATE_DIR GOAT_IT_SECRETS_DIR GOAT_IT_INFRA_ROOT GOAT_IT_BACKUP_DIR; do
+    value="${!name:-}"
+    [[ -n "${value}" ]] || continue
+    case "${name}" in
+      GOAT_IT_STATE_DIR) default="${DEFAULT_STATE_DIR}" ;;
+      GOAT_IT_SECRETS_DIR) default="${DEFAULT_SECRETS_DIR}" ;;
+      GOAT_IT_INFRA_ROOT) default="${DEFAULT_INFRA_ROOT}" ;;
+      GOAT_IT_BACKUP_DIR) default="${DEFAULT_BACKUP_DIR}" ;;
+    esac
+    [[ "${value}" == "${default}" ]] && continue
+    if [[ "${allowed}" != "1" ]]; then
+      audit_file="${DEFAULT_STATE_DIR}/deploy-history.log"
+      if [[ -d "${DEFAULT_STATE_DIR}" ]]; then
+        printf '%s user=%s REJECTED env=%s reason=path-override key=%s\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" "${ENVIRONMENT:-unknown}" "${name}" \
+          >> "${audit_file}" 2>/dev/null || true
+      fi
+      syslog_note "path-override refused key=${name}"
+      die "${name} is not allowed here; set GOAT_IT_ALLOW_PATH_OVERRIDES=1 only for the test harness or a planned migration"
+    fi
+    syslog_note "path-override allowed key=${name}"
+  done
+}
+
 # Sets every per-environment variable used by the scripts. Does not touch the filesystem.
 load_environment() {
+  refuse_path_overrides
   case "${1:-}" in
     production)
       ENVIRONMENT="production"
@@ -115,12 +152,24 @@ file_owner() {
   stat -c '%U' "$1" 2>/dev/null || stat -f '%Su' "$1"
 }
 
+file_size() {
+  stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1"
+}
+
+# Resolves a path, following symlinks. Returns non-zero when the path does not exist.
+real_path() {
+  realpath -e "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null
+}
+
 # Read-only validation shared by require_secret_file and the nightly audit. Prints a reason on
-# failure (missing-or-unreadable, symlink, mode=<mode>, owner=<owner>, directory-mode=<mode>,
-# directory-mode-unreadable) and never opens the file, so a read-only caller can report mode and
-# owner without contents or an audit-history write.
+# failure (missing-or-unreadable, symlink, unresolvable, outside-root, mode=<mode>, owner=<owner>,
+# directory-mode=<mode>, directory-owner=<owner>, directory-mode-unreadable) and never opens the
+# file, so a read-only caller can report mode and owner without contents or an audit-history write.
+# The optional root is the trusted directory the file must resolve inside (the secrets directory);
+# every directory from the file up to and including that root must be owned by the caller or root
+# and must not be writable by group or other.
 secret_file_problem() {
-  local file="$1" mode owner dir_mode
+  local file="$1" root="${2:-}" mode owner dir_mode dir_owner dir resolved root_resolved
   [[ -f "${file}" && -r "${file}" ]] || {
     printf 'missing-or-unreadable'
     return 1
@@ -129,43 +178,69 @@ secret_file_problem() {
     printf 'symlink'
     return 1
   }
-  mode="$(file_mode "${file}")"
+  resolved="$(real_path "${file}")" || {
+    printf 'unresolvable'
+    return 1
+  }
+  [[ -n "${root}" ]] || root="$(dirname -- "${file}")"
+  root_resolved="$(real_path "${root}")" || {
+    printf 'unresolvable-root'
+    return 1
+  }
+  if [[ "${resolved}" != "${root_resolved}" && "${resolved}" != "${root_resolved}/"* ]]; then
+    printf 'outside-root'
+    return 1
+  fi
+  mode="$(file_mode "${resolved}")"
   if [[ "${mode}" != "600" && "${mode}" != "400" ]]; then
     printf 'mode=%s' "${mode}"
     return 1
   fi
-  owner="$(file_owner "${file}")"
+  owner="$(file_owner "${resolved}")"
   if [[ "${owner}" != "$(id -un)" ]]; then
     printf 'owner=%s' "${owner}"
     return 1
   fi
   # The helper runs in a conditional, where errexit is suppressed: fail closed explicitly when the
   # directory metadata cannot be read or is not a valid mode.
-  if ! dir_mode="$(file_mode "$(dirname -- "${file}")")" || [[ ! "${dir_mode}" =~ ^[0-7]{3,4}$ ]]; then
-    printf 'directory-mode-unreadable'
-    return 1
-  fi
-  if (( (8#${dir_mode}) & 8#022 )); then
-    printf 'directory-mode=%s' "${dir_mode}"
-    return 1
-  fi
+  dir="$(dirname -- "${resolved}")"
+  while :; do
+    if ! dir_mode="$(file_mode "${dir}")" || [[ ! "${dir_mode}" =~ ^[0-7]{3,4}$ ]]; then
+      printf 'directory-mode-unreadable'
+      return 1
+    fi
+    if (( (8#${dir_mode}) & 8#022 )); then
+      printf 'directory-mode=%s' "${dir_mode}"
+      return 1
+    fi
+    dir_owner="$(file_owner "${dir}")"
+    if [[ "${dir_owner}" != "$(id -un)" && "${dir_owner}" != "root" ]]; then
+      printf 'directory-owner=%s' "${dir_owner}"
+      return 1
+    fi
+    [[ "${dir}" == "${root_resolved}" ]] && break
+    dir="$(dirname -- "${dir}")"
+  done
 }
 
-# Fail closed: the secrets file must be a regular file, mode 600/400, owned by the caller,
-# inside a directory that group/other cannot write to.
+# Fail closed: the secrets file must resolve to a regular file, mode 600/400, owned by the caller,
+# inside a trusted directory whose chain group/other cannot write to.
 require_secret_file() {
-  local file="$1" problem basename
+  local file="$1" root="${2:-}" problem basename
   basename="$(basename -- "${file}")"
-  if problem="$(secret_file_problem "${file}")"; then
+  if problem="$(secret_file_problem "${file}" "${root}")"; then
     return 0
   fi
   reject_audit "insecure-secrets" "file=${basename} detail=${problem%%=*}"
   case "${problem}" in
     missing-or-unreadable) die "Missing or unreadable environment file: ${file}" ;;
     symlink) die "Refusing to read a symlinked environment file: ${file}" ;;
+    unresolvable | unresolvable-root) die "Refusing to use an environment file whose real path cannot be resolved: ${file}" ;;
+    outside-root) die "${file} resolves outside its trusted secrets directory" ;;
     mode=*) die "${file} has mode ${problem#mode=}; expected 600 (run: chmod 600 ${file})" ;;
     owner=*) die "${file} is owned by ${problem#owner=}; expected $(id -un)" ;;
     directory-mode=*) die "$(dirname -- "${file}") has mode ${problem#directory-mode=}; group/other must not be able to write (use 700)" ;;
+    directory-owner=*) die "$(dirname -- "${file}") is owned by ${problem#directory-owner=}; expected $(id -un) or root" ;;
     *) die "${file} is not usable as a secret file (${problem})" ;;
   esac
 }
@@ -350,20 +425,28 @@ load_backup_env_file() {
 # Loads the settings file when it is configured or present. An explicitly configured but missing file
 # is an error; an absent file leaves the off-site settings unset, so backups stay local.
 load_backup_env_settings() {
+  local backup_root
+  if [[ "${BACKUP_ENV_FILE}" == "${SECRETS_DIR}/"* ]]; then
+    backup_root="${SECRETS_DIR}"
+  else
+    backup_root="$(dirname -- "${BACKUP_ENV_FILE}")"
+  fi
   if [[ -n "${GOAT_IT_BACKUP_ENV_FILE:-}" ]]; then
     [[ -r "${BACKUP_ENV_FILE}" ]] || die "GOAT_IT_BACKUP_ENV_FILE is not readable: ${BACKUP_ENV_FILE}"
-    require_secret_file "${BACKUP_ENV_FILE}"
+    require_secret_file "${BACKUP_ENV_FILE}" "${backup_root}"
     refuse_placeholders "${BACKUP_ENV_FILE}" allow-empty
     load_backup_env_file "${BACKUP_ENV_FILE}"
   elif [[ -e "${BACKUP_ENV_FILE}" ]]; then
-    require_secret_file "${BACKUP_ENV_FILE}"
+    require_secret_file "${BACKUP_ENV_FILE}" "${backup_root}"
     refuse_placeholders "${BACKUP_ENV_FILE}" allow-empty
     load_backup_env_file "${BACKUP_ENV_FILE}"
   fi
 }
 
 ensure_state_dir() {
-  install -d -m 700 "${STATE_DIR}"
+  install -d -m 700 "${STATE_DIR}" || die "Cannot create the state directory: ${STATE_DIR}"
+  # install -d does not tighten an existing directory.
+  chmod 700 "${STATE_DIR}" || die "Cannot restrict the state directory: ${STATE_DIR}"
 }
 
 # Serialises operations. A second caller waits up to GOAT_IT_DEPLOY_LOCK_TIMEOUT seconds (default
@@ -380,7 +463,13 @@ acquire_lock() {
     return 0
   fi
 
-  exec 9>"${lock_file}" || die "Cannot open lock file ${lock_file}"
+  # Open the file once with `: >>` so an unwritable lock path produces a reachable error: bash
+  # exits immediately when `exec` itself fails, even inside a `||`, so the message after `exec 9>`
+  # would never run.
+  if ! : >> "${lock_file}" 2>/dev/null; then
+    die "Cannot open lock file ${lock_file}"
+  fi
+  exec 9>"${lock_file}"
   start="$(date +%s)"
   if ! flock -n 9; then
     if [[ -n "${context}" ]]; then
@@ -410,11 +499,79 @@ syslog_note() {
   fi
 }
 
-# Append-only deployment history: who, when, what. Contains no secrets.
+readonly AUDIT_LOG_MAX_BYTES_DEFAULT=$((5 * 1024 * 1024))
+readonly AUDIT_LOG_GENERATIONS=5
+
+# Rotates the deployment history before an append when it reaches the threshold. Every audit() call
+# reopens the file, so a rename is safe for writers; the rotation lock only serialises rotators.
+# Rotation is best-effort: a failure leaves the current log in place instead of blocking the audit.
+rotate_audit_log() {
+  local log="$1" max="${GOAT_IT_AUDIT_LOG_MAX_BYTES:-${AUDIT_LOG_MAX_BYTES_DEFAULT}}" size generation
+  [[ "${max}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_AUDIT_LOG_MAX_BYTES must be a positive integer"
+  [[ -f "${log}" ]] || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  size="$(file_size "${log}" 2>/dev/null || printf '0')"
+  [[ "${size}" =~ ^[0-9]+$ ]] || return 0
+  (( size >= max )) || return 0
+  # exec exits the shell on a redirection failure even inside `||`; create the file first so the
+  # rotation stays best-effort.
+  if ! : >> "${STATE_DIR}/deploy-history.lock" 2>/dev/null; then
+    return 0
+  fi
+  exec 8>"${STATE_DIR}/deploy-history.lock"
+  if ! flock -n 8; then
+    exec 8>&-
+    return 0
+  fi
+  # Re-read the size under the lock: a second writer can see an oversized log, wait for the first
+  # rotator and then rotate the freshly recreated small log again, which pushes the old evidence
+  # from .1 to .2 that audit_tail does not read.
+  size="$(file_size "${log}" 2>/dev/null || printf '0')"
+  if ! [[ "${size}" =~ ^[0-9]+$ ]] || (( size < max )); then
+    exec 8>&-
+    return 0
+  fi
+  for ((generation = AUDIT_LOG_GENERATIONS - 1; generation >= 1; generation--)); do
+    [[ -e "${log}.${generation}" ]] || continue
+    if ! mv -f "${log}.${generation}" "${log}.$((generation + 1))"; then
+      exec 8>&-
+      return 0
+    fi
+  done
+  if ! mv -f "${log}" "${log}.1"; then
+    exec 8>&-
+    return 0
+  fi
+  exec 8>&-
+}
+
+# Append-only deployment history: who, when, what. Contains no secrets. Newlines and control
+# characters are replaced so a malformed value cannot forge a second history line.
 audit() {
+  local message="$*" log
   ensure_state_dir
-  printf '%s user=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" "$*" >> "${STATE_DIR}/deploy-history.log"
-  syslog_note "$*"
+  message="${message//$'\n'/ }"
+  message="${message//$'\r'/ }"
+  message="${message//[[:cntrl:]]/ }"
+  log="${STATE_DIR}/deploy-history.log"
+  rotate_audit_log "${log}"
+  printf '%s user=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" "${message}" >> "${log}"
+  syslog_note "${message}"
+}
+
+# Prints the last N deployment-history lines across the current file and the newest rotation, so a
+# deploy summary taken just after a rotation still sees its broker segment.
+audit_tail() {
+  local tail_lines="${1:-400}" log="${STATE_DIR}/deploy-history.log"
+  [[ "${tail_lines}" =~ ^[1-9][0-9]*$ ]] || die "audit_tail: invalid line count"
+  if [[ -f "${log}.1" && -f "${log}" ]]; then
+    cat -- "${log}.1" "${log}" 2>/dev/null | tail -n "${tail_lines}"
+  elif [[ -f "${log}.1" ]]; then
+    # A rotation can leave .1 without the current file; tail the rotated log alone.
+    tail -n "${tail_lines}" -- "${log}.1"
+  elif [[ -f "${log}" ]]; then
+    tail -n "${tail_lines}" -- "${log}"
+  fi
 }
 
 # Builds the Compose command. The state file (deployed image tags) overrides the secrets file, and
@@ -486,13 +643,22 @@ service_container() {
   "${COMPOSE[@]}" ps -q "$1" 2>/dev/null | head -n 1
 }
 
+# Prints the repository part of an image reference, dropping any tag and digest. A tag is the last
+# colon only when it appears after the last slash, so a registry port (registry:5000/repo) is kept.
+repo_from_image() {
+  local ref="$1" without_digest="${1%@*}" last_segment
+  last_segment="${without_digest##*/}"
+  if [[ "${last_segment}" == *:* ]]; then
+    without_digest="${without_digest%:*}"
+  fi
+  printf '%s' "${without_digest}"
+}
+
 # Prints the registry manifest digest of an image, matching the repository part.
 # Example: antoinezanardi/goat-it-api@sha256:... -> sha256:...
-# The repository names used here have no registry port, so stripping the last colon is safe.
 image_manifest_digest() {
   local image="$1" repo line digest=""
-  repo="${image%@*}"
-  repo="${repo%:*}"
+  repo="$(repo_from_image "${image}")"
   while IFS= read -r line; do
     if [[ "${line}" == "${repo}@"* ]]; then
       digest="${line#*@}"
@@ -526,21 +692,21 @@ running_service_image() {
 }
 
 # Prints the tag part of an image reference (repo:tag or repo:tag@digest), or nothing when the
-# reference has no tag.
+# reference has no tag. A registry port alone is not a tag.
 image_tag_from_reference() {
-  local ref="$1" without_digest
+  local ref="$1" without_digest last_segment
   without_digest="${ref%%@*}"
-  [[ "${without_digest}" == *:* ]] || return 1
-  printf '%s' "${without_digest##*:}"
+  last_segment="${without_digest##*/}"
+  [[ "${last_segment}" == *:* ]] || return 1
+  printf '%s' "${last_segment##*:}"
 }
 
 # Identity of an image for a change comparison: repository plus registry digest when pinned,
-# otherwise the full reference. The repositories used here have no registry port.
+# otherwise the full reference.
 image_identity() {
   local ref="$1" repo
-  repo="${ref%@*}"
+  repo="$(repo_from_image "${ref}")"
   if [[ "${ref}" == *"@"* ]]; then
-    repo="${repo%:*}"
     printf '%s@%s' "${repo}" "${ref##*@}"
   else
     printf '%s' "${ref}"

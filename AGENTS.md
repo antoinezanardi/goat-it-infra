@@ -61,8 +61,13 @@ make secrets # gitleaks working tree + history
 - Only the `build` agent and the `receiving-code-review` agent (at the end of its review cycle)
   commit. `opencode.json` denies `git add`/`git commit`/`git push` for every agent and re-allows
   them for `build`; `receiving-code-review` re-allows them in its own definition to close its
-  cycle. Shell writes stay denied elsewhere; `receiving-code-review` may only add `chmod +x` to set
-  the mode bit before committing.
+  cycle. File writes stay denied elsewhere; `receiving-code-review` may only add `chmod +x` to set
+  the mode bit before committing. It owns the PR body's accuracy for the reviewed change —
+  description, prerequisites, checklist, test notes, known limitations and post-merge steps — and
+  updates it only when the change requires it.
+- Permission rules are a best-effort guardrail, not a sandbox: OpenCode has no cross-file include,
+  so every agent file repeats its own rules. Keep agent-specific rules in the agent file and place
+  an allow after a broader deny it must override.
 - **Never answer a library, tool, CLI, directive or version question from training data.** Dispatch
   `docs-fetcher` for that one library/tool and cite its summary. If it could not fetch, mark the
   claim unverified. This rule applies to every agent except `docs-fetcher` itself, which fetches
@@ -118,6 +123,22 @@ make secrets # gitleaks working tree + history
 - `scripts/check-nginx-security.sh` enforces the edge policy and the host's nginx 1.22.1
   compatibility. A directive that only the 1.31.10 CI image understands must not be added to a
   vhost or a shared snippet.
+- The CI deploy keys are forced-command keys: `authorized_keys` runs the root-owned stable copy
+  `/home/debian/goat-it-bin/ssh-entrypoint.sh`, and `scripts/ssh-entrypoint.sh` is its reviewed
+  source. The dispatcher accepts only `deploy`, `audit` and `audit-tail`, validates every token and
+  never evaluates `SSH_ORIGINAL_COMMAND`. `scripts/check-workflow-deploy-guards.py` treats the
+  structured `deploy` command like `deploy-broker.sh` for the `INFRA_DEPLOY_ENABLED` gate. Changing
+  the dispatcher requires reinstalling the stable copy (runbook).
+- `scripts/lib/common.sh` rotates `deploy-history.log` at 5 MB, keeps five generations and reads
+  `.1` plus the current file in `audit_tail`; the nightly audit warns at 10 MB and fails at 50 MB.
+  Non-default `GOAT_IT_{STATE,SECRETS,INFRA,BACKUP}_*` paths are refused unless
+  `GOAT_IT_ALLOW_PATH_OVERRIDES=1` (the test harness sets it), because a split state directory
+  splits the lock and the audit trail.
+- `scripts/sync-checkout.sh` fetches only the reviewed Goat It origin: the repository path, and for an
+  SSH origin the host recorded in `/home/debian/goat-it-secrets/infra-origin.host` (host-local, never
+  committed; an `https://github.com/...` origin needs no file), with `GIT_TERMINAL_PROMPT=0`,
+  `BatchMode` SSH and a 120-second `timeout`, while it holds the deploy lock.
+  `scripts/check-consistency.sh` covers the Renovate-owned test image.
 - `env/*.env.example` must contain exactly the union of variables referenced by
   `compose/*/docker-compose.yml`; secret variables are placeholders only, and `CORS_ORIGIN` carries
   the environment's public origin. Real env files are never tracked. Adding
@@ -132,6 +153,11 @@ make secrets # gitleaks working tree + history
 
 - All deploy commands run on the VPS as `debian`, from `/home/debian/goat-it-infra` — not from a
   workstation.
+- CI never gets a shell: both deploy keys are forced-command keys that run the root-owned stable copy
+  `/home/debian/goat-it-bin/ssh-entrypoint.sh`. It accepts only `deploy`, `audit` and `audit-tail`,
+  validates the same arguments as the broker, adds `--require-tip` for production, and execs the
+  broker or the audit script. The stable copy is installed from `scripts/ssh-entrypoint.sh` by the
+  runbook.
 - `scripts/deploy-stack.sh <env>` applies configuration with
   `up -d --remove-orphans --wait --wait-timeout 180` (the first-boot MongoDB start alone uses 120);
   it never runs `down`. It does not pull images
@@ -195,9 +221,13 @@ make secrets # gitleaks working tree + history
 
 - `${{ }}` must stay out of `run:` bodies; `scripts/check-workflow-run-expressions.py` fails
   otherwise. Pass expressions through `env:` or `with:`. Every job that invokes `deploy-broker.sh`
-  must gate on `vars.INFRA_DEPLOY_ENABLED == 'true'` in its job-level `if:`;
-  `scripts/check-workflow-deploy-guards.py` enforces it, and the read-only operations audit is
-  exempt because it does not use the broker.
+  or sends a structured `deploy` command must gate on `vars.INFRA_DEPLOY_ENABLED == 'true'` in its
+  job-level `if:`; `scripts/check-workflow-deploy-guards.py` enforces it, and the read-only
+  operations audit is exempt because it does not deploy.
+- Deploy workflows share one concurrency group per environment (`deploy-production`,
+  `deploy-preproduction`) with `cancel-in-progress: false` and `queue: max`, so a stack and a
+  service deploy queue instead of replacing each other; the VPS deploy lock remains the final
+  serialization.
 - Pin GitHub Actions by full commit SHA (repository setting `sha_pinning_required` is on); Renovate
   updates pins. `zizmor` audits workflows at medium severity.
 - Deploys only run from `main` and only when the repository variable `INFRA_DEPLOY_ENABLED` is
