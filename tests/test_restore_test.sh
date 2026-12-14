@@ -93,8 +93,15 @@ echo "- an older restored migration fails"
 make_backup
 FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20251231000000-old.ts","appliedAt":{"$date":"2025-12-31T00:00:00.000Z"},"migrationBlock":1}}' run "${SCRIPT}" preproduction
 assert_nonzero "${STATUS}" "fails when the restored migration is older"
-assert_contains "${OUT}" "migration file differs" "explains the migration mismatch"
+assert_contains "${OUT}" "older than the sidecar" "explains the older migration"
 assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the older migration"
+
+echo "- an older appliedAt with a matching identity fails"
+make_backup
+FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2025-12-31T00:00:00.000Z"},"migrationBlock":1}}' run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the identity matches but the appliedAt is older"
+assert_contains "${OUT}" "older than the sidecar" "explains the older appliedAt"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the older appliedAt"
 
 echo "- a same-time migration block mismatch fails"
 make_backup
@@ -107,7 +114,7 @@ make_backup
 FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260102000000-other.ts","migrationBlock":2}}' run "${SCRIPT}" preproduction
 assert_nonzero "${STATUS}" "fails when the appliedAt cannot be compared"
 assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the unreadable appliedAt"
-assert_status "The restored migration file differs from the sidecar" "$(jq -r '.error' "${STATE_FILE}")" "keeps the specific mismatch reason"
+assert_status "The restored migration timestamp is unreadable" "$(jq -r '.error' "${STATE_FILE}")" "keeps the specific unreadable-timestamp reason"
 
 echo "- a metadata failure names its reason"
 make_backup
@@ -224,6 +231,7 @@ run "${SCRIPT}" preproduction
 assert_status 0 "${STATUS}" "accepts a sidecar without the new metadata"
 assert_status "2" "$(jq -r '.warnings' "${STATE_FILE}")" "records both unchecked warnings"
 assert_contains "${OUT}" "older backup" "reports the missing metadata"
+assert_status "20260101000000-init.ts" "$(jq -r '.migration.fileName' "${STATE_FILE}")" "records the archive migration for an older sidecar"
 
 echo "- invalid arguments"
 run "${SCRIPT}"

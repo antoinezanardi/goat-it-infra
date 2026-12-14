@@ -65,8 +65,9 @@ flowchart LR
   syncs the checkout and runs `deploy-service.sh` for one service.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
   pending API migrations before recreating the API. The migration holds the per-environment backup
-  lock, so a backup cannot sample the migration state and dump on either side of it. A failed backup
-  or migration stops before the old API container is replaced. A stack deploy with no MongoDB
+  lock from after the backup through the migration, so a backup cannot sample the migration state
+  and dump on either side of it, and cannot be interrupted by the MongoDB reattachment. A failed
+  backup or migration stops before the old API container is replaced. A stack deploy with no MongoDB
   container starts MongoDB alone, audits the first-boot probe, then backs up and migrates the
   now-healthy database before starting the rest of the stack. A production config deploy also
   refuses a recorded app digest that no longer matches the local image; a config deploy in either

@@ -291,8 +291,9 @@ before recreating the API:
 1. verify the MongoDB container is healthy;
 2. run `backup-mongodb.sh <environment>` and stop if the backup fails;
 3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container, holding the
-   per-environment backup lock across `up` so a backup cannot sample the migration state before it
-   and dump after it;
+   per-environment backup lock from after the backup through the migration, so a backup cannot
+   sample the migration state before it and dump after it, and cannot be interrupted by the MongoDB
+   reattachment;
 4. only if both succeed, recreate the API and run the health checks.
 
 A failed migration exits non-zero before the API is touched; the previous API keeps serving. A
