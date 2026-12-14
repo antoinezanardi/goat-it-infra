@@ -54,6 +54,12 @@ readonly LOGROTATE_CONFIG="${GOAT_IT_LOGROTATE_CONFIG:-/etc/logrotate.conf}"
 readonly BTMP_RULE="${GOAT_IT_BTMP_RULE:-/etc/logrotate.d/btmp}"
 readonly UFW_CONF="${GOAT_IT_UFW_CONF:-/etc/ufw/ufw.conf}"
 readonly DOCKER_PRUNE_STAMP="${GOAT_IT_DOCKER_PRUNE_STAMP:-${STATE_DIR}/docker-prune.last}"
+# The monthly restore test runs against the preproduction local archive. Missing results are a
+# warning until the host cron is installed; a failed, stuck or stale result is a failure.
+readonly RESTORE_TEST_ENVIRONMENT="preproduction"
+readonly RESTORE_TEST_WARN_DAYS=31
+readonly RESTORE_TEST_FAIL_DAYS=35
+readonly RESTORE_TEST_STUCK_MINUTES=120
 
 usage() {
   echo "Usage: $0 [--simulate-failure] [--simulate-warning] [--simulate-abort]" >&2
@@ -365,6 +371,63 @@ format_bytes() { # bytes -> "120 MiB"
   fi
 }
 
+check_restore_test() {
+  local file="${STATE_DIR}/restore-test-${RESTORE_TEST_ENVIRONMENT}.json" status started_at finished_at error
+  local epoch now age_seconds age_days minutes documents collections warnings migration
+  if [[ ! -f "${file}" ]]; then
+    warn "**restore test ${RESTORE_TEST_ENVIRONMENT}** — no result recorded yet"
+    return 0
+  fi
+  if ! jq -e . "${file}" > /dev/null 2>&1; then
+    fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — invalid state file ${file}"
+    return 0
+  fi
+  status="$(jq -r '.status // empty' "${file}")"
+  now="$(date -u +%s)"
+  case "${status}" in
+    ok)
+      finished_at="$(jq -r '.finished_at // empty' "${file}")"
+      if [[ -z "${finished_at}" ]] || ! epoch="$(date -u -d "${finished_at}" +%s 2> /dev/null)"; then
+        fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — cannot read the last success time"
+        return 0
+      fi
+      age_seconds=$(( now - epoch ))
+      age_days=$(( age_seconds / 86400 ))
+      documents="$(jq -r '.documents // 0' "${file}")"
+      collections="$(jq -r '.collections // 0' "${file}")"
+      warnings="$(jq -r '.warnings // 0' "${file}")"
+      migration="$(jq -r '.migration.fileName // "none"' "${file}")"
+      if (( age_days >= RESTORE_TEST_FAIL_DAYS )); then
+        fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago (fail at ${RESTORE_TEST_FAIL_DAYS})"
+      elif (( age_days >= RESTORE_TEST_WARN_DAYS )); then
+        warn "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago (warn at ${RESTORE_TEST_WARN_DAYS}, fail at ${RESTORE_TEST_FAIL_DAYS})"
+      else
+        pass "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago: ${documents} document(s), ${collections} collection(s), migration ${migration}, ${warnings} warning(s)"
+      fi
+      ;;
+    failed)
+      error="$(jq -r '.error // "unknown"' "${file}")"
+      fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — failed: $(sanitize_text "${error}")"
+      ;;
+    running)
+      started_at="$(jq -r '.started_at // empty' "${file}")"
+      if [[ -z "${started_at}" ]] || ! epoch="$(date -u -d "${started_at}" +%s 2> /dev/null)"; then
+        fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — cannot read the start time of a running test"
+        return 0
+      fi
+      minutes=$(( (now - epoch) / 60 ))
+      if (( minutes > RESTORE_TEST_STUCK_MINUTES )); then
+        fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — has been running for ${minutes} minute(s) (stuck after ${RESTORE_TEST_STUCK_MINUTES})"
+      else
+        warn "**restore test ${RESTORE_TEST_ENVIRONMENT}** — in progress for ${minutes} minute(s)"
+      fi
+      ;;
+    *)
+      fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — unexpected status '${status:-empty}'"
+      ;;
+  esac
+}
+
 check_disks() {
   local path usage device percent
   local -A device_paths=() device_percent=()
@@ -510,6 +573,49 @@ check_public_listeners() {
     fail "**public listeners** — unexpected public sockets: ${unexpected}"
   else
     pass "**public listeners** — only 22/80/443, loopback and DHCP"
+  fi
+}
+
+# The published API port must DNAT to the edge network. Docker does not document which endpoint of a
+# multi-network container receives a published port, so this runtime check backs the static
+# TRUST_PROXY guard in check-consistency.sh. A wrong endpoint silently merges every client behind the
+# backend gateway for the API's rate limits.
+check_proxy_trust() { # environment
+  local environment="$1" rules target
+  load_environment "${environment}"
+  if ! rules="$(sudo -n iptables -t nat -S DOCKER 2>&1)"; then
+    warn "**proxy trust ${environment}** — cannot read the Docker NAT rules without sudo"
+    return 0
+  fi
+  target="$(printf '%s\n' "${rules}" | awk -v port="${API_PORT}" '
+    {
+      for (field = 1; field <= NF; field++) {
+        if ($field == "--dport" && $(field + 1) == port) {
+          for (destination = 1; destination <= NF; destination++) {
+            if ($destination == "--to-destination") {
+              print $(destination + 1)
+              exit
+            }
+          }
+        }
+      }
+    }
+  ' | cut -d: -f1)"
+  if [[ -z "${target}" ]]; then
+    warn "**proxy trust ${environment}** — no published-port DNAT rule found for ${API_PORT}"
+    return 0
+  fi
+  if python3 -c '
+import ipaddress
+import sys
+
+address = ipaddress.ip_address(sys.argv[1])
+network = ipaddress.ip_network(sys.argv[2], strict=False)
+raise SystemExit(0 if address in network else 1)
+' "${target}" "${EDGE_SUBNET}"; then
+    pass "**proxy trust ${environment}** — published port ${API_PORT} targets the edge network ${EDGE_SUBNET}"
+  else
+    fail "**proxy trust ${environment}** — published port ${API_PORT} targets ${target}, outside the edge network ${EDGE_SUBNET}; TRUST_PROXY and rate limiting are wrong"
   fi
 }
 
@@ -823,12 +929,16 @@ for environment in "${AUDIT_ENVIRONMENTS[@]}"; do
   check_offsite_backup "${environment}"
 done
 
+check_restore_test
 check_disks
 check_secret_files
 check_deploy_history
 check_fail2ban
 check_firewall
 check_public_listeners
+for environment in "${AUDIT_ENVIRONMENTS[@]}"; do
+  check_proxy_trust "${environment}"
+done
 check_swap
 check_memory_pressure
 check_reboot_required

@@ -62,6 +62,40 @@ if [[ -e "${DEST_FILE}" || -e "${SIDECAR_FILE}" ]]; then
   die "A backup with this timestamp already exists: ${DEST_FILE}"
 fi
 
+# Collection counts and the latest migration are sampled immediately before the dump so the sidecar
+# never describes a different database state than the archive. A write between the sample and the
+# dump can make a restored count slightly higher; the restore test warns on that drift. A metadata
+# failure fails the backup before any archive is written.
+METADATA_SCRIPT="$(cat <<JS
+try {
+  const database = db.getSiblingDB("${DATABASE}");
+  const collections = {};
+  for (const name of database.getCollectionNames().sort()) {
+    if (name.startsWith("system.")) {
+      continue;
+    }
+    collections[name] = database.getCollection(name).countDocuments({}, { hint: "_id_", maxTimeMS: 10000 });
+  }
+  const migration = database.getCollection("migration_changelog")
+    .find({}, { fileName: 1, appliedAt: 1, migrationBlock: 1 })
+    .sort({ appliedAt: -1, _id: -1 })
+    .limit(1)
+    .next();
+  print(EJSON.stringify({ collections: collections, migration: migration }));
+} catch (error) {
+  print(EJSON.stringify({ error: String(error) }));
+  exit(1);
+}
+JS
+)"
+if ! METADATA_OUTPUT="$(docker exec "${MONGO_CONTAINER}" mongosh --quiet --eval "${METADATA_SCRIPT}" 2>&1)"; then
+  die "Cannot read the backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+fi
+METADATA_JSON="$(printf '%s\n' "${METADATA_OUTPUT}" | tail -n 1)"
+if ! jq -e 'has("collections") and has("migration")' <<< "${METADATA_JSON}" > /dev/null 2>&1; then
+  die "Invalid backup metadata from ${MONGO_CONTAINER}: ${METADATA_OUTPUT}"
+fi
+
 echo "Dumping '${DATABASE}' from ${MONGO_CONTAINER}..."
 docker exec "${MONGO_CONTAINER}" mongodump --db "${DATABASE}" --archive --gzip > "${PARTIAL_FILE}"
 
@@ -82,7 +116,9 @@ jq -n \
   --argjson size "${SIZE}" \
   --arg sha256 "${SHA256}" \
   --arg created_at "${CREATED_AT}" \
-  '{environment: $environment, database: $database, size: $size, sha256: $sha256, created_at: $created_at}' \
+  --argjson collection_counts "$(jq -c '.collections' <<< "${METADATA_JSON}")" \
+  --argjson migration "$(jq -c '.migration' <<< "${METADATA_JSON}")" \
+  '{environment: $environment, database: $database, size: $size, sha256: $sha256, created_at: $created_at, collection_counts: $collection_counts, migration: $migration}' \
   > "${SIDECAR_PARTIAL}"
 chmod 600 "${SIDECAR_PARTIAL}"
 mv "${SIDECAR_PARTIAL}" "${SIDECAR_FILE}"

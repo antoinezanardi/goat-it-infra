@@ -300,6 +300,17 @@ fi
 exit 1
 FAKE
 
+cat > "${SANDBOX}/bin/iptables" <<'FAKE'
+#!/usr/bin/env bash
+echo "iptables $*" >> "${FAKE_DOCKER_LOG}"
+if [[ "$*" == *"-t nat -S DOCKER"* ]]; then
+  echo "-A DOCKER -p tcp -m tcp --dport 9696 -j DNAT --to-destination ${FAKE_API_DNAT_PRODUCTION:-172.21.0.2:9696}"
+  echo "-A DOCKER -p tcp -m tcp --dport 9494 -j DNAT --to-destination ${FAKE_API_DNAT_PREPRODUCTION:-172.22.0.2:9494}"
+  exit 0
+fi
+exit 1
+FAKE
+
 cat > "${SANDBOX}/bin/apt-get" <<'FAKE'
 #!/usr/bin/env bash
 echo "apt-get $*" >> "${FAKE_DOCKER_LOG}"
@@ -326,7 +337,8 @@ chmod +x "${SANDBOX}/bin/docker" "${SANDBOX}/bin/apt" "${SANDBOX}/bin/journalctl
   "${SANDBOX}/bin/systemctl" "${SANDBOX}/bin/ss" "${SANDBOX}/bin/logrotate" \
   "${SANDBOX}/bin/openssl" "${SANDBOX}/bin/rclone" "${SANDBOX}/bin/df" \
   "${SANDBOX}/bin/curl" "${SANDBOX}/bin/sudo" "${SANDBOX}/bin/fail2ban-client" \
-  "${SANDBOX}/bin/timedatectl" "${SANDBOX}/bin/apt-get" "${SANDBOX}/bin/check-dns"
+  "${SANDBOX}/bin/timedatectl" "${SANDBOX}/bin/apt-get" "${SANDBOX}/bin/check-dns" \
+  "${SANDBOX}/bin/iptables"
 : > "${RCLONE_CONFIG}"
 
 cat > "${BACKUP_ENV}" <<ENV
@@ -374,6 +386,19 @@ printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.
 date -u +%Y-%m-%dT%H:%M:%SZ > "${GOAT_IT_STATE_DIR}/docker-prune.last"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
 
+RESTORE_STATE="${GOAT_IT_STATE_DIR}/restore-test-preproduction.json"
+write_green_restore_state() {
+  local now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  jq -n \
+    --arg now "${now}" \
+    --arg sha "$(printf 'a%.0s' {1..64})" \
+    '{environment:"preproduction", status:"ok", started_at:$now, finished_at:$now, elapsed_seconds:12, archive:"goat-it-20260101T000000Z.archive.gz", archive_created_at:$now, archive_age_seconds:3600, sha256:$sha, documents:42, collections:3, migration:{fileName:"20260101000000-init.ts", appliedAt:{"$date":"2026-01-01T00:00:00.000Z"}, migrationBlock:1}, warnings:0, error:null}' \
+    > "${RESTORE_STATE}"
+  chmod 600 "${RESTORE_STATE}"
+}
+write_green_restore_state
+
 expiry_in_days() {
   date -u -d "+$1 days" '+%b %e %H:%M:%S %Y GMT'
 }
@@ -397,6 +422,8 @@ assert_contains "${OUT}" "TLS 1.3 accepted" "reports TLS 1.3"
 assert_contains "${OUT}" "**DNS** — all expected records are consistent" "reports the DNS check"
 assert_contains "${OUT}" "off-site backup production" "reports the production off-site backup"
 assert_contains "${OUT}" "off-site backup preproduction" "reports the preproduction off-site backup"
+assert_contains "${OUT}" "**restore test preproduction** — last success 0 day(s) ago: 42 document(s), 3 collection(s), migration 20260101000000-init.ts, 0 warning(s)" "reports the restore test"
+assert_contains "${OUT}" "**restore test preproduction** — last success" "reports the restore-test age"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--include *.archive.gz.age" "filters the off-site archives"
 assert_contains "${OUT}" "**secret files** — production.env preproduction.env backup.env rclone.conf validated" "reports the secret files"
 assert_contains "${OUT}" "**deploy history** — 0 MiB" "reports the deploy history size"
@@ -404,6 +431,8 @@ assert_contains "${OUT}" "**fail2ban** — service active and jails loaded: ngin
 assert_contains "${OUT}" "40% used on /dev/fake" "reports the disk usage per device"
 assert_contains "${OUT}" "**firewall** — ufw filtering is enabled" "reports the firewall"
 assert_contains "${OUT}" "**public listeners** — only 22/80/443, loopback and DHCP" "reports public listeners"
+assert_contains "${OUT}" "**proxy trust production** — published port 9696 targets the edge network 172.21.0.0/16" "reports the production published-port target"
+assert_contains "${OUT}" "**proxy trust preproduction** — published port 9494 targets the edge network 172.22.0.0/16" "reports the preproduction published-port target"
 assert_contains "${OUT}" "goat-it-api-production" "reports the production API restarts"
 assert_contains "${OUT}" "goat-it-web-game-preproduction" "reports the preproduction web-game restarts"
 assert_contains "${OUT}" "**swap** — active" "reports the active swap"
@@ -423,6 +452,54 @@ assert_contains "${OUT}" "goat-it-audit-warnings:0" "emits the machine-readable 
 assert_not_contains "${OUT}" "❌" "prints no failure marker"
 assert_not_contains "${OUT}" "⚠️" "prints no warning marker"
 assert_not_contains "${OUT}" "${RCLONE_CONFIG}" "does not print the rclone configuration path"
+
+echo "- restore test state"
+rm -f "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when the restore test has not run yet"
+assert_contains "${OUT}" "**restore test preproduction** — no result recorded yet" "reports the missing restore result"
+write_green_restore_state
+
+jq '.status = "failed" | .error = "mongorestore failed"' "${RESTORE_STATE}" > "${SANDBOX}/restore-state.json"
+mv "${SANDBOX}/restore-state.json" "${RESTORE_STATE}"
+chmod 600 "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a failed restore test"
+assert_contains "${OUT}" "**restore test preproduction** — failed: mongorestore failed" "reports the restore failure"
+write_green_restore_state
+
+jq --arg started_at "$(date -u -d '-3 hours' +%Y-%m-%dT%H:%M:%SZ)" '.status = "running" | .started_at = $started_at' "${RESTORE_STATE}" > "${SANDBOX}/restore-state.json"
+mv "${SANDBOX}/restore-state.json" "${RESTORE_STATE}"
+chmod 600 "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a stuck restore test"
+assert_contains "${OUT}" "has been running for" "reports the stuck restore test"
+assert_contains "${OUT}" "stuck after 120" "names the stuck threshold"
+write_green_restore_state
+
+jq --arg finished_at "$(date -u -d '-36 days' +%Y-%m-%dT%H:%M:%SZ)" '.finished_at = $finished_at' "${RESTORE_STATE}" > "${SANDBOX}/restore-state.json"
+mv "${SANDBOX}/restore-state.json" "${RESTORE_STATE}"
+chmod 600 "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a stale restore result"
+assert_contains "${OUT}" "last success 36 day(s) ago (fail at 35)" "reports the stale restore result"
+write_green_restore_state
+
+jq --arg finished_at "$(date -u -d '-32 days' +%Y-%m-%dT%H:%M:%SZ)" '.finished_at = $finished_at' "${RESTORE_STATE}" > "${SANDBOX}/restore-state.json"
+mv "${SANDBOX}/restore-state.json" "${RESTORE_STATE}"
+chmod 600 "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns before the restore result is too old"
+assert_contains "${OUT}" "last success 32 day(s) ago (warn at 31, fail at 35)" "reports the restore warning"
+assert_contains "${OUT}" "⚠️" "prints the restore warning marker"
+write_green_restore_state
+
+printf 'not json\n' > "${RESTORE_STATE}"
+chmod 600 "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails an invalid restore state file"
+assert_contains "${OUT}" "invalid state file" "reports the invalid restore state"
+write_green_restore_state
 
 echo "- failing audit"
 FAKE_CURL_FAIL=1 \
@@ -459,6 +536,17 @@ assert_contains "${OUT}" "**public probe https://admin.goat-it.fr/** — HTTP 50
 FAKE_HTTP_STAGING=302 run "${AUDIT}"
 assert_status 1 "${STATUS}" "fails a staging redirect"
 assert_contains "${OUT}" "HTTP 302 (expected 200)" "reports the redirect"
+
+echo "- proxy trust"
+FAKE_API_DNAT_PRODUCTION=172.23.0.2:9696 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a published port that targets the backend"
+assert_contains "${OUT}" "targets 172.23.0.2, outside the edge network 172.21.0.0/16" "names the wrong production target"
+FAKE_API_DNAT_PREPRODUCTION=172.24.0.2:9494 run "${AUDIT}"
+assert_status 1 "${STATUS}" "fails a published port that targets the preproduction backend"
+assert_contains "${OUT}" "targets 172.24.0.2, outside the edge network 172.22.0.0/16" "names the wrong preproduction target"
+FAKE_SUDO_OK=0 run "${AUDIT}"
+assert_status 0 "${STATUS}" "warns when the NAT rules cannot be read without sudo"
+assert_contains "${OUT}" "cannot read the Docker NAT rules without sudo" "reports the unverified proxy target"
 
 echo "- fail2ban"
 FAKE_FAIL2BAN_INACTIVE=1 run "${AUDIT}"

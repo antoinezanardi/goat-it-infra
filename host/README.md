@@ -16,7 +16,7 @@ The host timezone is UTC; the cron entries in `crontab.example` use it.
 | `backup/offsite-backup.sh` | Encrypted Backblaze B2 upload hook (`GOAT_IT_BACKUP_POST_HOOK`) |
 | `backup/backup-alert.sh` | Cron wrapper that logs and mails backup failures |
 | `backup/README.md` | Off-site setup, key handling, alerting and restore drill |
-| `crontab.example` | MongoDB backup schedule |
+| `crontab.example` | MongoDB backup and monthly restore-test schedule |
 | `sudoers/goat-it-nginx` | Optional Nginx apply permission (read its warning first) |
 | `docker/daemon.json.example` | Bounded container logs for the Docker daemon |
 | `docker/README.md` | Docker log limits, image pruning and the weekly prune timer |

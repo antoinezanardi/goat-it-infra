@@ -12,18 +12,23 @@ flowchart LR
     nginx -->|127.0.0.1:3007 / 3005| game[web-game]
     nginx -->|127.0.0.1:3006 / 3004<br/>production: Basic Auth| admin[web-admin]
     nginx -->|127.0.0.1:9696 / 9494| api[api]
-    game --> api
-    admin --> api
-    api --> mongo[(mongodb<br/>no published port)]
+    game -->|edge| api
+    admin -->|edge| api
+    api -->|backend, internal| mongo[(mongodb<br/>no published port)]
   end
 ```
 
 - Two independent stacks share the host: `production` and `preproduction` (ports are
-  production / preproduction). Each has its own Docker network, subnet and MongoDB volume.
+  production / preproduction). Each has its own edge bridge, internal backend bridge, subnets and
+  MongoDB volume.
 - Only Nginx is exposed. Every container port is published on `127.0.0.1` only, and MongoDB
   publishes nothing. `scripts/check-consistency.sh` enforces this in CI.
-- `web-admin` and `web-game` run server-side (Nuxt/Nitro) and call the API over the internal
-  network; their API keys never reach a browser.
+- `web-admin` and `web-game` run server-side (Nuxt/Nitro) and call the API over the **edge**
+  network; their API keys never reach a browser. MongoDB is attached to the **backend** network
+  only, and the web containers cannot resolve or reach it. The backend is `internal: true`: it has
+  no default route, so the API keeps its outbound path through the edge.
+- `scripts/check-network-subnets.sh` runs before a stack deploy and refuses a subnet overlap with
+  the co-located project. `TRUST_PROXY` is the edge gateway, never the backend gateway.
 - Every service has explicit memory, CPU and PID limits, `init: true` and a stop grace period. The
   app containers run as `1000:1000` with a read-only root, `cap_drop: [ALL]` and a 64 MiB `/tmp`
   tmpfs; MongoDB runs as `999:999` with `cap_drop: [ALL]` and a 0.6 GiB WiredTiger cache.
@@ -99,7 +104,7 @@ flowchart LR
 |---|---|---|
 | Compose stacks, Nginx vhosts and shared snippets, scripts, workflows | this repository | yes |
 | Secrets (`production.env`, `preproduction.env`) | `/home/debian/goat-it-secrets/` | never |
-| Deployed image tags, deployment history, lock | `/home/debian/goat-it-state/` | never |
+| Deployed image tags, deployment history, lock, restore-test result | `/home/debian/goat-it-state/` | never |
 | TLS certificates and keys | `/etc/letsencrypt/` | never |
 | Basic Auth file for the admin vhost | `/etc/nginx/.htpasswd_admin` | never |
 | MongoDB data | Docker volumes | never |

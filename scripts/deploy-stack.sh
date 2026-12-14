@@ -71,6 +71,9 @@ finish() {
 }
 trap finish EXIT
 
+# Refuse a subnet collision with the co-located project before creating or recreating a network.
+"${SCRIPT_DIR}/check-network-subnets.sh" "${ENVIRONMENT}"
+
 # A Compose change that moves the MongoDB image is a deliberate, documented operation: it can run
 # the new binaries at the old FCV, and raising the FCV is not reversible. An ordinary config deploy
 # must refuse it rather than apply it silently.

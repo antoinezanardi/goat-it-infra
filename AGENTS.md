@@ -76,9 +76,10 @@ make secrets # gitleaks working tree + history
 ## Cross-file invariants
 
 - `scripts/lib/common.sh` is the single source of per-environment constants: ports (`9696`/`9494`
-  API, `3006`/`3004` web-admin, `3007`/`3005` web-game), container/project names, vhosts, and the
-  managed Nginx vhost/snippet file lists. `scripts/check-consistency.sh` cross-checks Compose,
-  Nginx and this file; change all of them together.
+  API, `3006`/`3004` web-admin, `3007`/`3005` web-game), container/project names, the edge and
+  backend network names, subnets and gateways, `TRUST_PROXY`, vhosts, and the managed Nginx
+  vhost/snippet file lists. `scripts/check-consistency.sh` cross-checks Compose, Nginx and this
+  file; change all of them together.
 - `scripts/check-dns.sh` takes its A names from `NGINX_VHOST_FILES` plus `www.goat-it.fr`; a vhost
   rename or addition must update `docs/dns.md` and the OVH zone. The verifier never prints a
   resolved address, because the nightly audit posts failures to a public issue. The CAA policy
@@ -96,9 +97,18 @@ make secrets # gitleaks working tree + history
   fallback. `CORS_ORIGIN` is the public website origin of the environment (`https://goat-it.fr`
   production, `https://staging.goat-it.fr` preproduction), never `*`; the deploy scripts validate the
   key lengths, the key difference and the CORS origin before changing anything.
-- `TRUST_PROXY` must equal the Compose network gateway: `172.19.0.1` production, `172.18.0.1`
-  preproduction. Changing a subnet requires updating the API value, and the two environments must
-  keep different subnets.
+- `TRUST_PROXY` must equal the **edge** network gateway: `172.21.0.1` production, `172.22.0.1`
+  preproduction. The backend network (`172.23.0.0/24` production, `172.24.0.0/24` preproduction) is
+  `internal: true` and carries only the API and MongoDB; its gateway is never trusted. Web-admin and
+  web-game attach to the edge only, MongoDB attaches to the backend only. Changing a subnet requires
+  updating the API value, and the two environments must keep different subnets.
+- `scripts/check-network-subnets.sh` runs before `deploy-stack.sh` changes a stack: it refuses a
+  subnet overlap with any other Docker network (including the co-located project) and a stale Goat
+  It network whose subnet or gateway no longer matches `scripts/lib/common.sh`. Never use
+  `docker network prune` on this shared host; remove only the two named old edge networks after both
+  environments are verified. `ensure_mongodb_backend_network` takes the verified backup, then
+  recreates MongoDB alone on the backend before the migrations; `deploy-service.sh` refuses a
+  service deploy while the running API is still on a legacy network.
 - Every managed vhost deliberately overwrites `X-Forwarded-For` with `$remote_addr` and pins the
   upstream `Host` to its canonical name; don't "fix" them to trust client-supplied values.
 - The API has two probes: Compose healthchecks hit `GET /` (liveness), while
@@ -214,8 +224,12 @@ make secrets # gitleaks working tree + history
   restored configuration and reloads only if that test passes.
 - `scripts/restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and
   an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
-  verifies the archive size and sha256. `admin.staging.goat-it.fr` is intentionally public for
-  contributor testing: never restore production data into preproduction.
+  verifies the archive size and sha256. `scripts/restore-test.sh` restores into a throwaway
+  `--network none` container and writes `restore-test-<environment>.json` in the state directory;
+  the nightly audit reads the preproduction result. The sidecar records collection counts and the
+  latest `migration_changelog` entry; old sidecars without them are reported, not failed.
+  `admin.staging.goat-it.fr` is intentionally public for contributor testing: never restore
+  production data into preproduction.
 
 ## CI and workflow rules
 

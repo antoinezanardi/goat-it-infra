@@ -181,6 +181,7 @@ run "${STACK}" production
 assert_status 0 "${STATUS}" "deploys with valid secrets"
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
 assert_contains "${LOG}" "up -d --remove-orphans" "runs compose up"
+assert_before "docker network ls" "up -d --remove-orphans" "runs the subnet preflight before the stack"
 assert_contains "${LOG}" "--wait --wait-timeout 180" "waits for container healthchecks"
 assert_not_contains "${LOG}" " pull " "does not pull by default"
 assert_not_contains "${LOG}" " down" "never runs compose down"
@@ -198,6 +199,16 @@ if grep -qE 'service=mongodb image=mongo:[^ ]+@sha256:[0-9a-f]+@sha256:' "${GOAT
 else
   ok "does not append a second digest to a pinned MongoDB image"
 fi
+
+echo "- a legacy MongoDB network is reattached before backups and migrations"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_NETWORKS='{"goat-it-network-production":{}}' run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys after reattaching MongoDB"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps --wait --wait-timeout 120 mongodb" "recreates MongoDB alone on the new network"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-migration mongodb env=production target=goat-it-production-backend" "audits the network migration"
+assert_before "mongodump" "up -d --no-deps" "backs up before reattaching MongoDB"
+assert_before "up -d --no-deps" "run --rm --no-deps api" "reattaches MongoDB before migrating"
 
 echo "- tag state: a service deploy survives a later config deploy"
 : > "${FAKE_DOCKER_LOG}"
@@ -383,6 +394,15 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate refu
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo" "does not migrate without MongoDB"
 rm -f "${SANDBOX}/mongo-started"
+
+echo "- a service deploy refuses the legacy network layout"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_API_NETWORKS='{"goat-it-network-production":{}}' run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy before the stack applies the network split"
+assert_contains "${OUT}" "run deploy-stack.sh" "tells the operator to apply the stack layout"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=legacy-api-network" "audits the network-layout refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate a service on the new networks"
 
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"

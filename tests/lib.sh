@@ -171,6 +171,23 @@ if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
   exit 0
 fi
 
+if [[ "$1" == "inspect" && "$*" == *".NetworkSettings.Networks"* ]]; then
+  default_api_networks='{"goat-it-production-edge":{},"goat-it-preproduction-edge":{}}'
+  default_mongo_networks='{"goat-it-production-backend":{},"goat-it-preproduction-backend":{}}'
+  if [[ "$*" == *"goat-it-api-"* || "$*" == *"cid-api"* ]]; then
+    echo "${FAKE_API_NETWORKS:-${default_api_networks}}"
+    exit 0
+  fi
+  if [[ "$*" == *"goat-it-mongodb-"* ]]; then
+    if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
+      exit 1
+    fi
+    echo "${FAKE_MONGO_NETWORKS:-${default_mongo_networks}}"
+    exit 0
+  fi
+  echo '{}'
+  exit 0
+fi
 if [[ "$1" == "inspect" && "$*" == *"State.Health.Status"* ]]; then
   if [[ "$*" == *"goat-it-mongodb-"* && "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" ]]; then
     exit 1
@@ -248,7 +265,56 @@ if [[ "$1" == "exec" && "$*" == *mongodump* ]]; then
   esac
   exit 0
 fi
-if [[ "$1" == "exec" && "$*" == *mongorestore* ]]; then cat > /dev/null; fi
+if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
+  [[ "${FAKE_MONGOSH_MODE:-ok}" == "fail" ]] && {
+    echo "fake mongosh: forced failure" >&2
+    exit 1
+  }
+  if [[ "$*" == *adminCommand* ]]; then
+    echo "1"
+    exit 0
+  fi
+  if [[ "$*" == *goat-it-restore-test* ]]; then
+    default_restore_metadata='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":1}}'
+    printf '%s\n' "${FAKE_RESTORE_METADATA:-${default_restore_metadata}}"
+    exit 0
+  fi
+  default_metadata='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":1}}'
+  printf '%s\n' "${FAKE_MONGO_METADATA:-${default_metadata}}"
+  exit 0
+fi
+if [[ "$1" == "exec" && "$*" == *mongorestore* ]]; then
+  cat > /dev/null
+  [[ "${FAKE_MONGORESTORE_MODE:-ok}" == "fail" ]] && {
+    echo "fake mongorestore: forced failure" >&2
+    exit 1
+  }
+  echo "${FAKE_RESTORE_DOCUMENTS:-3} document(s) restored successfully. ${FAKE_RESTORE_FAILED_DOCUMENTS:-0} document(s) failed to restore."
+  exit 0
+fi
+if [[ "$1" == "run" ]]; then
+  echo "cid-restore-test"
+  exit 0
+fi
+if [[ "$1" == "network" && "$2" == "ls" ]]; then
+  [[ "${FAKE_DOCKER_NETWORK_LIST_FAIL:-0}" == "1" ]] && exit 1
+  printf '%s\n' ${FAKE_NETWORK_NAMES:-}
+  exit 0
+fi
+if [[ "$1" == "network" && "$2" == "inspect" ]]; then
+  [[ "${FAKE_DOCKER_NETWORK_INSPECT_FAIL:-0}" == "1" ]] && exit 1
+  name="${3:-}"
+  if [[ -n "${FAKE_NETWORK_CONFIG_FILE:-}" && -r "${FAKE_NETWORK_CONFIG_FILE}" ]]; then
+    while IFS=$'\t' read -r configured_name configured_json; do
+      if [[ "${configured_name}" == "${name}" ]]; then
+        printf '%s' "${configured_json}"
+        exit 0
+      fi
+    done < "${FAKE_NETWORK_CONFIG_FILE}"
+  fi
+  echo '[]'
+  exit 0
+fi
 exit 0
 FAKE
   cat > "${SANDBOX}/bin/curl" <<'FAKE'

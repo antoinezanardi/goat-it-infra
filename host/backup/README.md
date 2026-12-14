@@ -14,7 +14,8 @@ private key belongs in this repository.
 ## How it works
 
 `scripts/backup-mongodb.sh` writes the gzip archive and a sidecar (`<archive>.json`) with the
-environment, database, size, sha256 and creation time. It verifies the archive, then calls
+environment, database, size, sha256, creation time, collection counts and the latest
+`migration_changelog` entry. It verifies the archive, then calls
 `GOAT_IT_BACKUP_POST_HOOK` with the archive path. The hook encrypts the archive with **age** using a
 public key only, uploads the ciphertext with **rclone**, verifies the remote object size, uploads the
 plaintext metadata sidecar, verifies its size, and prunes off-site copies older than
@@ -115,6 +116,11 @@ The daily cron runs at 03:15 UTC (production) and 03:20 UTC (preproduction); see
 
 ## Verify and restore
 
+The automated monthly test restores the newest local preproduction archive with
+`scripts/restore-test.sh preproduction`; the result lands in
+`/home/debian/goat-it-state/restore-test-preproduction.json` and the nightly audit reads it. The
+manual off-site drill below exercises the encrypted copy instead.
+
 ```bash
 # On the VPS: manual run, then list the remote archive and its sidecar
 ./scripts/backup-mongodb.sh production
@@ -127,40 +133,42 @@ rclone copyto b2:goat-it-backups/production/<file>.archive.gz.age "$HOME/goat-it
 rclone copyto b2:goat-it-backups/production/<file>.archive.gz.json "$HOME/goat-it-restore/<file>.archive.gz.json"
 age --decrypt --identity goat-it-backup-age.key --output "$HOME/goat-it-restore/<file>.archive.gz" "$HOME/goat-it-restore/<file>.archive.gz.age"
 sha256sum "$HOME/goat-it-restore/<file>.archive.gz"       # must equal .sha256 in the sidecar (macOS: shasum -a 256)
-jq '{environment, database, size, sha256}' "$HOME/goat-it-restore/<file>.archive.gz.json"
+jq '{environment, database, size, sha256, collections: (.collection_counts | length), migration: .migration.fileName}' \
+  "$HOME/goat-it-restore/<file>.archive.gz.json"
 wc -c < "$HOME/goat-it-restore/<file>.archive.gz"        # must equal .size in the sidecar
 
-# Transfer privately and restore into a scratch database on the VPS
+# Transfer privately; the test starts a throwaway container with no network.
 ssh <vps-alias> 'install -d -m 700 /home/debian/backups/goat-it/restore'
 scp -p "$HOME/goat-it-restore/<file>.archive.gz" "$HOME/goat-it-restore/<file>.archive.gz.json" \
   <vps-alias>:/home/debian/backups/goat-it/restore/
 ssh <vps-alias> 'chmod 600 /home/debian/backups/goat-it/restore/<file>.archive.gz*'
 ssh <vps-alias> \
-  '/home/debian/goat-it-infra/scripts/restore-mongodb.sh production /home/debian/backups/goat-it/restore/<file>.archive.gz'
+  '/home/debian/goat-it-infra/scripts/restore-test.sh production --archive /home/debian/backups/goat-it/restore/<file>.archive.gz'
+ssh <vps-alias> 'jq . /home/debian/goat-it-state/restore-test-production.json'
 ```
 
-After the restore, remove the plaintext archive and sidecar from the trusted machine.
+After the restore, remove the plaintext archive and sidecar from the trusted machine and the VPS.
 
-An archive without a sidecar has no `<file>.archive.gz.json`. Download and decrypt the `.age` object
-to `<file>.archive.gz`, drop the `.json` from the `scp` command, transfer only the decrypted
-`<file>.archive.gz`, and skip the `jq`/`sha256sum`/`wc -c` comparisons; restore it the same way.
-`restore-mongodb.sh` warns that provenance and integrity are not verified instead of refusing the
-archive. Without a sidecar the environment check is skipped as well, so a cross-environment restore
-is not refused: verify the archive's origin before restoring it.
+`restore-test.sh` verifies the sidecar's environment, size and sha256, restores into the
+`goat-it-restore-test` database inside a disposable container (no network, tmpfs data), compares the
+collection counts and latest migration with the sidecar, and removes the container. A missing
+collection or a migration mismatch fails; document-count drift warns. `--archive` skips the 72-hour
+freshness check. An older sidecar without `collection_counts`/`migration` is accepted and reported as
+unchecked.
 
-The restore script verifies the sidecar's environment, size and sha256, refuses the live `goat-it`
-database and the MongoDB system databases (`admin`, `config`, `local`), and warns for an old archive
-without a sidecar. A cross-environment restore is refused unless
-`GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` is set; use it only for a verified drill. Keep the transferred
-archive and sidecar at mode `600` in the private restore directory. Rehearse at least once per
-quarter and after any key rotation.
-
-Verify the collections, then drop the scratch database:
+An archive without a sidecar is refused by the automated test. For an old archive, use
+`restore-mongodb.sh` against the live MongoDB's scratch database; it warns and skips provenance and
+still refuses the live `goat-it` database and the system databases. Prefer `restore-test.sh` because
+it never touches the live MongoDB.
 
 ```bash
+# Only for a restore-mongodb.sh scratch restore:
 docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.getCollectionNames()'
 docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.dropDatabase()'
 ```
+
+Keep the transferred archive and sidecar at mode `600` in the private restore directory. Rehearse at
+least once per quarter and after any key rotation.
 
 Never restore production data into preproduction: `admin.staging.goat-it.fr` is intentionally open
 for contributor testing. See [the accepted risks](../../docs/security-model.md#accepted-risks).
