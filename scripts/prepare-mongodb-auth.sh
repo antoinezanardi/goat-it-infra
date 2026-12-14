@@ -122,7 +122,7 @@ fi
 
 if ! "${SCRIPT_DIR}/backup-mongodb.sh" "${ENVIRONMENT}"; then
   audit "auth-prep backup-failed env=${ENVIRONMENT}"
-  die "The pre-migration backup failed; no user was created"
+  die "The pre-migration backup failed; the MongoDB user set was not changed"
 fi
 
 if ! users_created="$(
@@ -186,5 +186,5 @@ if [[ "$(printf '%s\n' "${users_created}" | tail -n 1)" != "ready" ]]; then
 fi
 
 audit "auth-prep ok env=${ENVIRONMENT}"
-echo "MongoDB root and application users created for ${ENVIRONMENT}."
+echo "MongoDB authentication users are ready for ${ENVIRONMENT}."
 echo "Deploy the authentication-enabled configuration next (docs/runbook.md)."

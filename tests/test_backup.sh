@@ -53,6 +53,8 @@ for archive in "${DIR}"/*.archive.gz; do
   assert_file "${archive}.json" "publishes no archive without its sidecar"
 done
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "-e MONGODB_ROOT_USERNAME" "passes the root credentials through the process environment"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump --username" "authenticates the dump"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "_ goat-it" "dumps the configured goat-it database"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "${DUMMY_FILLER}" "never puts the root password in the Docker command line"
 assert_not_contains "${OUT}" "${DUMMY_FILLER}" "never prints the root password"
 

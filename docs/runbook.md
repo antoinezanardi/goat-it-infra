@@ -807,9 +807,9 @@ the authentication change can be combined with the first stack deploy that appli
    32` for both passwords). Do not deploy yet.
 2. Pause automatic config/service deploys for preproduction (`INFRA_DEPLOY_ENABLED=false`) until the
    preparation and stack deploy are complete. Once the authentication commit is on `main`, sync the
-   host checkout to it without deploying so the helper scripts are available:
+   host checkout to that commit without deploying so the helper scripts are available:
    ```bash
-   ./scripts/sync-checkout.sh
+   ./scripts/sync-checkout.sh <auth-commit-sha>
    ```
    The kill switch keeps the preproduction merge from deploying before the users exist. On
    production, sync the checkout to the same commit before the production preparation.
@@ -1445,7 +1445,7 @@ replaying the migration.
 | `CORS_ORIGIN is required` / `MONGODB_... is required` | Add the variable to the server env file; Compose stops before touching a container |
 | `MongoDB does not contain the configured root and application users` / `auth-migration refused ... reason=users-missing` | Run `./scripts/prepare-mongodb-auth.sh <environment>` on the still-unauthenticated instance before deploying; see Enabling MongoDB authentication |
 | `MongoDB on ... is not running with authentication` | The deployment has not recreated MongoDB with `--auth` yet, or the container is still the legacy one; deploy the stack after the users exist |
-| `MongoDB on ... already contains users` / `already running with authentication` | The one-time preparation was already applied; use `./scripts/ensure-mongodb-app-user.sh <environment>` to update the application user or rotate `MONGODB_PASSWORD` |
+| `MongoDB on ... already contains the configured users` / `already contains other users` / `already running with authentication` | The user set is complete or foreign (`detail=users-exist` / `detail=foreign-users`) or authentication is already enabled. A complete configured set needs no preparation; use `./scripts/ensure-mongodb-app-user.sh <environment>` to update the application user or rotate `MONGODB_PASSWORD`. Inspect and resolve a foreign user set before retrying |
 | MongoDB authentication fails after a credential change | Verify the env file value matches the user in MongoDB (`ensure-mongodb-app-user.sh` for the application user; `changeUserPassword` then force-recreate MongoDB for the root user) and check `docker inspect --format '{{.State.Health.Status}}' <mongodb-container>` |
 | `The application user provisioning ... returned an unexpected result` / `Cannot provision the MongoDB application user` | Check the root credentials in the env file and `docker logs <mongodb-container>`; the root `admin` user must be able to authenticate over `--auth` |
 | `Cannot determine whether MongoDB authentication is enabled` / `Cannot read the MongoDB authentication state` | Check the Docker daemon and `docker inspect <mongodb-container>`; the backup, restore and deploy scripts refuse rather than guessing |
