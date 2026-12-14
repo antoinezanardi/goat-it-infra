@@ -321,7 +321,8 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - `sync-checkout.sh` accepts only commits on `origin/main`; production requires `--require-tip`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. The migration holds the per-environment
-  backup lock, so a backup cannot sample the migration state and dump on either side of it. A failed
+  backup lock from after the backup through the migration, so a backup cannot sample the migration
+  state and dump on either side of it, and cannot be interrupted by the MongoDB reattachment. A failed
   backup or migration stops the deploy and leaves the old API running; the exception is the one-time
   network-layout deploy, which reattaches MongoDB after the verified backup, so a failed migration
   there leaves the old API without a MongoDB route until fixed or rolled back.

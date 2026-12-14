@@ -166,12 +166,6 @@ fi
 
 # migrate-mongo status: migrate-mongo prints PENDING in the Applied At column.
 if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
-  # Start a backup-lock holder after the backup step, so the migration that follows meets the lock.
-  if [[ -n "${FAKE_HOLD_BACKUP_LOCK:-}" ]]; then
-    ( exec 9> "${FAKE_HOLD_BACKUP_LOCK}"; flock 9; sleep 30 ) < /dev/null > /dev/null 2>&1 &
-    echo "$!" > "${FAKE_HOLD_BACKUP_LOCK}.pid"
-    sleep 1
-  fi
   if [[ "${FAKE_MIGRATION_STATUS_MALFORMED:-0}" == "1" ]]; then
     echo "unexpected migrate-mongo output"
     exit 0

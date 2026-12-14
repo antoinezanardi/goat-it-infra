@@ -291,8 +291,9 @@ before recreating the API:
 1. verify the MongoDB container is healthy;
 2. run `backup-mongodb.sh <environment>` and stop if the backup fails;
 3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container, holding the
-   per-environment backup lock across `up` so a backup cannot sample the migration state before it
-   and dump after it;
+   per-environment backup lock from after the backup through the migration, so a backup cannot
+   sample the migration state before it and dump after it, and cannot be interrupted by the MongoDB
+   reattachment;
 4. only if both succeed, recreate the API and run the health checks.
 
 A failed migration exits non-zero before the API is touched; the previous API keeps serving. A
@@ -907,7 +908,8 @@ month, after the daily backups and before the 04:37 UTC audit. The script:
 - picks the newest local preproduction archive and requires its sidecar;
 - verifies the sidecar environment, size and sha256, and `gzip -t`;
 - starts a throwaway MongoDB container from the running image with `--network none`, a tmpfs data
-  directory, `--user 999:999`, `--cap-drop ALL` and no published port;
+  directory, `--user 999:999`, `--cap-drop ALL` and no published port, with mongod's 500 MB
+  index-build free-space floor disabled because the sized tmpfs cannot provide it;
 - restores into a scratch database with `mongorestore --archive --gzip --drop --stopOnError`;
 - compares the restored collection counts and the latest migration with the sidecar (a missing
   collection, an archive migration older than the sidecar, or a first migration in an archive whose

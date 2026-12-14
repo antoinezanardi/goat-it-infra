@@ -80,8 +80,10 @@ write_state() { # status error documents collections migration warnings
   local status="$1" error="${2:-}" documents="${3:-0}" collections="${4:-0}" migration="${5:-null}" warnings="${6:-0}" tmp finished_at elapsed
   finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   elapsed=$(( $(date -u +%s) - START_EPOCH ))
-  tmp="$(mktemp "${STATE_DIR}/.restore-test.XXXXXX")"
-  jq -n \
+  # Callers use `if ! write_state`, which disables errexit inside this function, so every step is
+  # checked explicitly: nothing may be published unless the whole file was written and restricted.
+  tmp="$(mktemp "${STATE_DIR}/.restore-test.XXXXXX")" || return 1
+  if ! jq -n \
     --arg environment "${ENVIRONMENT}" \
     --arg status "${status}" \
     --arg started_at "${STARTED_AT}" \
@@ -97,9 +99,18 @@ write_state() { # status error documents collections migration warnings
     --argjson warnings "${warnings}" \
     --arg error "${error}" \
     '{environment: $environment, status: $status, started_at: $started_at, finished_at: $finished_at, elapsed_seconds: $elapsed_seconds, archive: $archive, archive_created_at: $archive_created_at, archive_age_seconds: $archive_age_seconds, sha256: $sha256, documents: $documents, collections: $collections, migration: $migration, warnings: $warnings, error: (if $error == "" then null else $error end)}' \
-    > "${tmp}"
-  chmod 600 "${tmp}"
-  mv "${tmp}" "${STATE_FILE}"
+    > "${tmp}"; then
+    rm -f "${tmp}"
+    return 1
+  fi
+  if ! chmod 600 "${tmp}"; then
+    rm -f "${tmp}"
+    return 1
+  fi
+  if ! mv "${tmp}" "${STATE_FILE}"; then
+    rm -f "${tmp}"
+    return 1
+  fi
 }
 
 # docker inspect cannot tell a transient failure from an absent container, and Docker's CLI
@@ -229,6 +240,8 @@ start_mongo() {
     || fail_run "Cannot inspect the running MongoDB container ${MONGO_CONTAINER}"
   [[ -n "${image}" ]] || fail_run "Cannot resolve the MongoDB image from ${MONGO_CONTAINER}"
   docker rm -f "${CONTAINER_NAME}" > /dev/null 2>&1 || true
+  # The sized tmpfs cannot offer the 500 MB of free space mongod requires before an index build, so
+  # the documented 0 disables that floor for this throwaway copy. A real lack of space still fails.
   CONTAINER_ID="$(docker run -d --rm --name "${CONTAINER_NAME}" --network none --pull=never \
     --user 999:999 --cap-drop ALL --security-opt no-new-privileges --read-only \
     --memory 768m --pids-limit 256 --stop-timeout 30 \
@@ -236,7 +249,8 @@ start_mongo() {
     --tmpfs "/data/configdb:rw,noexec,nosuid,nodev,size=64m,uid=999,gid=999,mode=0700" \
     --tmpfs "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777" \
     "${image}" mongod --dbpath /data/db --bind_ip 127.0.0.1 --port 27017 \
-    --wiredTigerCacheSizeGB 0.256 --setParameter diagnosticDataCollectionEnabled=false)" \
+    --wiredTigerCacheSizeGB 0.256 --setParameter diagnosticDataCollectionEnabled=false \
+    --setParameter indexBuildMinAvailableDiskSpaceMB=0)" \
     || fail_run "Cannot start the throwaway MongoDB container"
   [[ -n "${CONTAINER_ID}" ]] || fail_run "Docker did not return a throwaway container ID"
   local attempt
@@ -328,7 +342,7 @@ migration_millis() { # migration JSON
 verify_restored() {
   local restored_json missing drift expected_migration restored_migration
   local expected_file restored_file expected_block restored_block expected_applied_at restored_applied_at
-  local expected_millis restored_millis
+  local expected_millis restored_millis newer_migration
   # The caller reports the failure: fail_run inside command substitution would only set
   # FAILURE_REASON in the subshell, and the state file would lose the specific reason.
   if ! restored_json="$(restored_metadata)"; then
@@ -352,12 +366,13 @@ verify_restored() {
     warn_run "The sidecar has no collection counts (older backup); counts are reported but unchecked"
   fi
 
+  # The state records the migration found in the archive, including for an older sidecar without the
+  # field, so the nightly audit reports what was actually restored.
+  restored_migration="$(jq -c '.migration' <<< "${restored_json}")"
+  MIGRATION_JSON="${restored_migration}"
+
   if [[ "$(jq -r 'has("migration")' "${SIDECAR}")" == "true" ]]; then
     expected_migration="$(jq -c '.migration' "${SIDECAR}")"
-    restored_migration="$(jq -c '.migration' <<< "${restored_json}")"
-    # The state records the migration found in the archive, including when it is newer than the
-    # sidecar and accepted as drift, so the nightly audit reports what was actually restored.
-    MIGRATION_JSON="${restored_migration}"
     if [[ "${expected_migration}" == "null" && "${restored_migration}" != "null" ]]; then
       fail_run "The sidecar has no migration, but the restored database has one"
     fi
@@ -366,22 +381,31 @@ verify_restored() {
       restored_file="$(jq -r '.fileName // empty' <<< "${restored_migration}")"
       expected_block="$(jq -r '.migrationBlock // empty' <<< "${expected_migration}")"
       restored_block="$(jq -r '.migrationBlock // empty' <<< "${restored_migration}")"
+      expected_applied_at="$(jq -r '.appliedAt["$date"] // empty' <<< "${expected_migration}")"
+      restored_applied_at="$(jq -r '.appliedAt["$date"] // empty' <<< "${restored_migration}")"
+      expected_millis="$(migration_millis "${expected_migration}")"
+      restored_millis="$(migration_millis "${restored_migration}")"
+      # The instants are validated before the identity: an unreadable or older restored migration is
+      # a genuine mismatch even when the file and block happen to match.
+      if ! [[ "${expected_millis}" =~ ^[0-9]+$ && "${restored_millis}" =~ ^[0-9]+$ ]]; then
+        fail_run "The restored migration timestamp is unreadable"
+      fi
+      if (( restored_millis < expected_millis )); then
+        fail_run "The restored migration is older than the sidecar"
+      fi
+      newer_migration="The restored migration is newer than the sidecar (archive ${restored_file} at ${restored_applied_at:-unknown}, sidecar ${expected_file} at ${expected_applied_at:-unknown})"
       if [[ "${expected_file}" != "${restored_file}" || "${expected_block}" != "${restored_block}" ]]; then
         # The backup samples the migration before the dump, so a migration that commits in between
-        # is in the archive but not in the sidecar. That drift is benign, like the collection counts;
-        # an older or unreadable migration in the archive is a genuine mismatch.
-        expected_applied_at="$(jq -r '.appliedAt["$date"] // empty' <<< "${expected_migration}")"
-        restored_applied_at="$(jq -r '.appliedAt["$date"] // empty' <<< "${restored_migration}")"
-        expected_millis="$(migration_millis "${expected_migration}")"
-        restored_millis="$(migration_millis "${restored_migration}")"
-        if [[ "${expected_millis}" =~ ^[0-9]+$ && "${restored_millis}" =~ ^[0-9]+$ ]] \
-          && (( restored_millis > expected_millis )); then
-          warn_run "The restored migration is newer than the sidecar (archive ${restored_file} at ${restored_applied_at:-unknown}, sidecar ${expected_file} at ${expected_applied_at:-unknown})"
+        # is in the archive but not in the sidecar. That drift is benign, like the collection counts.
+        if (( restored_millis > expected_millis )); then
+          warn_run "${newer_migration}"
         elif [[ "${expected_file}" != "${restored_file}" ]]; then
           fail_run "The restored migration file differs from the sidecar"
         else
           fail_run "The restored migration block differs from the sidecar"
         fi
+      elif (( restored_millis > expected_millis )); then
+        warn_run "${newer_migration}"
       fi
     fi
   else

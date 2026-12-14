@@ -929,6 +929,15 @@ migrate_api() {
     die "MongoDB backup failed; the API was not recreated"
   fi
 
+  # Hold the per-environment backup lock from here through the migration: backup-mongodb.sh takes
+  # the same lock for its metadata sample and dump, so no backup can sample the migration state on
+  # one side of the migration and dump on the other. Taking it before the reattachment below also
+  # keeps a cron backup from being interrupted by the one-time MongoDB recreation.
+  if ! acquire_backup_lock; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup-lock"
+    die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
+  fi
+
   # The backup above reads the running MongoDB on its current network. Only then reattach it to the
   # backend, so the one-off API container below can resolve it on the new layout.
   ensure_mongodb_backend_network
@@ -954,13 +963,6 @@ migrate_api() {
   fi
 
   echo "Applying API migrations for ${ENVIRONMENT} (${api_image})..."
-  # Hold the per-environment backup lock across the migration: backup-mongodb.sh takes the same lock
-  # for its metadata sample and dump, so no backup can sample the migration state on one side of the
-  # migration and dump on the other.
-  if ! acquire_backup_lock; then
-    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup-lock"
-    die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
-  fi
   if ! "${COMPOSE[@]}" run --rm --no-deps api sh -c \
     './node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=migrate"
