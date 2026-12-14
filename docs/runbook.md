@@ -606,11 +606,9 @@ sudo install -m 755 -o root -g root \
 sha256sum /home/debian/goat-it-infra/scripts/ssh-entrypoint.sh /home/debian/goat-it-bin/ssh-entrypoint.sh
 ```
 
-A pull request that changes the dispatcher or switches the workflows to the structured commands must
-have the stable copy installed and both CI keys restricted **before it merges**: the first
-preproduction deploy after the merge runs before `sync-checkout.sh`, so the checkout still holds the
-previous commit. The dispatcher is written to work with that previous `lib/common.sh` during the
-transition.
+Install or update the stable copy before merging a change to the dispatcher or to the commands the
+workflows send: the stable copy is outside the checkout, so it is active before `sync-checkout.sh`
+runs, including for the deploy that a merge triggers.
 
 The two CI keys end with `goat-it-infra-preproduction` and `goat-it-infra-production`. Keep a
 timestamped copy of `~/.ssh/authorized_keys`, then add
@@ -628,19 +626,15 @@ ssh -i /tmp/goat-it-dispatcher-test -o IdentitiesOnly=yes debian@127.0.0.1 id   
 # remove the test line and the key files
 ```
 
-After both CI keys are restricted and before merging, run a manual preproduction deploy from `main`
-and dispatch the nightly audit once:
+After both CI keys are restricted, run a manual preproduction deploy from `main` and dispatch the
+nightly audit once:
 
 ```bash
 gh workflow run deploy-preproduction.yml --ref main
 gh workflow run operations-audit.yml --ref main
 ```
 
-That proves the current (legacy) action and the restricted production key still work through the
-dispatcher; the merge then exercises the structured form.
-
-The legacy exact commands are accepted only while the workflows move to the structured form; remove
-that branch after the first structured preproduction deploy and nightly audit pass. Roll back by
+That proves the dispatcher and both CI keys work with the commands the workflows send. Roll back by
 restoring the `authorized_keys` copy; the stable copy can stay and is inert when no key points at it.
 Changing the dispatcher requires reinstalling the stable copy and repeating the test-key check.
 `debian` remains root-equivalent through the Docker group: the restriction limits a stolen CI key,

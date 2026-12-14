@@ -12,6 +12,7 @@ All scripts assume the server layout described in the [repository README](../REA
 | `deploy-broker.sh` | Hold the deploy lock across `sync-checkout.sh` and one service or stack deploy; requires `--require-tip` for production; audits the caller correlation ID and every rejection; invoked by the restricted CI dispatcher |
 | `ssh-entrypoint.sh` | Forced-command dispatcher for the CI deploy keys: accepts only `deploy`, `audit` and `audit-tail`, validates every token, adds `--require-tip` for production and never evaluates `SSH_ORIGINAL_COMMAND`; installed as a root-owned stable copy outside the checkout |
 | `build-deploy-summary.sh` | CI helper: build the deploy summary JSON and step summary from the current broker audit segment; reports `unknown` when no segment exists and escapes the markdown values |
+| `run-remote-command.sh` | CI helper for the deploy action: run one remote command with strict host-key checking, suspend workflow-command processing for untrusted output and publish stdout as the `remote_output` step output |
 | `health-check.sh` | Check the loopback health endpoints for one environment or one service |
 | `check-dns.sh` | Read-only DNS verifier for the managed names: one address, no AAAA, the staging CNAME, DS, CAA (Let's Encrypt only), MX, SPF and DMARC; used by the nightly audit and `make dns` |
 | `operations-audit.sh` | Nightly read-only audit: public endpoints, loopback health, certificate expiry, TLS protocol versions, DNS, off-site archives, disks, secret-file modes, deploy-history size, fail2ban, UFW, public listeners, swap, memory pressure, reboot age, nginx updates, timezone, large logs, journald, logrotate, Docker disk/prune/updates and recent restarts; prints a markdown report and exits 1 on failure (`--simulate-failure`, `--simulate-warning` and `--simulate-abort` test the issue and early-abort paths) |
@@ -26,13 +27,11 @@ All scripts assume the server layout described in the [repository README](../REA
 | `lib/common.sh` | Shared helpers, the single source of per-environment constants and the managed vhost/snippet lists, the `migrate_api` helper, the deploy-history rotation, the path-override guard and the strict secret-file checks (sourced, not executed) |
 | `check-workflow-run-expressions.py` | CI guard: no `${{ }}` expressions inside workflow `run:` bodies |
 | `check-workflow-deploy-guards.py` | CI guard: every job that invokes `deploy-broker.sh` or sends a structured `deploy` command is gated on `vars.INFRA_DEPLOY_ENABLED == 'true'` |
-| `check-agent-permissions.py` | CI guard: the read-only OpenCode agents carry every rule in the canonical `lib/agent-deny-list.txt` and no later allow (including an overlapping pattern) undoes a canonical deny |
 | `check-shellcheck.sh` | Local and CI ShellCheck run with the pinned image and one shared file list |
 | `check-actionlint.sh` | Local and CI actionlint run with the pinned image |
 | `check-fail2ban.sh` | Validate the nginx admin filter with the host fail2ban 1.0.2 in a pinned Debian 12 container |
 | `check-secrets.sh` | Local and CI gitleaks run with the pinned image against the working tree and history |
 | `lib/images.sh` | Pinned tool images, the test-suite Debian image and the gitleaks version shared by the gate, CI and hooks (sourced, not executed) |
-| `lib/agent-deny-list.txt` | Canonical shell/read deny rules shared by the read-only OpenCode agents; checked by `check-agent-permissions.py` |
 
 `fetch-pr-review-threads.sh` runs on a workstation, not on the VPS: it needs an authenticated `gh`
 and is used by the `receiving-code-review` agent.

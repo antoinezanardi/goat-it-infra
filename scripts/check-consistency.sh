@@ -27,8 +27,10 @@ done
 # tests/. A hardcoded image in tests/run.sh would silently escape the dependency updates, whatever
 # the form (named/numeric tag, tag+digest or digest-only).
 [[ -n "${TESTS_DEBIAN_IMAGE:-}" ]] || fail "scripts/lib/images.sh must define TESTS_DEBIAN_IMAGE"
-grep -q 'TESTS_DEBIAN_IMAGE' "${REPO_ROOT}/tests/run.sh" \
-  || fail "tests/run.sh must use TESTS_DEBIAN_IMAGE from scripts/lib/images.sh"
+# The docker image argument must be the variable itself: a literal image plus a comment that
+# mentions TESTS_DEBIAN_IMAGE must not pass.
+grep -Eq '^[[:space:]]*"\$[{]TESTS_DEBIAN_IMAGE[}]"[[:space:]]*\\?$' "${REPO_ROOT}/tests/run.sh" \
+  || fail "tests/run.sh must pass the TESTS_DEBIAN_IMAGE image argument"
 if grep -Eq 'debian[@:]' < <(grep -vE '^[[:space:]]*#' "${REPO_ROOT}/tests/run.sh"); then
   fail "tests/run.sh must not hardcode a Debian image"
 fi

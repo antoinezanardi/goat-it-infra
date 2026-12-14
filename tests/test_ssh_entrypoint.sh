@@ -28,8 +28,6 @@ export GOAT_IT_INFRA_ROOT="${ENTRYPOINT_REPO}"
 export GOAT_IT_STATE_DIR="${ENTRYPOINT_STATE}"
 export GOAT_IT_SECRETS_DIR="${ENTRYPOINT_SECRETS}"
 
-BROKER="${ENTRYPOINT_REPO}/scripts/deploy-broker.sh"
-AUDIT_SCRIPT="${ENTRYPOINT_REPO}/scripts/operations-audit.sh"
 LOG="${ENTRYPOINT_STATE}/deploy-history.log"
 SHA="$(printf 'a%.0s' {1..40})"
 OTHER_SHA="$(printf 'b%.0s' {1..40})"
@@ -76,23 +74,6 @@ assert_status 0 "${STATUS}" "runs audit-tail"
 assert_contains "${OUT}" "old rotation line" "reads the previous rotation"
 assert_contains "${OUT}" "current line" "reads the current history"
 
-echo "- legacy commands while the old action is live"
-run_entrypoint "GOAT_IT_DEPLOY_CORRELATION_ID='legacy-1' ${BROKER} ${SHA} preproduction stack"
-assert_status 0 "${STATUS}" "runs the legacy broker command"
-assert_contains "${OUT}" "broker ${SHA} preproduction stack correlation=legacy-1" "keeps the legacy correlation"
-
-run_entrypoint "GOAT_IT_DEPLOY_CORRELATION_ID='legacy-2' ${BROKER} --require-tip ${SHA} production service api v1.2.3"
-assert_status 0 "${STATUS}" "runs the legacy production service command"
-assert_contains "${OUT}" "broker --require-tip ${SHA} production service api v1.2.3 correlation=legacy-2" "keeps the legacy service arguments"
-
-run_entrypoint "${AUDIT_SCRIPT} --simulate-failure"
-assert_status 0 "${STATUS}" "runs the legacy audit command"
-assert_contains "${OUT}" "audit --simulate-failure" "keeps the legacy audit flag"
-
-run_entrypoint "tail -n 400 ${LOG}"
-assert_status 0 "${STATUS}" "runs the legacy audit tail"
-assert_contains "${OUT}" "current line" "reads the legacy tail"
-
 echo "- audit-tail tolerates a missing current log"
 rm -f "${LOG}"
 run_entrypoint "audit-tail"
@@ -124,7 +105,8 @@ reject_case "audit-tail extra" "invalid-arguments" "rejects extra audit-tail arg
 reject_case "deploy ${SHA} production stack --correlation test
 id" "invalid-command" "rejects a newline in the original command"
 reject_case "/home/debian/goat-it-infra/scripts/deploy-broker.sh ${SHA} production stack" "command-not-allowed" "rejects a broker path outside the checkout"
-reject_case "tail -n 10 ${LOG}" "invalid-arguments" "rejects a different tail"
+reject_case "GOAT_IT_DEPLOY_CORRELATION_ID=legacy-1 ${ENTRYPOINT_REPO}/scripts/deploy-broker.sh ${SHA} preproduction stack" "command-not-allowed" "rejects the removed legacy correlation prefix"
+reject_case "tail -n 10 ${LOG}" "command-not-allowed" "rejects a raw tail command"
 
 echo "- the dispatcher refuses a non-default root without the test flag"
 GOAT_IT_ALLOW_PATH_OVERRIDES=0 GOAT_IT_STATE_DIR='' GOAT_IT_SECRETS_DIR='' run_entrypoint "audit-tail"

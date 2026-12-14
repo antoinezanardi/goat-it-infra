@@ -11,10 +11,6 @@ set -euo pipefail
 #   deploy <40-hex-sha> <production|preproduction> service <api|web-admin|web-game> [<tag>] --correlation <id>
 #   audit [--simulate-failure|--simulate-warning|--simulate-abort]
 #   audit-tail
-#
-# The exact legacy commands are accepted only while the workflows move to the structured form, so
-# the key can be restricted before the new action ships. Remove the `legacy` branch once the first
-# structured preproduction deploy and nightly audit have passed.
 
 INFRA_ROOT="${GOAT_IT_INFRA_ROOT:-/home/debian/goat-it-infra}"
 if [[ "${INFRA_ROOT}" != "/home/debian/goat-it-infra" ]]; then
@@ -30,8 +26,7 @@ source "${INFRA_ROOT}/scripts/lib/common.sh"
 
 # The dispatcher is normally invoked by sshd, which forwards no arbitrary environment. Refuse a
 # non-default state/secrets/backup path anyway so a manual run cannot split the audit trail. The
-# stable copy is installed before the merge, when the checkout still has the previous library, so
-# the guard is optional.
+# guard is optional so a stable copy installed before a library change still runs.
 if declare -F refuse_path_overrides >/dev/null 2>&1; then
   refuse_path_overrides
 fi
@@ -44,7 +39,8 @@ readonly CORRELATION_PATTERN='^[A-Za-z0-9._/-]{1,160}$'
 readonly AUDIT_TAIL_LINES=400
 CORRELATION_ID="unknown"
 
-# Self-contained so the stable copy also works before the checkout has the new audit_tail helper.
+# Self-contained so the root-owned stable copy does not depend on the checkout's `audit_tail`
+# helper.
 print_audit_tail() {
   local tail_lines="${1:-${AUDIT_TAIL_LINES}}" log="${STATE_DIR}/deploy-history.log"
   [[ "${tail_lines}" =~ ^[1-9][0-9]*$ ]] || reject "invalid-arguments"
@@ -70,8 +66,7 @@ reject_arguments() {
   reject "invalid-arguments"
 }
 
-# Validates the broker arguments after the optional --require-tip and execs the broker. The same
-# grammar is used by the structured and legacy forms.
+# Validates the broker arguments after the optional --require-tip and execs the broker.
 run_broker() {
   local sha="$1" environment="$2" kind="$3" service="${4:-}" tag="${5:-}" require_tip="${6:-0}"
   local -a broker_args=()
@@ -146,53 +141,6 @@ audit_structured() {
   exec "${AUDIT_SCRIPT}" "${audit_args[@]}"
 }
 
-run_legacy() { # the exact commands the previous action sent
-  local -a tokens=("$@")
-  CORRELATION_ID="unknown"
-
-  if [[ "${tokens[0]}" == GOAT_IT_DEPLOY_CORRELATION_ID=* ]]; then
-    CORRELATION_ID="${tokens[0]#*=}"
-    CORRELATION_ID="${CORRELATION_ID#\'}"
-    CORRELATION_ID="${CORRELATION_ID%\'}"
-    CORRELATION_ID="${CORRELATION_ID#\"}"
-    CORRELATION_ID="${CORRELATION_ID%\"}"
-    [[ "${CORRELATION_ID}" =~ ${CORRELATION_PATTERN} ]] || reject "invalid-correlation"
-    tokens=("${tokens[@]:1}")
-  fi
-
-  case "${tokens[0]:-}" in
-    "${BROKER}")
-      tokens=("${tokens[@]:1}")
-      local require_tip=0
-      if [[ "${tokens[0]:-}" == "--require-tip" ]]; then
-        require_tip=1
-        tokens=("${tokens[@]:1}")
-      fi
-      [[ ${#tokens[@]} -ge 3 && ${#tokens[@]} -le 5 ]] || reject_arguments
-      local sha="${tokens[0]}" environment="${tokens[1]}" kind="${tokens[2]}" service="" tag=""
-      if [[ "${kind}" == "service" ]]; then
-        [[ ${#tokens[@]} -ge 4 && ${#tokens[@]} -le 5 ]] || reject_arguments
-        service="${tokens[3]}"
-        [[ ${#tokens[@]} -eq 5 ]] && tag="${tokens[4]}"
-      else
-        [[ "${kind}" == "stack" && ${#tokens[@]} -eq 3 ]] || reject_arguments
-      fi
-      run_broker "${sha}" "${environment}" "${kind}" "${service}" "${tag}" "${require_tip}"
-      ;;
-    "${AUDIT_SCRIPT}")
-      audit_structured "${tokens[@]:1}"
-      ;;
-    tail)
-      [[ ${#tokens[@]} -eq 4 && "${tokens[1]}" == "-n" && "${tokens[2]}" == "400" \
-        && "${tokens[3]}" == "${STATE_DIR}/deploy-history.log" ]] || reject_arguments
-      print_audit_tail "${AUDIT_TAIL_LINES}"
-      ;;
-    *)
-      reject "command-not-allowed"
-      ;;
-  esac
-}
-
 if [[ -n "${SSH_ORIGINAL_COMMAND:-}" ]]; then
   case "${SSH_ORIGINAL_COMMAND}" in
     *$'\n'* | *$'\r'*) reject "invalid-command" ;;
@@ -210,6 +158,5 @@ case "${ARGS[0]}" in
     [[ ${#ARGS[@]} -eq 1 ]] || reject_arguments
     print_audit_tail "${AUDIT_TAIL_LINES}"
     ;;
-  /* | GOAT_IT_DEPLOY_CORRELATION_ID=* | tail) run_legacy "${ARGS[@]}" ;;
   *) reject "command-not-allowed" ;;
 esac

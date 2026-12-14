@@ -216,6 +216,12 @@ replace_literal "${TMP}/hardcoded-test-image-digest/tests/run.sh" '"${TESTS_DEBI
 printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image-digest/tests/run.sh"
 expect_failure "consistency guard rejects a digest-only hardcoded Debian image" "must not hardcode a Debian image" hardcoded-test-image-digest check-consistency.sh
 
+case_tree hardcoded-test-image-other
+replace_literal "${TMP}/hardcoded-test-image-other/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
+  '"ubuntu:24.04"'
+printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image-other/tests/run.sh"
+expect_failure "consistency guard rejects a hardcoded image behind a TESTS_DEBIAN_IMAGE comment" "must pass the TESTS_DEBIAN_IMAGE image argument" hardcoded-test-image-other check-consistency.sh
+
 echo "- env-example guard"
 case_tree env-comment
 printf '\n# ${COMMENTED_VARIABLE:?}\n' >> "${TMP}/env-comment/compose/preproduction/docker-compose.yml"

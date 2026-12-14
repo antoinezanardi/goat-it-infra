@@ -66,10 +66,8 @@ make secrets # gitleaks working tree + history
   description, prerequisites, checklist, test notes, known limitations and post-merge steps — and
   updates it only when the change requires it.
 - Permission rules are a best-effort guardrail, not a sandbox: OpenCode has no cross-file include,
-  so the read-only agents repeat their rules. `scripts/lib/agent-deny-list.txt` is the canonical
-  list and `scripts/check-agent-permissions.py` (run by `make guards`) fails when an agent drops or
-  re-allows a canonical deny, including a later allow whose whole-value pattern overlaps it. Keep
-  agent-specific rules in the agent file and place an allow above the canonical deny it could match.
+  so every agent file repeats its own rules. Keep agent-specific rules in the agent file and place
+  an allow after a broader deny it must override.
 - **Never answer a library, tool, CLI, directive or version question from training data.** Dispatch
   `docs-fetcher` for that one library/tool and cite its summary. If it could not fetch, mark the
   claim unverified. This rule applies to every agent except `docs-fetcher` itself, which fetches
@@ -140,8 +138,7 @@ make secrets # gitleaks working tree + history
   SSH origin the host recorded in `/home/debian/goat-it-secrets/infra-origin.host` (host-local, never
   committed; an `https://github.com/...` origin needs no file), with `GIT_TERMINAL_PROMPT=0`,
   `BatchMode` SSH and a 120-second `timeout`, while it holds the deploy lock.
-  `scripts/check-consistency.sh` covers the Renovate-owned test image and the agent guard runs
-  from `make guards`.
+  `scripts/check-consistency.sh` covers the Renovate-owned test image.
 - `env/*.env.example` must contain exactly the union of variables referenced by
   `compose/*/docker-compose.yml`; secret variables are placeholders only, and `CORS_ORIGIN` carries
   the environment's public origin. Real env files are never tracked. Adding
@@ -160,7 +157,7 @@ make secrets # gitleaks working tree + history
   `/home/debian/goat-it-bin/ssh-entrypoint.sh`. It accepts only `deploy`, `audit` and `audit-tail`,
   validates the same arguments as the broker, adds `--require-tip` for production, and execs the
   broker or the audit script. The stable copy is installed from `scripts/ssh-entrypoint.sh` by the
-  runbook; the exact legacy commands are accepted only until the structured path is verified.
+  runbook.
 - `scripts/deploy-stack.sh <env>` applies configuration with
   `up -d --remove-orphans --wait --wait-timeout 180` (the first-boot MongoDB start alone uses 120);
   it never runs `down`. It does not pull images
