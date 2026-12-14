@@ -596,19 +596,32 @@ value is never recorded). A production `deploy` always adds `--require-tip`; the
 again. The dispatcher source is `scripts/ssh-entrypoint.sh`; the key points at the stable copy
 outside the mutable checkout, not at the repository path.
 
-Install or update the stable copy after a dispatcher change:
+Install or update the stable copy when a dispatcher change is ready to deploy. Before the change
+reaches `main`, the host checkout does not contain it: stage the reviewed file outside the checkout
+and compare its hash before installing it.
 
 ```bash
+# From the workstation: stage the reviewed file and compare its hash
+# (shasum -a 256 on macOS, sha256sum on Linux).
+scp scripts/ssh-entrypoint.sh <vps-alias>:/tmp/ssh-entrypoint.sh
+shasum -a 256 scripts/ssh-entrypoint.sh
+ssh <vps-alias> sha256sum /tmp/ssh-entrypoint.sh
+
+# On the VPS: install the staged file as the root-owned stable copy.
 sudo install -d -m 755 -o root -g root /home/debian/goat-it-bin
-sudo install -m 755 -o root -g root \
-  /home/debian/goat-it-infra/scripts/ssh-entrypoint.sh \
-  /home/debian/goat-it-bin/ssh-entrypoint.sh
-sha256sum /home/debian/goat-it-infra/scripts/ssh-entrypoint.sh /home/debian/goat-it-bin/ssh-entrypoint.sh
+sudo install -m 755 -o root -g root /tmp/ssh-entrypoint.sh /home/debian/goat-it-bin/ssh-entrypoint.sh
+sha256sum /home/debian/goat-it-bin/ssh-entrypoint.sh
+rm /tmp/ssh-entrypoint.sh
 ```
 
-Install or update the stable copy before merging a change to the dispatcher or to the commands the
-workflows send: the stable copy is outside the checkout, so it is active before `sync-checkout.sh`
-runs, including for the deploy that a merge triggers.
+After the merge, the checkout contains the merged dispatcher and the same install can read
+`/home/debian/goat-it-infra/scripts/ssh-entrypoint.sh` directly; compare the checkout and
+stable-copy hashes after the copy.
+
+Restrict the two CI keys only after the merge that puts the dispatcher's accepted commands on `main`.
+A dispatcher that does not accept the commands `main` currently sends refuses the deploy and audit
+workflows as soon as the keys are restricted; a backward-compatible dispatcher can be installed and
+the keys restricted before the merge.
 
 The two CI keys end with `goat-it-infra-preproduction` and `goat-it-infra-production`. Keep a
 timestamped copy of `~/.ssh/authorized_keys`, then add
@@ -626,15 +639,21 @@ ssh -i /tmp/goat-it-dispatcher-test -o IdentitiesOnly=yes debian@127.0.0.1 id   
 # remove the test line and the key files
 ```
 
-After both CI keys are restricted, run a manual preproduction deploy from `main` and dispatch the
-nightly audit once:
+After both CI keys are restricted, dispatch a manual preproduction deploy from `main` and the
+nightly audit once, then wait for both runs:
 
 ```bash
 gh workflow run deploy-preproduction.yml --ref main
 gh workflow run operations-audit.yml --ref main
+gh run list --workflow deploy-preproduction.yml --limit 1 --json databaseId,status,conclusion
+gh run list --workflow operations-audit.yml --limit 1 --json databaseId,status,conclusion
 ```
 
-That proves the dispatcher and both CI keys work with the commands the workflows send. Roll back by
+Watch each run (`gh run watch <run-id> --exit-status`), then confirm `gh run view <run-id> --json
+status,conclusion` reports `completed` and `success`. Open the preproduction run (`gh run view
+<run-id> --web`) and confirm the `deploy-to-preproduction` job ran: a skipped job means
+`INFRA_DEPLOY_ENABLED` is not `true` or the ref is not `main`, and the preproduction key was not
+exercised. The audit run fails at its final step when the audit fails. Roll back by
 restoring the `authorized_keys` copy; the stable copy can stay and is inert when no key points at it.
 Changing the dispatcher requires reinstalling the stable copy and repeating the test-key check.
 `debian` remains root-equivalent through the Docker group: the restriction limits a stolen CI key,
