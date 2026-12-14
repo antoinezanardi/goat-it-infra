@@ -290,7 +290,9 @@ before recreating the API:
 
 1. verify the MongoDB container is healthy;
 2. run `backup-mongodb.sh <environment>` and stop if the backup fails;
-3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container;
+3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container, holding the
+   per-environment backup lock across `up` so a backup cannot sample the migration state before it
+   and dump after it;
 4. only if both succeed, recreate the API and run the health checks.
 
 A failed migration exits non-zero before the API is touched; the previous API keeps serving. A
@@ -760,9 +762,12 @@ variables (for example in the cron wrapper); `backup.env` accepts only the off-s
 below. Each archive has a sidecar
 (`<archive>.json`) with the environment, database, size, sha256, creation time, collection counts
 and the latest `migration_changelog` entry; the sidecar is pruned with its archive. The counts and
-migration are sampled immediately before the dump: a write in between can make a restored count
-slightly higher or add a migration to the archive, which the restore test reports as a warning
-rather than a failure.
+migration are sampled immediately before the dump. A plain write in between can make a restored
+count slightly higher or put a newer migration in the archive than the sidecar recorded, which the
+restore test reports as a warning rather than a failure. A deploy migration cannot land in that
+window: `deploy-stack.sh` and an `api` service deploy hold the backup lock across `migrate-mongo up`.
+An archive whose first migration appeared after a sidecar recorded none, or whose migration is older
+than the sidecar, fails the restore test.
 
 Backups on the same disk do not survive losing the VPS. The encrypted off-site copy and the
 dead-man's switch are described below. A backup is not real until a restore has been rehearsed.
@@ -905,8 +910,9 @@ month, after the daily backups and before the 04:37 UTC audit. The script:
   directory, `--user 999:999`, `--cap-drop ALL` and no published port;
 - restores into a scratch database with `mongorestore --archive --gzip --drop --stopOnError`;
 - compares the restored collection counts and the latest migration with the sidecar (a missing
-  collection or a migration older than the sidecar fails; document-count drift and a migration newer
-  than the sidecar warn; an older sidecar without the fields is reported as unchecked);
+  collection, an archive migration older than the sidecar, or a first migration in an archive whose
+  sidecar recorded none fails; document-count drift and a newer archive migration warn; an older
+  sidecar without the fields is reported as unchecked);
 - writes `/home/debian/goat-it-state/restore-test-preproduction.json` (mode 600), which the nightly
   audit reads, and removes the container; a container that survives removal fails the run.
 
@@ -1275,6 +1281,7 @@ replaying the migration.
 | A container was OOM-killed | Check `docker inspect --format '{{.State.OOMKilled}}' <container>`; raise the limit in both Compose files, update the runtime table and the guard, then re-validate |
 | `required variable is missing` | Add the variable to the server env file |
 | `Timed out after 600s waiting for ...deploy.lock` | A deploy is holding the lock; inspect `deploy-history.log` for `lock waiting`/`lock acquired`, wait, or re-dispatch. Raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` only if the wait is expected |
+| `Timed out waiting for the per-environment backup lock` | A backup is still running when the migrations start; `deploy-history.log` names `step=backup-lock`. Wait for the backup, then re-dispatch, or raise `GOAT_IT_DEPLOY_LOCK_TIMEOUT` if the wait is expected |
 | `Deploy rejected: production-tag-policy` | Use a `vX.Y.Z` release tag for production (section 2) |
 | `Deploy rejected: require-tip` | Dispatch production from the current `main` tip; the audited break-glass is `GOAT_IT_DEPLOY_ALLOW_NON_TIP=1` |
 | `The Compose MongoDB image changed` | Follow section 7; set `GOAT_IT_ALLOW_MONGODB_CHANGE=1` only for the planned deploy |

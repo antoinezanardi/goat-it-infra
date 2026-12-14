@@ -75,7 +75,18 @@ make_backup
 FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260102000000-other.ts","appliedAt":{"$date":"2026-01-02T00:00:00.000Z"},"migrationBlock":2}}' run "${SCRIPT}" preproduction
 assert_status 0 "${STATUS}" "keeps the run green when the archive has a newer migration"
 assert_status "1" "$(jq -r '.warnings' "${STATE_FILE}")" "records the migration-drift warning"
+assert_status "20260102000000-other.ts" "$(jq -r '.migration.fileName' "${STATE_FILE}")" "records the archive migration"
 assert_contains "${OUT}" "newer than the sidecar" "reports the newer migration"
+
+echo "- a first migration in an archive whose sidecar recorded none fails"
+make_backup
+jq '.migration = null' "${SIDECAR}" > "${SANDBOX}/null-migration.json"
+mv "${SANDBOX}/null-migration.json" "${SIDECAR}"
+chmod 600 "${SIDECAR}"
+FAKE_RESTORE_METADATA='{"collections":{"questions":3,"migration_changelog":1},"migration":{"fileName":"20260101000000-init.ts","appliedAt":{"$date":"2026-01-01T00:00:00.000Z"},"migrationBlock":1}}' run "${SCRIPT}" preproduction
+assert_nonzero "${STATUS}" "fails when the sidecar has no migration and the archive has one"
+assert_contains "${OUT}" "sidecar has no migration" "explains the null sidecar migration"
+assert_status "failed" "$(jq -r '.status' "${STATE_FILE}")" "records the null sidecar migration"
 
 echo "- an older restored migration fails"
 make_backup

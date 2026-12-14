@@ -64,12 +64,13 @@ flowchart LR
   workflow; the broker repeats the tag check and requires `--require-tip` for production. The broker
   syncs the checkout and runs `deploy-service.sh` for one service.
 - `deploy-stack.sh` and an `api` service deploy verify MongoDB, take a verified backup and apply
-  pending API migrations before recreating the API. A failed backup or migration stops before the
-  old API container is replaced. A stack deploy with no MongoDB container starts MongoDB alone,
-  audits the first-boot probe, then backs up and migrates the now-healthy database before starting
-  the rest of the stack. A production config deploy also refuses a recorded app digest that
-  no longer matches the local image; a config deploy in either environment refuses an unplanned
-  MongoDB image change.
+  pending API migrations before recreating the API. The migration holds the per-environment backup
+  lock, so a backup cannot sample the migration state and dump on either side of it. A failed backup
+  or migration stops before the old API container is replaced. A stack deploy with no MongoDB
+  container starts MongoDB alone, audits the first-boot probe, then backs up and migrates the
+  now-healthy database before starting the rest of the stack. A production config deploy also
+  refuses a recorded app digest that no longer matches the local image; a config deploy in either
+  environment refuses an unplanned MongoDB image change.
 - A service deploy captures the running image before pulling. If `up --wait` or `health-check.sh`
   fails, it redeploys that image for the affected service only, pinned to
   `<tag>@sha256:<registry-manifest>`, re-asserts health and exits non-zero. The broker stays red.

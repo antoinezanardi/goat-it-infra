@@ -152,10 +152,10 @@ After the restore, remove the plaintext archive and sidecar from the trusted mac
 `restore-test.sh` verifies the sidecar's environment, size and sha256, restores into the
 `goat-it-restore-test` database inside a disposable container (no network, tmpfs data), compares the
 collection counts and latest migration with the sidecar, and removes the container. A missing
-collection or a migration older than the sidecar fails; document-count drift and a migration newer
-than the sidecar warn. A container that survives cleanup fails the run. `--archive` skips the 72-hour
-freshness check. An older sidecar without `collection_counts`/`migration` is accepted and reported as
-unchecked.
+collection, an archive migration older than the sidecar, or a first migration in an archive whose
+sidecar recorded none fails; document-count drift and a newer archive migration warn. A container
+that survives cleanup fails the run. `--archive` skips the 72-hour freshness check. An older sidecar
+without `collection_counts`/`migration` is accepted and reported as unchecked.
 
 An archive without a sidecar is refused by the automated test. For an old archive, use
 `restore-mongodb.sh` against the live MongoDB's scratch database; it warns and skips provenance and

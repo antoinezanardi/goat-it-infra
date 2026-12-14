@@ -203,13 +203,14 @@ make secrets # gitleaks working tree + history
   best-effort mirror consumed by the app repositories. Security refusals are audited as
   `REJECTED reason=...` without the rejected value.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
-  `migrate-mongo status/up` before recreating the API. A failed backup or migration stops the
-  deploy and leaves the old API running; the exception is the one-time network-layout deploy, which
-  reattaches MongoDB to the new backend after the verified backup, so a failed migration there
-  leaves the old API without a MongoDB route until the deploy is fixed or rolled back.
-  `web-admin`/`web-game` deploys never migrate. A stack
-  deploy with no MongoDB container starts MongoDB alone, audits the first-boot probe, then backs up
-  and migrates it before the rest of the stack; an API service deploy refuses that situation.
+  `migrate-mongo status/up` before recreating the API. The migration holds the per-environment
+  backup lock, so a backup cannot sample the migration state and dump on either side of it. A failed
+  backup or migration stops the deploy and leaves the old API running; the exception is the one-time
+  network-layout deploy, which reattaches MongoDB to the new backend after the verified backup, so a
+  failed migration there leaves the old API without a MongoDB route until the deploy is fixed or
+  rolled back. `web-admin`/`web-game` deploys never migrate. A stack deploy with no MongoDB container
+  starts MongoDB alone, audits the first-boot probe, then backs up and migrates it before the rest
+  of the stack; an API service deploy refuses that situation.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`; the broker requires
   `--require-tip` for production and refuses each guard with an audited reason. Don't bypass them.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly

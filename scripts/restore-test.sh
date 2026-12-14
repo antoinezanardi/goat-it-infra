@@ -355,7 +355,9 @@ verify_restored() {
   if [[ "$(jq -r 'has("migration")' "${SIDECAR}")" == "true" ]]; then
     expected_migration="$(jq -c '.migration' "${SIDECAR}")"
     restored_migration="$(jq -c '.migration' <<< "${restored_json}")"
-    MIGRATION_JSON="${expected_migration}"
+    # The state records the migration found in the archive, including when it is newer than the
+    # sidecar and accepted as drift, so the nightly audit reports what was actually restored.
+    MIGRATION_JSON="${restored_migration}"
     if [[ "${expected_migration}" == "null" && "${restored_migration}" != "null" ]]; then
       fail_run "The sidecar has no migration, but the restored database has one"
     fi

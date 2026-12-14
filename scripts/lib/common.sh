@@ -510,6 +510,40 @@ acquire_lock() {
   fi
 }
 
+# Holds the per-environment backup lock while a migration runs, on a descriptor of its own:
+# acquire_lock reuses descriptor 9, so calling it again in this process would close the deploy lock
+# the caller already holds. backup-mongodb.sh takes the same lock for its metadata sample and dump,
+# so a backup can no longer record a migration the archive does not contain, or the reverse. The
+# backup must run first: it takes and releases this same lock. Returns 1 on timeout so the caller can
+# audit the failure with its own step; every other failure is fatal.
+acquire_backup_lock() {
+  local root="${GOAT_IT_BACKUP_DIR:-${DEFAULT_BACKUP_DIR}}" dir lock_file timeout="${GOAT_IT_DEPLOY_LOCK_TIMEOUT:-600}"
+  dir="${root}/${ENVIRONMENT}"
+  lock_file="${dir}/.backup.lock"
+  command -v flock >/dev/null 2>&1 || die "flock is required"
+  [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_DEPLOY_LOCK_TIMEOUT must be a positive integer"
+  install -d -m 700 "${root}" "${dir}" || die "Cannot create the backup directory: ${dir}"
+  # install -d does not tighten an existing directory.
+  chmod 700 "${root}" "${dir}" || die "Cannot restrict the backup directory: ${dir}"
+  # Open the file first so an unwritable lock path produces a reachable error.
+  if ! : >> "${lock_file}" 2>/dev/null; then
+    die "Cannot open the backup lock file ${lock_file}"
+  fi
+  exec 7>"${lock_file}"
+  if ! flock -n 7; then
+    echo "Waiting for ${lock_file} (up to ${timeout}s)..." >&2
+    if ! flock -w "${timeout}" 7; then
+      exec 7>&-
+      return 1
+    fi
+  fi
+  return 0
+}
+
+release_backup_lock() {
+  exec 7>&-
+}
+
 syslog_note() {
   if command -v logger >/dev/null 2>&1; then
     logger -t goat-it-infra -- "$*" || true
@@ -920,11 +954,19 @@ migrate_api() {
   fi
 
   echo "Applying API migrations for ${ENVIRONMENT} (${api_image})..."
+  # Hold the per-environment backup lock across the migration: backup-mongodb.sh takes the same lock
+  # for its metadata sample and dump, so no backup can sample the migration state on one side of the
+  # migration and dump on the other.
+  if ! acquire_backup_lock; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup-lock"
+    die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
+  fi
   if ! "${COMPOSE[@]}" run --rm --no-deps api sh -c \
     './node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=migrate"
     die "API migrations failed; the previous API container was left running"
   fi
+  release_backup_lock
   audit "migrate ok env=${ENVIRONMENT} image=${api_image} applied=${MIGRATIONS_APPLIED}"
 }
 

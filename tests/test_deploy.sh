@@ -497,6 +497,48 @@ assert_contains "${OUT}" "Timed out after 1s" "explains the lock timeout"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "lock timeout context=deploy-stack" "audits the lock timeout"
 kill "${HOLDER}" 2> /dev/null || true
 
+echo "- the migration backup lock does not release the deploy lock"
+BACKUP_LOCK_DIR="${GOAT_IT_BACKUP_DIR}/production"
+(
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  load_environment production
+  exec 9> "${GOAT_IT_STATE_DIR}/deploy.lock"
+  flock 9
+  acquire_backup_lock
+  sleep 3
+) &
+HOLDER=$!
+sleep 1
+flock -n "${GOAT_IT_STATE_DIR}/deploy.lock" true
+assert_nonzero "$?" "keeps the deploy lock held while the backup lock is taken"
+flock -n "${BACKUP_LOCK_DIR}/.backup.lock" true
+assert_nonzero "$?" "holds the backup lock around the migration window"
+kill "${HOLDER}" 2> /dev/null || true
+wait "${HOLDER}" 2> /dev/null || true
+
+echo "- the migration holds and releases the backup lock"
+BACKUP_LOCK_DIR="${GOAT_IT_BACKUP_DIR}/production"
+mkdir -p "${BACKUP_LOCK_DIR}"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_CHECK_BACKUP_LOCK="${BACKUP_LOCK_DIR}/.backup.lock" run "${SERVICE}" production api v1.2.6
+assert_status 0 "${STATUS}" "completes a service deploy with the migration lock"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "backup-lock-held" "holds the backup lock during migrate-mongo up"
+flock -n "${BACKUP_LOCK_DIR}/.backup.lock" true
+assert_status 0 "$?" "releases the backup lock after the migration"
+
+echo "- a migration waits for the backup lock"
+rm -f "${BACKUP_LOCK_DIR}/.backup.lock.pid"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_HOLD_BACKUP_LOCK="${BACKUP_LOCK_DIR}/.backup.lock" GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "waits for a concurrent backup before migrating"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo status" "reaches the migration status"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the failed migration"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=backup-lock" "names the backup-lock step"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "does not migrate during a backup"
+kill "$(cat "${BACKUP_LOCK_DIR}/.backup.lock.pid" 2> /dev/null)" 2> /dev/null || true
+
 echo "- env-file values follow Compose comment and quote rules"
 clean_env_value() {
   (

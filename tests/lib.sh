@@ -166,6 +166,12 @@ fi
 
 # migrate-mongo status: migrate-mongo prints PENDING in the Applied At column.
 if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
+  # Start a backup-lock holder after the backup step, so the migration that follows meets the lock.
+  if [[ -n "${FAKE_HOLD_BACKUP_LOCK:-}" ]]; then
+    ( exec 9> "${FAKE_HOLD_BACKUP_LOCK}"; flock 9; sleep 30 ) < /dev/null > /dev/null 2>&1 &
+    echo "$!" > "${FAKE_HOLD_BACKUP_LOCK}.pid"
+    sleep 1
+  fi
   if [[ "${FAKE_MIGRATION_STATUS_MALFORMED:-0}" == "1" ]]; then
     echo "unexpected migrate-mongo output"
     exit 0
@@ -177,6 +183,17 @@ if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
     printf '│ 2026010100000%d-pending.ts │ PENDING │ │\n' "${i}"
   done
   echo "└──────────┴────────────┴─────────────────┘"
+  exit 0
+fi
+
+# Record whether the API migration holds the per-environment backup lock. A fresh open conflicts with
+# the caller's lock, so the probe says held while the migration runs.
+if [[ "$1" == "compose" && "$*" == *"migrate-mongo up"* && -n "${FAKE_CHECK_BACKUP_LOCK:-}" ]]; then
+  if flock -n "${FAKE_CHECK_BACKUP_LOCK}" true; then
+    echo "backup-lock-free" >> "${FAKE_DOCKER_LOG}"
+  else
+    echo "backup-lock-held" >> "${FAKE_DOCKER_LOG}"
+  fi
   exit 0
 fi
 

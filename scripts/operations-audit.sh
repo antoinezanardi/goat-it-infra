@@ -373,7 +373,7 @@ format_bytes() { # bytes -> "120 MiB"
 
 check_restore_test() {
   local file="${STATE_DIR}/restore-test-${RESTORE_TEST_ENVIRONMENT}.json" status started_at finished_at error
-  local epoch now age_seconds age_days minutes documents collections warnings migration snapshot
+  local epoch now age_seconds age_days minutes documents collections warnings migration elapsed snapshot
   if [[ ! -f "${file}" ]]; then
     warn "**restore test ${RESTORE_TEST_ENVIRONMENT}** — no result recorded yet"
     return 0
@@ -399,12 +399,13 @@ check_restore_test() {
       collections="$(jq -r '.collections // 0' <<< "${snapshot}")"
       warnings="$(jq -r '.warnings // 0' <<< "${snapshot}")"
       migration="$(jq -r '.migration.fileName // "none"' <<< "${snapshot}")"
+      elapsed="$(jq -r '.elapsed_seconds // 0' <<< "${snapshot}")"
       if (( age_days >= RESTORE_TEST_FAIL_DAYS )); then
         fail "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago (fail at ${RESTORE_TEST_FAIL_DAYS})"
       elif (( age_days >= RESTORE_TEST_WARN_DAYS )); then
         warn "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago (warn at ${RESTORE_TEST_WARN_DAYS}, fail at ${RESTORE_TEST_FAIL_DAYS})"
       else
-        pass "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago: ${documents} document(s), ${collections} collection(s), migration ${migration}, ${warnings} warning(s)"
+        pass "**restore test ${RESTORE_TEST_ENVIRONMENT}** — last success ${age_days} day(s) ago: ${documents} document(s), ${collections} collection(s), migration ${migration}, ${warnings} warning(s), ${elapsed}s"
       fi
       ;;
     failed)

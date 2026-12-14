@@ -425,7 +425,7 @@ assert_contains "${OUT}" "TLS 1.3 accepted" "reports TLS 1.3"
 assert_contains "${OUT}" "**DNS** — all expected records are consistent" "reports the DNS check"
 assert_contains "${OUT}" "off-site backup production" "reports the production off-site backup"
 assert_contains "${OUT}" "off-site backup preproduction" "reports the preproduction off-site backup"
-assert_contains "${OUT}" "**restore test preproduction** — last success 0 day(s) ago: 42 document(s), 3 collection(s), migration 20260101000000-init.ts, 0 warning(s)" "reports the restore test"
+assert_contains "${OUT}" "**restore test preproduction** — last success 0 day(s) ago: 42 document(s), 3 collection(s), migration 20260101000000-init.ts, 0 warning(s), 12s" "reports the restore test"
 assert_contains "${OUT}" "**restore test preproduction** — last success" "reports the restore-test age"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--include *.archive.gz.age" "filters the off-site archives"
 assert_contains "${OUT}" "**secret files** — production.env preproduction.env backup.env rclone.conf validated" "reports the secret files"
@@ -495,6 +495,14 @@ run "${AUDIT}"
 assert_status 0 "${STATUS}" "warns before the restore result is too old"
 assert_contains "${OUT}" "last success 32 day(s) ago (warn at 31, fail at 35)" "reports the restore warning"
 assert_contains "${OUT}" "⚠️" "prints the restore warning marker"
+write_green_restore_state
+
+jq 'del(.elapsed_seconds)' "${RESTORE_STATE}" > "${SANDBOX}/restore-state.json"
+mv "${SANDBOX}/restore-state.json" "${RESTORE_STATE}"
+chmod 600 "${RESTORE_STATE}"
+run "${AUDIT}"
+assert_status 0 "${STATUS}" "passes without a recorded elapsed time"
+assert_contains "${OUT}" "0 warning(s), 0s" "falls back to 0s for a result without elapsed_seconds"
 write_green_restore_state
 
 printf 'not json\n' > "${RESTORE_STATE}"
