@@ -79,11 +79,13 @@ you roll back (see section 5). `deploy-stack.sh`:
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
   pending API migrations before the API is created — on a first boot MongoDB is started first,
   the application user is provisioned with `ensure-mongodb-app-user.sh`, and the same
-  backup/migration runs before the rest of the stack (see Database migrations); a failed backup or
-  migration stops the deploy and leaves the previous API running; on a legacy unauthenticated
-  container it verifies the configured users, recreates MongoDB with `--auth` after the verified
-  backup and before the migrations, and refuses before changing anything when the users are missing
-  (see Enabling MongoDB authentication);
+  backup/migration runs before the rest of the stack (see Database migrations); before the
+  migrations, an authenticated deploy also provisions the configured application user when it is
+  missing and leaves an existing user untouched; a failed backup or migration stops the deploy and
+  leaves the previous API running; on a legacy unauthenticated container it verifies the configured
+  user credentials, recreates MongoDB with `--auth` after the verified backup and before the
+  migrations, and refuses before changing anything when a user is missing or a password does not
+  match (see Enabling MongoDB authentication);
 - runs `docker compose up -d --remove-orphans --wait --wait-timeout "${GOAT_IT_DEPLOY_WAIT_TIMEOUT:-180}"`
   (the first-boot MongoDB start uses `GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT`, default 120); both
   timeouts must be positive integers;
@@ -295,8 +297,9 @@ before recreating the API:
 1. verify the MongoDB container is healthy;
 2. run `backup-mongodb.sh <environment>` and stop if the backup fails;
 3. run `migrate-mongo status` and then `migrate-mongo up` in a one-off `api` container, holding the
-   per-environment backup lock across `up` so a backup cannot sample the migration state before it
-   and dump after it;
+   per-environment backup lock from after the backup through the migration, so a backup cannot
+   sample the migration state before it and dump after it, and cannot be interrupted by the MongoDB
+   reattachment;
 4. only if both succeed, recreate the API and run the health checks.
 
 A failed migration exits non-zero before the API is touched; the previous API keeps serving. A
@@ -308,12 +311,14 @@ that predates the bundled migration runner cannot be deployed through these scri
 fix or the verified backup instead.
 
 A first boot has no MongoDB container. `deploy-stack.sh` audits
-`migrate skipped env=<environment> reason=no-mongodb-container`, starts only MongoDB, calls the
-migration helper again (which takes the first backup and applies the initial migrations against the
-now-healthy database), and only then starts the rest of the stack. An existing but unhealthy
-container still stops it. An `api` service deploy refuses the same situation
-(`migrate refused ... reason=no-mongodb-container`) because the API needs MongoDB: run
-`deploy-stack.sh` first.
+`migrate skipped env=<environment> reason=no-mongodb-container`, starts only MongoDB, provisions
+the application user, calls the migration helper again (which takes the first backup and applies
+the initial migrations against the healthy database), and only then starts the rest of the stack.
+An existing but unhealthy container still stops it. Before the migrations, an authenticated deploy
+also provisions the configured application user when it is missing and leaves an existing user
+untouched, so a retry after failed first-boot provisioning recovers before migrating. An `api`
+service deploy refuses the no-MongoDB situation (`migrate refused ... reason=no-mongodb-container`)
+because the API needs MongoDB: run `deploy-stack.sh` first.
 
 ## 3. Health checks
 
@@ -680,8 +685,12 @@ authenticated session using the old mounted password, then force-recreate MongoD
 secret file is mounted and the healthcheck resumes with the new value:
 
 ```bash
+source scripts/lib/common.sh
+load_environment production
+refuse_placeholders "${ENV_FILE}"
+validate_mongodb_credentials "${ENV_FILE}"
 (
-  export NEW_ROOT_PASSWORD="$(sed -n 's/^MONGODB_ROOT_PASSWORD=//p' /home/debian/goat-it-secrets/production.env)"
+  export NEW_ROOT_PASSWORD="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
   docker exec -e NEW_ROOT_PASSWORD goat-it-mongodb-production sh -c '
     mongosh --username "$(cat /run/secrets/mongodb_root_username)" \
       --password "$(cat /run/secrets/mongodb_root_password)" \
@@ -689,8 +698,6 @@ secret file is mounted and the healthcheck resumes with the new value:
       --eval "db.getSiblingDB(\"admin\").changeUserPassword(\"$(cat /run/secrets/mongodb_root_username)\", process[\"env\"][\"NEW_ROOT_PASSWORD\"])"
   '
 )
-source scripts/lib/common.sh
-load_environment production
 build_compose_command
 "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 120 mongodb
 ./scripts/health-check.sh production
@@ -824,16 +831,20 @@ the authentication change can be combined with the first stack deploy that appli
    ./scripts/prepare-mongodb-auth.sh preproduction
    ```
    The script refuses an already authenticated instance, a complete or foreign user set, a failed
-   backup or a failed user creation. If creation fails after one of the two configured users
-   exists, rerunning the helper completes only the missing configured user and aligns both user
-   records with the env file; a foreign user set is refused without modification.
+   backup or a failed user creation, and matches user identities per authentication database (root
+   in `admin`, the application user in `goat-it`) so a misplaced configured name is refused as
+   foreign. If creation fails after one of the two configured users exists, rerunning the helper
+   completes only the missing configured user and aligns both user records with the env file; a
+   foreign user set is refused without modification. If the API cannot be restarted after
+   preparation, the helper exits non-zero and records `auth-prep FAILED` instead of `auth-prep ok`.
 5. Deploy the authentication-enabled stack:
    ```bash
    ./scripts/deploy-stack.sh preproduction
    ```
-   `deploy-stack.sh` sees the unauthenticated running container, verifies the two users, takes the
-   verified backup, recreates MongoDB with `--auth` and its secret files, then runs the migrations
-   with the application user. If the users are missing it refuses before changing anything.
+   `deploy-stack.sh` sees the unauthenticated running container, verifies the two users and their
+   configured passwords, takes the verified backup, recreates MongoDB with `--auth` and its secret
+   files, then runs the migrations with the application user. If a user is missing or a password
+   does not match it refuses before changing anything.
 6. Verify:
    ```bash
    docker inspect --format '{{json .Config.Cmd}}' goat-it-mongodb-preproduction   # includes --auth
@@ -849,7 +860,8 @@ the authentication change can be combined with the first stack deploy that appli
    run the same verification against the production container names.
 
 The deploy history records `auth-migration mongodb env=<environment> target=scram`; a refusal is
-`auth-migration refused env=<environment> reason=users-missing`, and a failed recreate is
+`auth-migration refused env=<environment> reason=users-missing`,
+`reason=credentials-mismatch` or `reason=users-unverified`, and a failed recreate is
 `auth-migration FAILED env=<environment> target=scram`.
 
 If the authentication rollout fails, recover with the pre-change backup and the pre-authentication
@@ -1024,7 +1036,8 @@ month, after the daily backups and before the 04:37 UTC audit. The script:
 - picks the newest local preproduction archive and requires its sidecar;
 - verifies the sidecar environment, size and sha256, and `gzip -t`;
 - starts a throwaway MongoDB container from the running image with `--network none`, a tmpfs data
-  directory, `--user 999:999`, `--cap-drop ALL` and no published port;
+  directory, `--user 999:999`, `--cap-drop ALL` and no published port, with mongod's 500 MB
+  index-build free-space floor disabled because the sized tmpfs cannot provide it;
 - restores into a scratch database with `mongorestore --archive --gzip --drop --stopOnError`;
 - compares the restored collection counts and the latest migration with the sidecar (a missing
   collection, an archive migration older than the sidecar, or a first migration in an archive whose
@@ -1444,6 +1457,9 @@ replaying the migration.
 | `REJECTED ... reason=weak-mongodb-credential` / `reason=equal-mongodb-passwords` / `reason=equal-mongodb-users` / `reason=invalid-mongodb-username` / `reason=mongodb-credential-not-literal` | Fix the named MongoDB variable in the env file: use at least 32 literal URI-safe password characters, different root and application usernames and passwords, and no `$` |
 | `CORS_ORIGIN is required` / `MONGODB_... is required` | Add the variable to the server env file; Compose stops before touching a container |
 | `MongoDB does not contain the configured root and application users` / `auth-migration refused ... reason=users-missing` | Run `./scripts/prepare-mongodb-auth.sh <environment>` on the still-unauthenticated instance before deploying; see Enabling MongoDB authentication |
+| `MongoDB credentials in ... do not match the stored users` / `auth-migration refused ... reason=credentials-mismatch` | Align `MONGODB_ROOT_PASSWORD` and `MONGODB_PASSWORD` in the env file with the users created on the still-unauthenticated instance, then redeploy; the deploy refuses before enabling `--auth` |
+| `Cannot verify or provision the MongoDB application user` / `migrate FAILED ... step=app-user` | Check the root credentials and the application user in `deploy-history.log`; an authenticated deploy creates a missing application user before the backup and migrations |
+| `could not restart <api-container>` / `auth-prep FAILED ... status=1` | Start the API container or run `./scripts/deploy-stack.sh <environment>`; the preparation does not report success when the API restart failed |
 | `MongoDB on ... is not running with authentication` | The deployment has not recreated MongoDB with `--auth` yet, or the container is still the legacy one; deploy the stack after the users exist |
 | `MongoDB on ... already contains the configured users` / `already contains other users` / `already running with authentication` | The user set is complete or foreign (`detail=users-exist` / `detail=foreign-users`) or authentication is already enabled. A complete configured set needs no preparation; use `./scripts/ensure-mongodb-app-user.sh <environment>` to update the application user or rotate `MONGODB_PASSWORD`. Inspect and resolve a foreign user set before retrying |
 | MongoDB authentication fails after a credential change | Verify the env file value matches the user in MongoDB (`ensure-mongodb-app-user.sh` for the application user; `changeUserPassword` then force-recreate MongoDB for the root user) and check `docker inspect --format '{{.State.Health.Status}}' <mongodb-container>` |

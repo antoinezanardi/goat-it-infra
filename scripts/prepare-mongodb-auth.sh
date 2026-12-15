@@ -22,17 +22,24 @@ ensure_state_dir
 acquire_lock "${STATE_DIR}/deploy.lock" "prepare-mongodb-auth"
 
 api_was_running=0
+prep_succeeded=0
 restore_api() {
   local status=$?
   if [[ "${api_was_running}" -eq 1 ]]; then
     if ! docker start "${API_CONTAINER}" > /dev/null 2>&1; then
       syslog_note "auth-prep api-restart-failed env=${ENVIRONMENT}"
       echo "Warning: could not restart ${API_CONTAINER}; start it or deploy the stack." >&2
+      if (( status == 0 )); then
+        status=1
+      fi
     fi
   fi
   if (( status != 0 )); then
     audit "auth-prep FAILED env=${ENVIRONMENT} status=${status}"
+  elif (( prep_succeeded == 1 )); then
+    audit "auth-prep ok env=${ENVIRONMENT}"
   fi
+  exit "${status}"
 }
 trap restore_api EXIT
 
@@ -73,16 +80,17 @@ if ! users_output="$(
     exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_USERNAME "${MONGO_CONTAINER}" \
       mongosh --nodb --quiet --eval '
         const admin = connect("mongodb://127.0.0.1:27017/admin");
-        const adminNames = admin.getSiblingDB("admin").getUsers().map(user => user.user);
-        const appNames = admin.getSiblingDB("goat-it").getUsers().map(user => user.user);
-        const names = adminNames.concat(appNames);
+        const adminDb = admin.getSiblingDB("admin");
+        const appDb = admin.getSiblingDB("goat-it");
         const rootName = process.env.MONGODB_ROOT_USERNAME;
         const appName = process.env.MONGODB_USERNAME;
-        if (names.some(name => name !== rootName && name !== appName)) {
+        const adminNames = adminDb.getUsers().users.map(user => user.user);
+        const appNames = appDb.getUsers().users.map(user => user.user);
+        if (adminNames.some(name => name !== rootName) || appNames.some(name => name !== appName)) {
           print("foreign");
-        } else if (names.includes(rootName) && names.includes(appName)) {
+        } else if (adminNames.includes(rootName) && appNames.includes(appName)) {
           print("complete");
-        } else if (names.includes(rootName) || names.includes(appName)) {
+        } else if (adminNames.includes(rootName) || appNames.includes(appName)) {
           print("partial");
         } else {
           print("empty");
@@ -137,9 +145,9 @@ if ! users_created="$(
         const appDb = admin.getSiblingDB("goat-it");
         const rootName = process.env.MONGODB_ROOT_USERNAME;
         const appName = process.env.MONGODB_USERNAME;
-        const adminNames = adminDb.getUsers().map(user => user.user);
-        const appNames = appDb.getUsers().map(user => user.user);
-        if (adminNames.concat(appNames).some(name => name !== rootName && name !== appName)) {
+        const adminNames = adminDb.getUsers().users.map(user => user.user);
+        const appNames = appDb.getUsers().users.map(user => user.user);
+        if (adminNames.some(name => name !== rootName) || appNames.some(name => name !== appName)) {
           print("foreign");
           quit(1);
         }
@@ -185,6 +193,6 @@ if [[ "$(printf '%s\n' "${users_created}" | tail -n 1)" != "ready" ]]; then
   die "The MongoDB user creation on ${MONGO_CONTAINER} returned an unexpected result"
 fi
 
-audit "auth-prep ok env=${ENVIRONMENT}"
+prep_succeeded=1
 echo "MongoDB authentication users are ready for ${ENVIRONMENT}."
 echo "Deploy the authentication-enabled configuration next (docs/runbook.md)."

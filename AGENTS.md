@@ -213,19 +213,24 @@ make secrets # gitleaks working tree + history
   `REJECTED reason=...` without the rejected value.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. The migration holds the per-environment
-  backup lock, so a backup cannot sample the migration state and dump on either side of it. A failed
+  backup lock from after the backup through the migration, so a backup cannot sample the migration
+  state and dump on either side of it, and cannot be interrupted by the MongoDB reattachment. A failed
   backup or migration stops the deploy and leaves the old API running; the exception is the one-time
   network-layout deploy, which reattaches MongoDB to the new backend after the verified backup, so a
   failed migration there leaves the old API without a MongoDB route until the deploy is fixed or
   rolled back. On the one-time authentication transition (`ensure_mongodb_auth`), the deploy
-  verifies the configured root and application users on the unauthenticated instance before the
-  backup, refuses when they are missing, then recreates MongoDB with `--auth` after the verified
-  backup and before the migrations. `web-admin`/`web-game` deploys never migrate. A stack deploy with
-  no MongoDB container starts MongoDB alone, audits the first-boot probe, provisions the application
-  user with `ensure-mongodb-app-user.sh`, then backs up and migrates it before the rest of the stack;
-  an API service deploy refuses that situation. `prepare-mongodb-auth.sh` performs the one-time user
-  creation on an unauthenticated instance; `ensure-mongodb-app-user.sh` creates or updates the
-  application user for first boot, disaster recovery and password rotation.
+  verifies the configured root and application user credentials on the unauthenticated instance
+  before the backup, refuses when a user is missing or a password does not match, then recreates
+  MongoDB with `--auth` after the verified backup and before the migrations. `web-admin`/`web-game`
+  deploys never migrate. A stack deploy with no MongoDB container starts MongoDB alone, audits the
+  first-boot probe, provisions the application user with `ensure-mongodb-app-user.sh`, then backs up
+  and migrates it before the rest of the stack; before the migrations, an authenticated deploy also
+  provisions the configured application user when it is missing and leaves an existing user
+  untouched; an API service deploy refuses the no-MongoDB situation. `prepare-mongodb-auth.sh`
+  performs the one-time user creation on an unauthenticated instance, checks user identities per
+  authentication database and refuses a misplaced or foreign user set, and reports an API restart
+  failure as a failed preparation; `ensure-mongodb-app-user.sh` creates or updates the application
+  user for first boot, retry, disaster recovery and password rotation.
 - `scripts/sync-checkout.sh` accepts only commits on `origin/main`; the broker requires
   `--require-tip` for production and refuses each guard with an audited reason. Don't bypass them.
 - `.github/workflows/operations-audit.yml` runs `scripts/operations-audit.sh` on the VPS nightly

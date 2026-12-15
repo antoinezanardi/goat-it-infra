@@ -52,9 +52,11 @@ assert_status "1" "$(jq -r '.migration.migrationBlock' "${SIDECAR}")" "records t
 for archive in "${DIR}"/*.archive.gz; do
   assert_file "${archive}.json" "publishes no archive without its sidecar"
 done
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "-e MONGODB_ROOT_USERNAME" "passes the root credentials through the process environment"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump --username" "authenticates the dump"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "_ goat-it" "dumps the configured goat-it database"
+DUMP_INVOCATION="$(grep -F 'mongodump --username' "${FAKE_DOCKER_LOG}" | tail -n 1)"
+assert_contains "${DUMP_INVOCATION}" "-e MONGODB_ROOT_USERNAME" "passes the root username through the dump process environment"
+assert_contains "${DUMP_INVOCATION}" "-e MONGODB_ROOT_PASSWORD" "passes the root password through the dump process environment"
+assert_contains "${DUMP_INVOCATION}" "mongodump --username" "authenticates the dump"
+assert_contains "${DUMP_INVOCATION}" "_ goat-it" "dumps the configured goat-it database"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "${DUMMY_FILLER}" "never puts the root password in the Docker command line"
 assert_not_contains "${OUT}" "${DUMMY_FILLER}" "never prints the root password"
 
@@ -309,9 +311,11 @@ run "${RESTORE}" production "${FILE}" goat-it
 assert_nonzero "${STATUS}" "refuses the live database"
 run "${RESTORE}" production "${FILE}"
 assert_status 0 "${STATUS}" "restores into the scratch database by default"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "goat-it-restore.*" "targets goat-it-restore"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "-e MONGODB_ROOT_USERNAME" "authenticates the scratch restore with the root credentials"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "--config" "keeps the restore password in a temporary config file"
+RESTORE_INVOCATION="$(grep -F 'mongorestore' "${FAKE_DOCKER_LOG}" | tail -n 1)"
+assert_contains "${RESTORE_INVOCATION}" "goat-it-restore.*" "targets goat-it-restore"
+assert_contains "${RESTORE_INVOCATION}" "-e MONGODB_ROOT_USERNAME" "passes the root username through the restore process environment"
+assert_contains "${RESTORE_INVOCATION}" "-e MONGODB_ROOT_PASSWORD" "passes the root password through the restore process environment"
+assert_contains "${RESTORE_INVOCATION}" "--config" "keeps the restore password in a temporary config file"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "${DUMMY_FILLER}" "never puts the restore password in the Docker command line"
 run "${RESTORE}" production "${FILE}" admin
 assert_nonzero "${STATUS}" "refuses a MongoDB system database"

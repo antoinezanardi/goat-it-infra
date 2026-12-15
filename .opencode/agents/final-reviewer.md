@@ -257,8 +257,17 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - **Runtime profile:** every service declares memory/CPU/PID limits, `init` and a stop grace period;
   app services are `read_only`, uid `1000:1000`, `cap_drop: [ALL]` and have one sized `/tmp` tmpfs
   written as `mode: 0o1777` (the rendered mode is `1023`, i.e. octal 1777); MongoDB is `999:999` with
-  `HOME=/tmp`, `cap_drop: [ALL]`, no `cap_add` and an explicit 0.6 GiB WiredTiger cache.
+  `HOME=/tmp`, `cap_drop: [ALL]`, no `cap_add` and `--wiredTigerCacheSizeGB 0.6 --auth`.
   `scripts/check-consistency.sh` and `scripts/check-guards-negative.sh` enforce it.
+- **MongoDB authentication:** MongoDB requires SCRAM (`--auth`). Root credentials are
+  environment-backed Compose secrets (`MONGODB_ROOT_USERNAME` / `MONGODB_ROOT_PASSWORD`) mounted as
+  uid/gid `999`, mode `0400`, and read through `MONGO_INITDB_ROOT_USERNAME_FILE` /
+  `MONGO_INITDB_ROOT_PASSWORD_FILE`. The API and migrations use the least-privilege application user
+  (`MONGODB_USERNAME` / `MONGODB_PASSWORD`, `readWrite` on `goat-it`); the API receives no root
+  credentials and the web containers receive no MongoDB credentials. Deploy scripts validate all
+  four credentials (`validate_mongodb_credentials`); backup, restore, user provisioning and the
+  one-time transition use the root user without passwords in Docker command arguments.
+  `scripts/check-consistency.sh` enforces the secret layout.
 - **Tags and CORS:** production requires the three image tags with `${VAR:?}` and has no `latest`
   fallback; `CORS_ORIGIN` is the environment's public origin, never `*`, and the deploy scripts
   compare it with the per-environment constant.
@@ -321,17 +330,28 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
 - `sync-checkout.sh` accepts only commits on `origin/main`; production requires `--require-tip`.
 - Config deploys and API service deploys verify MongoDB, run `backup-mongodb.sh`, then
   `migrate-mongo status/up` before recreating the API. The migration holds the per-environment
-  backup lock, so a backup cannot sample the migration state and dump on either side of it. A failed
+  backup lock from after the backup through the migration, so a backup cannot sample the migration
+  state and dump on either side of it, and cannot be interrupted by the MongoDB reattachment. A failed
   backup or migration stops the deploy and leaves the old API running; the exception is the one-time
   network-layout deploy, which reattaches MongoDB after the verified backup, so a failed migration
   there leaves the old API without a MongoDB route until fixed or rolled back.
-  `web-admin`/`web-game` deploys never migrate. A stack deploy with no MongoDB container starts
-  MongoDB alone, audits the first-boot probe, then backs up and migrates it before the rest of the
-  stack; an API service deploy refuses that situation. After a network
-  layout change, the verified backup runs first and `ensure_mongodb_backend_network` recreates
-  MongoDB alone on the backend before the migrations; a service deploy is refused while the running
-  API is still on a legacy network, when the API container is absent, and when its network layout
-  cannot be read.
+  `web-admin`/`web-game` deploys never migrate. On the one-time authentication transition
+  (`ensure_mongodb_auth`), the deploy verifies the configured root and application user credentials
+  on the unauthenticated instance before the backup, refuses when a user is missing or a password
+  does not match, then recreates MongoDB with `--auth` after the verified backup and before the
+  migrations. A stack deploy with no MongoDB container starts MongoDB alone, audits the first-boot
+  probe, provisions the application user with `ensure-mongodb-app-user.sh`, then backs up and
+  migrates it before the rest of the stack; before the migrations, an authenticated deploy also
+  provisions a missing application user and leaves an existing user untouched; an API service deploy
+  refuses the no-MongoDB situation. After a network layout change, the verified backup runs first
+  and `ensure_mongodb_backend_network` recreates MongoDB alone on the backend before the migrations;
+  a service deploy is refused while the running API is still on a legacy network, when the API
+  container is absent, and when its network layout cannot be read. `prepare-mongodb-auth.sh`
+  performs the one-time user creation on an unauthenticated instance, checks user identities per
+  authentication database (root in `admin`, the application user in `goat-it`) and refuses
+  misplaced or foreign users, and reports an API restart failure as a failed preparation;
+  `ensure-mongodb-app-user.sh` creates or updates the application user for first boot, retry,
+  disaster recovery and password rotation.
 - Deploy scripts require the secrets file to be mode `600`/`400`, owned by the caller, in a
   non-writable directory; they refuse `CHANGE_ME` placeholders, take a lock and audit to
   `/home/debian/goat-it-state/deploy-history.log`.
@@ -341,8 +361,11 @@ fetch it, mark the claim `⚠️ unverified — re-dispatch docs-fetcher`; never
   before reloading.
 - `restore-mongodb.sh` refuses the live `goat-it` database, the MongoDB system databases and an
   environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1`; when a sidecar is present it
-  verifies the archive size and sha256. `restore-test.sh` restores into a throwaway `--network none`
-  container, never the live MongoDB, and writes the state file the nightly audit reads. Production data never goes into preproduction.
+  verifies the archive size and sha256. Backups and scratch restores detect whether the running
+  MongoDB uses `--auth`, require the validated root credentials when it does, and use the process
+  environment or a temporary config file instead of Docker command arguments. `restore-test.sh`
+  restores into a throwaway `--network none` container, never the live MongoDB, and writes the state
+  file the nightly audit reads. Production data never goes into preproduction.
 
 ### 4. CI and workflows
 

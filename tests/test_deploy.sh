@@ -276,7 +276,8 @@ assert_before "mongodump" "up -d --no-deps" "backs up before enabling authentica
 assert_before "up -d --no-deps" "run --rm --no-deps api" "enables authentication before migrating"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps --wait --wait-timeout 120 mongodb" "recreates MongoDB alone with --auth"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump --db goat-it" "dumps the legacy instance without credentials"
-assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "-e MONGODB_ROOT_PASSWORD" "does not pass root credentials to the legacy dump"
+LEGACY_DUMP_INVOCATION="$(grep -F 'mongodump --db goat-it' "${FAKE_DOCKER_LOG}" | tail -n 1)"
+assert_not_contains "${LEGACY_DUMP_INVOCATION}" "-e MONGODB_ROOT_PASSWORD" "does not pass root credentials to the legacy dump"
 
 echo "- an authentication migration refuses when the users are missing"
 rm -f "${SANDBOX}/mongo-auth-enabled"
@@ -287,6 +288,24 @@ assert_nonzero "${STATUS}" "refuses to enable authentication without the configu
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=users-missing" "audits the missing users refusal"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing the user check"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB without users"
+
+echo "- an authentication migration refuses mismatched credentials"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_ROOT_PASSWORD_MISMATCH=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when the root password does not match"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=credentials-mismatch" "audits the credential mismatch refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing mismatched credentials"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with mismatched credentials"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_APP_PASSWORD_MISMATCH=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when the application password does not match"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=credentials-mismatch" "audits the application credential mismatch refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing the app credential mismatch"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with app credential mismatch"
 
 echo "- a failed authentication migration stops before the migration"
 rm -f "${SANDBOX}/mongo-auth-enabled"
@@ -463,6 +482,19 @@ assert_before "run --rm --no-deps api" "up -d --remove-orphans" "migrates before
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate ok env=production" "applies the initial migrations"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "runs migrate-mongo up"
 
+echo "- a retry provisions a missing application user before migrating"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGODB_APP_USER_MISSING=1 run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys when the application user is missing on an authenticated MongoDB"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-app-user env=production action=created" "provisions the missing application user before migrating"
+assert_before "createUser" "mongodump" "provisions the application user before the backup"
+assert_before "createUser" "run --rm --no-deps api" "provisions the application user before migrating"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys with an existing application user"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-app-user" "leaves an existing application user untouched"
+
 echo "- a failed first backup stops the first boot"
 rm -f "${SANDBOX}/mongo-started"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
@@ -621,17 +653,21 @@ assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "backup-lock-held" "holds the back
 flock -n "${BACKUP_LOCK_DIR}/.backup.lock" true
 assert_status 0 "$?" "releases the backup lock after the migration"
 
-echo "- a migration waits for the backup lock"
-rm -f "${BACKUP_LOCK_DIR}/.backup.lock.pid"
-: > "${FAKE_DOCKER_LOG}"
-: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
-FAKE_HOLD_BACKUP_LOCK="${BACKUP_LOCK_DIR}/.backup.lock" GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 run "${SERVICE}" production api v1.2.6
-assert_nonzero "${STATUS}" "waits for a concurrent backup before migrating"
-assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo status" "reaches the migration status"
-assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the failed migration"
-assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=backup-lock" "names the backup-lock step"
-assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "does not migrate during a backup"
-kill "$(cat "${BACKUP_LOCK_DIR}/.backup.lock.pid" 2> /dev/null)" 2> /dev/null || true
+echo "- the backup lock wait times out"
+BACKUP_LOCK_DIR="${GOAT_IT_BACKUP_DIR}/production"
+mkdir -p "${BACKUP_LOCK_DIR}"
+( exec 9> "${BACKUP_LOCK_DIR}/.backup.lock"; flock 9; sleep 3 ) &
+HOLDER=$!
+sleep 1
+(
+  # shellcheck source=../scripts/lib/common.sh
+  source "${REPO}/scripts/lib/common.sh"
+  load_environment production
+  GOAT_IT_DEPLOY_LOCK_TIMEOUT=1 acquire_backup_lock
+)
+assert_nonzero "$?" "times out while another process holds the backup lock"
+kill "${HOLDER}" 2> /dev/null || true
+wait "${HOLDER}" 2> /dev/null || true
 
 echo "- env-file values follow Compose comment and quote rules"
 clean_env_value() {

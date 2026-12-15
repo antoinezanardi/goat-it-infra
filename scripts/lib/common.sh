@@ -916,36 +916,74 @@ ensure_mongodb_backend_network() {
   fi
 }
 
-# Refuses an authentication migration when the running unauthenticated MongoDB does not yet hold
-# the configured root and application users, so recreating it with --auth cannot lock out the API
-# or make the healthcheck fail. Expects the environment file to be validated.
+# Refuses an authentication migration when the running unauthenticated MongoDB does not hold the
+# configured root and application users, or when their stored passwords do not match the env file,
+# so recreating it with --auth cannot lock out the API or make the healthcheck fail. Expects the
+# environment file to be validated.
 require_mongodb_users_for_auth_migration() {
-  local root_user app_user output
+  local root_user root_password app_user app_password output status=0 result
   root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
+  root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
   app_user="$(env_file_value "${ENV_FILE}" MONGODB_USERNAME)"
-  if ! output="$(
+  app_password="$(env_file_value "${ENV_FILE}" MONGODB_PASSWORD)"
+  output="$(
     (
-      export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_USERNAME="${app_user}"
-      exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_USERNAME "${MONGO_CONTAINER}" \
+      export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_ROOT_PASSWORD="${root_password}"
+      export MONGODB_USERNAME="${app_user}" MONGODB_PASSWORD="${app_password}"
+      exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_ROOT_PASSWORD \
+        -e MONGODB_USERNAME -e MONGODB_PASSWORD "${MONGO_CONTAINER}" \
         mongosh --nodb --quiet --eval '
           const admin = connect("mongodb://127.0.0.1:27017/admin");
-          const root = admin.getSiblingDB("admin").getUser(process.env.MONGODB_ROOT_USERNAME);
-          const app = admin.getSiblingDB("goat-it").getUser(process.env.MONGODB_USERNAME);
-          if (!root || !app) {
+          const adminDb = admin.getSiblingDB("admin");
+          const appDb = admin.getSiblingDB("goat-it");
+          const rootName = process.env.MONGODB_ROOT_USERNAME;
+          const rootPass = process.env.MONGODB_ROOT_PASSWORD;
+          const appName = process.env.MONGODB_USERNAME;
+          const appPass = process.env.MONGODB_PASSWORD;
+          if (!adminDb.getUser(rootName) || !appDb.getUser(appName)) {
             print("missing");
+            quit(1);
+          }
+          function credentialsOk(database, user, password) {
+            try {
+              const result = connect("mongodb://127.0.0.1:27017/" + database)
+                .getSiblingDB(database)
+                .auth(user, password);
+              return result === 1 || (result && result.ok === 1);
+            } catch (error) {
+              return false;
+            }
+          }
+          if (!credentialsOk("admin", rootName, rootPass)) {
+            print("root-password-mismatch");
+            quit(1);
+          }
+          if (!credentialsOk("goat-it", appName, appPass)) {
+            print("app-password-mismatch");
             quit(1);
           }
           print("ready");
         ' 2>&1
     )
-  )"; then
-    audit "auth-migration refused env=${ENVIRONMENT} reason=users-missing"
-    die "MongoDB does not contain the configured root and application users; run scripts/prepare-mongodb-auth.sh ${ENVIRONMENT} before deploying (docs/runbook.md)."
+  )" || status=$?
+  result="$(printf '%s\n' "${output}" | tail -n 1)"
+  if [[ "${status}" -eq 0 && "${result}" == "ready" ]]; then
+    return 0
   fi
-  if [[ "$(printf '%s\n' "${output}" | tail -n 1)" != "ready" ]]; then
-    audit "auth-migration refused env=${ENVIRONMENT} reason=users-unverified"
-    die "Cannot verify the configured MongoDB users on ${MONGO_CONTAINER}; the API was not recreated."
-  fi
+  case "${result}" in
+    missing)
+      audit "auth-migration refused env=${ENVIRONMENT} reason=users-missing"
+      die "MongoDB does not contain the configured root and application users; run scripts/prepare-mongodb-auth.sh ${ENVIRONMENT} before deploying (docs/runbook.md)."
+      ;;
+    root-password-mismatch | app-password-mismatch)
+      audit "auth-migration refused env=${ENVIRONMENT} reason=credentials-mismatch"
+      die "MongoDB credentials in ${ENV_FILE} do not match the stored users on ${MONGO_CONTAINER}; align the env file with the users prepared on the unauthenticated instance before deploying (docs/runbook.md)."
+      ;;
+    *)
+      audit "auth-migration refused env=${ENVIRONMENT} reason=users-unverified"
+      die "Cannot verify the configured MongoDB users on ${MONGO_CONTAINER}; the API was not recreated."
+      ;;
+  esac
 }
 
 # Recreates the running MongoDB container once on the current Compose definition when the container
@@ -972,6 +1010,45 @@ ensure_mongodb_auth() {
     audit "auth-migration FAILED env=${ENVIRONMENT} target=scram"
     die "Cannot enable MongoDB authentication on ${MONGO_CONTAINER}; the API was not recreated"
   fi
+}
+
+# Provisions the application user when an authenticated MongoDB lacks it, for example after a
+# first-boot deploy whose provisioning failed. An existing application user is left untouched so
+# ordinary deploys preserve its credentials.
+ensure_mongodb_configured_app_user() {
+  local root_user root_password app_user output status=0 result
+  root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
+  root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
+  app_user="$(env_file_value "${ENV_FILE}" MONGODB_USERNAME)"
+  output="$(
+    (
+      export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_ROOT_PASSWORD="${root_password}"
+      export MONGODB_USERNAME="${app_user}"
+      exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_ROOT_PASSWORD \
+        -e MONGODB_USERNAME "${MONGO_CONTAINER}" \
+        mongosh --nodb --quiet --eval '
+          const uri = "mongodb://" + encodeURIComponent(process.env.MONGODB_ROOT_USERNAME) + ":" + encodeURIComponent(process.env.MONGODB_ROOT_PASSWORD) + "@127.0.0.1:27017/admin?authSource=admin";
+          const admin = connect(uri);
+          const app = admin.getSiblingDB("goat-it").getUser(process.env.MONGODB_USERNAME);
+          print(app ? "app-present" : "app-missing");
+        ' 2>&1
+    )
+  )" || status=$?
+  result="$(printf '%s\n' "${output}" | tail -n 1)"
+  if [[ "${status}" -ne 0 ]]; then
+    return 1
+  fi
+  case "${result}" in
+    app-present)
+      return 0
+      ;;
+    app-missing)
+      "${SCRIPT_DIR}/ensure-mongodb-app-user.sh" "${ENVIRONMENT}" --lock-held
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 # A service deploy recreates one container on the current Compose networks. If the running API is
@@ -1052,11 +1129,16 @@ migrate_api() {
   fi
 
   # Verify the users before the backup or the container recreation can change anything. An
-  # authenticated container skips this unauthenticated check; an unreadable state fails closed.
+  # authenticated container provisions a missing application user and leaves an existing user
+  # untouched; an unreadable state fails closed.
   local mongo_auth_status=0
   mongodb_auth_enabled || mongo_auth_status=$?
   case "${mongo_auth_status}" in
     0)
+      if ! ensure_mongodb_configured_app_user; then
+        audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=app-user"
+        die "Cannot verify or provision the MongoDB application user on ${MONGO_CONTAINER}; the API was not recreated"
+      fi
       ;;
     1)
       if ! require_mongodb_users_for_auth_migration; then
@@ -1072,6 +1154,15 @@ migrate_api() {
   if ! "${SCRIPT_DIR}/backup-mongodb.sh" "${ENVIRONMENT}"; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup"
     die "MongoDB backup failed; the API was not recreated"
+  fi
+
+  # Hold the per-environment backup lock from here through the migration: backup-mongodb.sh takes
+  # the same lock for its metadata sample and dump, so no backup can sample the migration state on
+  # one side of the migration and dump on the other. Taking it before the reattachment below also
+  # keeps a cron backup from being interrupted by the one-time MongoDB recreation.
+  if ! acquire_backup_lock; then
+    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup-lock"
+    die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
   fi
 
   # The backup above reads the running MongoDB on its current layout. Only then reattach it to the
@@ -1101,13 +1192,6 @@ migrate_api() {
   fi
 
   echo "Applying API migrations for ${ENVIRONMENT} (${api_image})..."
-  # Hold the per-environment backup lock across the migration: backup-mongodb.sh takes the same lock
-  # for its metadata sample and dump, so no backup can sample the migration state on one side of the
-  # migration and dump on the other.
-  if ! acquire_backup_lock; then
-    audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup-lock"
-    die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
-  fi
   if ! "${COMPOSE[@]}" run --rm --no-deps api sh -c \
     './node_modules/.bin/migrate-mongo up --file configs/migrations/migrate-mongo.config.mjs'; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=migrate"

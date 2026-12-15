@@ -91,7 +91,7 @@ flowchart LR
     nginx -->|127.0.0.1:9696 / 9494| api[api]
     game -->|edge| api
     admin -->|edge| api
-    api -->|backend, internal| mongo[(mongodb<br/>no published port)]
+    api -->|backend, internal, auth| mongo[(mongodb<br/>SCRAM auth, no published port)]
   end
 ```
 
@@ -221,10 +221,12 @@ never MongoDB) and never runs `docker compose down`, so only changed containers 
 failed backup or migration stops the deploy before the API is recreated. On a host with no MongoDB
 container, the script audits the first-boot probe, starts MongoDB alone, provisions the application
 user, then takes the first backup and applies the initial migrations before starting the rest of
-the stack. On a legacy unauthenticated container, it refuses when the configured root and
-application users are missing; otherwise it recreates MongoDB with `--auth` after the verified
-backup and before the migrations. The [runbook](docs/runbook.md#enabling-mongodb-authentication)
-documents the one-time user preparation and rollback.
+the stack. Before the migrations, an authenticated deploy also provisions the configured
+application user when it is missing and leaves an existing user untouched. On a legacy
+unauthenticated container, it refuses when a configured user is missing or a password does not
+match; otherwise it recreates MongoDB with `--auth` after the verified backup and before the
+migrations. The [runbook](docs/runbook.md#enabling-mongodb-authentication) documents the one-time
+user preparation and rollback.
 
 In production, the script also refuses an app tag that is not `vX.Y.Z` and a recorded image digest
 that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check).

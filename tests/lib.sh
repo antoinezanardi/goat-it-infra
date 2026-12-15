@@ -67,7 +67,8 @@ new_sandbox() {
 
   cat > "${SANDBOX}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
-echo "docker $*" >> "${FAKE_DOCKER_LOG}"
+flattened="${*//$'\n'/ }"
+printf 'docker %s\n' "${flattened}" >> "${FAKE_DOCKER_LOG}"
 
 fail_on="${FAKE_DOCKER_FAIL_ON:-__never__}"
 if [[ "${fail_on}" != "__never__" && "$*" == *"${fail_on}"* ]]; then
@@ -169,12 +170,6 @@ fi
 
 # migrate-mongo status: migrate-mongo prints PENDING in the Applied At column.
 if [[ "$1" == "compose" && "$*" == *"migrate-mongo status"* ]]; then
-  # Start a backup-lock holder after the backup step, so the migration that follows meets the lock.
-  if [[ -n "${FAKE_HOLD_BACKUP_LOCK:-}" ]]; then
-    ( exec 9> "${FAKE_HOLD_BACKUP_LOCK}"; flock 9; sleep 30 ) < /dev/null > /dev/null 2>&1 &
-    echo "$!" > "${FAKE_HOLD_BACKUP_LOCK}.pid"
-    sleep 1
-  fi
   if [[ "${FAKE_MIGRATION_STATUS_MALFORMED:-0}" == "1" ]]; then
     echo "unexpected migrate-mongo output"
     exit 0
@@ -326,6 +321,10 @@ if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
     echo "fake mongosh: forced failure" >&2
     exit 1
   }
+  if [[ "$*" == *"getUsers().map("* ]]; then
+    echo "fake mongosh: TypeError: getUsers().map is not a function" >&2
+    exit 1
+  fi
   if [[ "$*" == *"const rootRoles = [{ role: \"root\", db: \"admin\" }]"* ]]; then
     [[ "${FAKE_MONGODB_USER_CREATE_FAIL:-0}" == "1" ]] && {
       echo "fake mongosh: forced user creation failure" >&2
@@ -351,7 +350,23 @@ if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
       echo "missing"
       exit 1
     fi
+    if [[ "${FAKE_MONGODB_USERS_ROOT_PASSWORD_MISMATCH:-0}" == "1" ]]; then
+      echo "root-password-mismatch"
+      exit 1
+    fi
+    if [[ "${FAKE_MONGODB_USERS_APP_PASSWORD_MISMATCH:-0}" == "1" ]]; then
+      echo "app-password-mismatch"
+      exit 1
+    fi
     echo "ready"
+    exit 0
+  fi
+  if [[ "$*" == *"app-present"* ]]; then
+    if [[ "${FAKE_MONGODB_APP_USER_MISSING:-0}" == "1" ]]; then
+      echo "app-missing"
+    else
+      echo "app-present"
+    fi
     exit 0
   fi
   if [[ "$*" == *"print(\"updated\")"* ]]; then
