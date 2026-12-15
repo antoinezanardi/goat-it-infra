@@ -307,6 +307,16 @@ assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migrati
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing the app credential mismatch"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with app credential mismatch"
 
+echo "- an authentication migration fails closed when credentials cannot be verified"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_UNVERIFIED=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when credentials cannot be verified"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=users-unverified" "audits the unverified credentials refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing unverified credentials"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with unverified credentials"
+
 echo "- a failed authentication migration stops before the migration"
 rm -f "${SANDBOX}/mongo-auth-enabled"
 : > "${FAKE_DOCKER_LOG}"

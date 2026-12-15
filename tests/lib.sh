@@ -214,6 +214,9 @@ if [[ "$1" == "inspect" && "$*" == *"Config.Cmd"* ]]; then
   exit 0
 fi
 if [[ "$1" == "inspect" && "$*" == *"State.Running"* ]]; then
+  if [[ "$*" == *"goat-it-api-"* && "${FAKE_API_STATE_INSPECT_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
   if [[ "$*" == *"goat-it-api-"* && "${FAKE_API_RUNNING:-0}" == "1" ]]; then
     echo "true"
   else
@@ -356,6 +359,10 @@ if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
     fi
     if [[ "${FAKE_MONGODB_USERS_APP_PASSWORD_MISMATCH:-0}" == "1" ]]; then
       echo "app-password-mismatch"
+      exit 1
+    fi
+    if [[ "${FAKE_MONGODB_USERS_UNVERIFIED:-0}" == "1" ]]; then
+      echo "unverified"
       exit 1
     fi
     echo "ready"

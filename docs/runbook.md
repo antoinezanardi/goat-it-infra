@@ -685,11 +685,12 @@ authenticated session using the old mounted password, then force-recreate MongoD
 secret file is mounted and the healthcheck resumes with the new value:
 
 ```bash
-source scripts/lib/common.sh
-load_environment production
-refuse_placeholders "${ENV_FILE}"
-validate_mongodb_credentials "${ENV_FILE}"
 (
+  set -euo pipefail
+  source scripts/lib/common.sh
+  load_environment production
+  refuse_placeholders "${ENV_FILE}"
+  validate_mongodb_credentials "${ENV_FILE}"
   export NEW_ROOT_PASSWORD="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
   docker exec -e NEW_ROOT_PASSWORD goat-it-mongodb-production sh -c '
     mongosh --username "$(cat /run/secrets/mongodb_root_username)" \
@@ -697,10 +698,10 @@ validate_mongodb_credentials "${ENV_FILE}"
       --authenticationDatabase admin --quiet \
       --eval "db.getSiblingDB(\"admin\").changeUserPassword(\"$(cat /run/secrets/mongodb_root_username)\", process[\"env\"][\"NEW_ROOT_PASSWORD\"])"
   '
+  build_compose_command
+  "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 120 mongodb
+  ./scripts/health-check.sh production
 )
-build_compose_command
-"${COMPOSE[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 120 mongodb
-./scripts/health-check.sh production
 ```
 
 The running healthcheck uses the old mounted file until the recreate, so keep this window short.
@@ -831,9 +832,9 @@ the authentication change can be combined with the first stack deploy that appli
    ./scripts/prepare-mongodb-auth.sh preproduction
    ```
    The script refuses an already authenticated instance, a complete or foreign user set, a failed
-   backup or a failed user creation, and matches user identities per authentication database (root
-   in `admin`, the application user in `goat-it`) so a misplaced configured name is refused as
-   foreign. If creation fails after one of the two configured users exists, rerunning the helper
+   backup, a failed user creation or an API state that cannot be verified, and matches user
+   identities per authentication database (root in `admin`, the application user in `goat-it`) so a
+   misplaced configured name is refused as foreign. If creation fails after one of the two configured users exists, rerunning the helper
    completes only the missing configured user and aligns both user records with the env file; a
    foreign user set is refused without modification. If the API cannot be restarted after
    preparation, the helper exits non-zero and records `auth-prep FAILED` instead of `auth-prep ok`.
@@ -1460,6 +1461,7 @@ replaying the migration.
 | `MongoDB credentials in ... do not match the stored users` / `auth-migration refused ... reason=credentials-mismatch` | Align `MONGODB_ROOT_PASSWORD` and `MONGODB_PASSWORD` in the env file with the users created on the still-unauthenticated instance, then redeploy; the deploy refuses before enabling `--auth` |
 | `Cannot verify or provision the MongoDB application user` / `migrate FAILED ... step=app-user` | Check the root credentials and the application user in `deploy-history.log`; an authenticated deploy creates a missing application user before the backup and migrations |
 | `could not restart <api-container>` / `auth-prep FAILED ... status=1` | Start the API container or run `./scripts/deploy-stack.sh <environment>`; the preparation does not report success when the API restart failed |
+| `Cannot read the state of <api-container>` / `Cannot query Docker while checking <api-container>` / `detail=api-inspect-failed` or `detail=docker-unavailable` | Check the Docker daemon and `docker inspect <api-container>`; the preparation refuses before backing up or changing users when an existing API state cannot be verified |
 | `MongoDB on ... is not running with authentication` | The deployment has not recreated MongoDB with `--auth` yet, or the container is still the legacy one; deploy the stack after the users exist |
 | `MongoDB on ... already contains the configured users` / `already contains other users` / `already running with authentication` | The user set is complete or foreign (`detail=users-exist` / `detail=foreign-users`) or authentication is already enabled. A complete configured set needs no preparation; use `./scripts/ensure-mongodb-app-user.sh <environment>` to update the application user or rotate `MONGODB_PASSWORD`. Inspect and resolve a foreign user set before retrying |
 | MongoDB authentication fails after a credential change | Verify the env file value matches the user in MongoDB (`ensure-mongodb-app-user.sh` for the application user; `changeUserPassword` then force-recreate MongoDB for the root user) and check `docker inspect --format '{{.State.Health.Status}}' <mongodb-container>` |

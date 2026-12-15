@@ -65,6 +65,35 @@ assert_contains "${OUT}" "could not restart goat-it-api-production" "warns about
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-prep FAILED env=production status=1" "audits the restart failure"
 assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-prep ok" "does not retain the success audit"
 
+echo "- preparation refuses when an existing API state cannot be read"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_API_STATE_INSPECT_FAIL=1 \
+  FAKE_DOCKER_PS_NAMES="goat-it-api-production" run "${PREPARE}" production
+assert_nonzero "${STATUS}" "refuses when the API state cannot be read"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=mongodb-auth-prep-refused detail=api-inspect-failed" "audits the API state refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing the API state"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "createUser" "does not create users before refusing the API state"
+
+echo "- preparation refuses when Docker cannot be queried for the API state"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_API_STATE_INSPECT_FAIL=1 FAKE_DOCKER_PS_FAIL=1 run "${PREPARE}" production
+assert_nonzero "${STATUS}" "refuses when Docker cannot be queried for the API state"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=mongodb-auth-prep-refused detail=docker-unavailable" "audits the Docker query refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up when Docker cannot be queried"
+
+echo "- preparation continues when the API container is absent"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_API_STATE_INSPECT_FAIL=1 FAKE_DOCKER_PS_NAMES="" run "${PREPARE}" production
+assert_status 0 "${STATUS}" "prepares when the API container is absent"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "docker stop goat-it-api-production" "does not stop an absent API container"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-prep ok env=production" "audits the preparation without an API"
+
 echo "- preparation refuses an existing user set"
 rm -f "${SANDBOX}/mongo-auth-enabled"
 : > "${FAKE_DOCKER_LOG}"

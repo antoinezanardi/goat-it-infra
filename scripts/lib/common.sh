@@ -944,21 +944,37 @@ require_mongodb_users_for_auth_migration() {
             print("missing");
             quit(1);
           }
-          function credentialsOk(database, user, password) {
+          function credentialsState(database, user, pass) {
+            let connection;
             try {
-              const result = connect("mongodb://127.0.0.1:27017/" + database)
-                .getSiblingDB(database)
-                .auth(user, password);
-              return result === 1 || (result && result.ok === 1);
+              connection = connect("mongodb://127.0.0.1:27017/" + database);
             } catch (error) {
-              return false;
+              return "verify-error";
+            }
+            try {
+              const result = connection.getSiblingDB(database).auth(user, pass);
+              if (result === 1 || (result && result.ok === 1)) {
+                return "ok";
+              }
+              return "mismatch";
+            } catch (error) {
+              if (error && (error.codeName === "AuthenticationFailed" || /authentication failed/i.test(String(error)))) {
+                return "mismatch";
+              }
+              return "verify-error";
             }
           }
-          if (!credentialsOk("admin", rootName, rootPass)) {
+          const rootState = credentialsState("admin", rootName, rootPass);
+          const appState = credentialsState("goat-it", appName, appPass);
+          if (rootState === "verify-error" || appState === "verify-error") {
+            print("unverified");
+            quit(1);
+          }
+          if (rootState === "mismatch") {
             print("root-password-mismatch");
             quit(1);
           }
-          if (!credentialsOk("goat-it", appName, appPass)) {
+          if (appState === "mismatch") {
             print("app-password-mismatch");
             quit(1);
           }

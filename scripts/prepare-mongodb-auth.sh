@@ -122,7 +122,18 @@ if [[ "${users_state}" == "partial" ]]; then
   echo "A partial configured user set exists; completing the missing user and aligning credentials..."
 fi
 
-if [[ "$(docker inspect --format '{{.State.Running}}' "${API_CONTAINER}" 2> /dev/null || printf 'false')" == "true" ]]; then
+if ! api_running="$(docker inspect --format '{{.State.Running}}' "${API_CONTAINER}" 2> /dev/null)"; then
+  if ! api_containers="$(docker ps -a --format '{{.Names}}' 2> /dev/null)"; then
+    reject_audit "mongodb-auth-prep-refused" "detail=docker-unavailable"
+    die "Cannot query Docker while checking ${API_CONTAINER}; the MongoDB user set was not changed"
+  fi
+  if grep -Fxq "${API_CONTAINER}" <<< "${api_containers}"; then
+    reject_audit "mongodb-auth-prep-refused" "detail=api-inspect-failed"
+    die "Cannot read the state of ${API_CONTAINER}; the MongoDB user set was not changed"
+  fi
+  api_running="false"
+fi
+if [[ "${api_running}" == "true" ]]; then
   api_was_running=1
   docker stop "${API_CONTAINER}" > /dev/null
   audit "auth-prep api-stopped env=${ENVIRONMENT}"
