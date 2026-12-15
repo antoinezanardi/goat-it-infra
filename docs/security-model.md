@@ -9,12 +9,13 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 |---|---|
 | A secret is committed | `.gitignore` deny-list; `check-tracked-env-files.sh` and `check-env-examples.sh` (CI and pre-commit); gitleaks on every PR, push and weekly (CI) and on staged changes (pre-commit); GitHub secret scanning on the public repository (history, issues and PRs); env examples contain no secrets (secret variables are placeholders and `CORS_ORIGIN` is the public origin) |
 | A secret is used while still a placeholder | The deploy scripts refuse `CHANGE_ME`-style values and report only variable names (VPS) |
+| A weak or interpolated MongoDB credential | The deploy scripts require at least 32 literal URI/YAML-safe characters, distinct root/application usernames and passwords, and no `$`; audit lines name only the variable. Root credentials reach `docker exec` through the process environment, and Database Tools receive them through stdin or a temporary mode-600 config file, never the Docker command line (VPS) |
 | A secrets file is readable by others | Deploy scripts require mode 600/400, owner = caller, non-writable directory; they stop otherwise (VPS) |
 | A secret leaks through tooling output | `docker compose config` output (which prints resolved secrets) is only used with `-q` or in a private temp directory; the audit log never contains values; public Actions logs and artifacts contain no secret values by design |
 | Backups leak data | Created with `umask 077` (600/700), verified before pruning, age-encrypted off-site copy with the identity kept offline; the plaintext sidecar holds metadata only (VPS) |
 | A restore crosses environments or targets a system database | `restore-mongodb.sh` always refuses the live `goat-it` database and `admin`/`config`/`local`; when a sidecar is present it refuses an environment mismatch unless `GOAT_IT_ALLOW_RESTORE_ENV_MISMATCH=1` and verifies size and sha256, and it warns for an archive without a sidecar (VPS). `restore-test.sh` restores into a disposable `--network none` container and never points at the live MongoDB |
 | A service is exposed by mistake | CI fails unless every published port is bound to `127.0.0.1`, MongoDB publishes nothing, and no service is privileged, uses host namespaces, or mounts `/` or the Docker socket |
-| A compromised web container reads or drops MongoDB | Web-admin and web-game attach to the edge network only; MongoDB attaches to an `internal: true` backend network with only the API; the web containers cannot resolve or reach it. `check-consistency.sh` enforces the membership, and `check-network-subnets.sh` refuses an overlapping subnet on the shared host |
+| A compromised web container reads or drops MongoDB | Web-admin and web-game attach to the edge network only; MongoDB attaches to an `internal: true` backend network with only the API; the web containers cannot resolve or reach it. MongoDB requires SCRAM authentication: root credentials arrive as environment-backed secret files mounted mode `0400` for uid/gid 999, and the API uses a `readWrite`-only application user. `check-consistency.sh` enforces the membership, the `--auth` flag and the secret layout, and `check-network-subnets.sh` refuses an overlapping subnet on the shared host |
 | Admin brute force or a single-source request flood | The production admin is behind Basic Auth; the `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes for 1 hour and doubles repeats up to a week; both admin vhosts apply `limit_req` at 1 request/second per IP with an 80-request burst and `429` (VPS) |
 | A Docker port is published publicly | Compose binds every published port to `127.0.0.1`; UFW defaults to deny incoming; LLMNR is disabled; the VPS verification checks listeners and the Docker bindings |
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the **edge** network gateway; the API does not trust the internal backend gateway |
@@ -41,7 +42,8 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 Every service declares `mem_limit`, `cpus`, `pids_limit`, `init: true` and a `stop_grace_period`.
 The app containers also run as `1000:1000` with `read_only: true`, `cap_drop: [ALL]`,
 `no-new-privileges` and one 64 MiB `/tmp` tmpfs. MongoDB runs as `999:999` with `cap_drop: [ALL]`,
-no `cap_add`, the named `/data/db` volume and `--wiredTigerCacheSizeGB 0.6`.
+no `cap_add`, the named `/data/db` volume, `--wiredTigerCacheSizeGB 0.6` and `--auth`; its root
+credentials are read from two environment-backed secret files mounted as uid/gid 999, mode `0400`.
 `scripts/check-consistency.sh` refuses a stack that drops the profile, and
 `scripts/check-guards-negative.sh` proves the guard fails on each mutation.
 
@@ -73,9 +75,13 @@ Each environment has an edge bridge and an internal backend bridge:
 
 The edge carries web-admin, web-game, the API and the loopback-published ports; its gateway is
 `TRUST_PROXY`, never the backend gateway. The backend carries only the API and MongoDB: it has no
-default route, and the web containers cannot resolve or reach MongoDB. `scripts/check-consistency.sh`
-enforces the network names, subnets, gateways and membership; `scripts/check-network-subnets.sh`
-refuses a subnet overlap with the co-located project before a stack deploy. The nightly audit also
+default route, and the web containers cannot resolve or reach MongoDB. MongoDB requires SCRAM
+authentication: the root credentials are environment-backed secret files mounted mode `0400` for
+uid/gid 999 and read through the image's `_FILE` variables, while the API and migrations use a
+`readWrite`-only application user; no plaintext root credential appears in a Compose environment or
+the API. `scripts/check-consistency.sh` enforces the network names, subnets, gateways, membership,
+`--auth` flag, secret layout and credential placement; `scripts/check-network-subnets.sh` refuses a
+subnet overlap with the co-located project before a stack deploy. The nightly audit also
 asserts that the published API port DNATs to an address inside the edge subnet: Docker does not
 document which endpoint of a multi-network container receives a published port, so this runtime
 check backs the static `TRUST_PROXY` guard.
@@ -152,10 +158,6 @@ remain.
 
 ## Not covered yet
 
-- MongoDB has no authentication and the API has no variable to authenticate. MongoDB is reachable
-  only from the API over the internal backend network; a compromised web container cannot resolve or
-  reach it. Enabling authentication remains a tracked hardening item until the API supports
-  credentials.
 - Request limiting covers the two admin vhosts (`1r/s`, burst 80, `429`); the game and API vhosts
   are not rate-limited yet. The `nginx-admin-goat` fail2ban jail bans after 3 failures in 10 minutes
   for an hour and doubles repeats up to a week (see `host/fail2ban/README.md`).
@@ -163,8 +165,8 @@ remain.
   enforced by the workflow, the broker and the deploy scripts. The state file records each healthy
   tag with its registry digest. MongoDB is pinned by tag and digest in both Compose files, which are
   the source of truth for the intended patch version. Logs are bounded, `no-new-privileges` is on,
-  and the runtime profile is enforced. Network segmentation is in place; MongoDB authentication is
-  not implemented yet.
+  and the runtime profile is enforced. Network segmentation and MongoDB SCRAM authentication are in
+  place.
 - Docker Engine, containerd, Compose and Buildx are host packages updated manually in the monthly
   maintenance window; `unattended-upgrades` does not cover the Docker apt origin because a package
   upgrade restarts the daemon.
@@ -186,8 +188,10 @@ docker network inspect goat-it-production-backend --format '{{.Internal}}'      
 docker exec goat-it-api-production node -e "require('dns').lookup('goat-it-mongodb-production',(e,a)=>console.log(e?e.code:a))"          # an address
 docker exec goat-it-web-admin-production node -e "require('dns').lookup('goat-it-mongodb-production',(e,a)=>console.log(e?e.code:a))"    # ENOTFOUND
 jq . /home/debian/goat-it-state/restore-test-preproduction.json                    # status ok, counts, migration
-docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.adminCommand({hostInfo:1}).system.memLimitMB'
-docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.serverStatus().wiredTiger.cache["maximum bytes configured"]'
+docker inspect --format '{{json .Config.Cmd}}' goat-it-mongodb-production             # includes --auth
+docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.getSiblingDB("goat-it").getCollectionNames()'  # refused without credentials
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin --quiet --eval "db.adminCommand({hostInfo:1}).system.memLimitMB"'
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin --quiet --eval "db.serverStatus().wiredTiger.cache[\"maximum bytes configured\"]"'
 sudo ufw status verbose                    # default deny incoming; 22, 80, 443 allowed
 sudo sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'     # both "no"; -C applies Match blocks
 sudo sshd -T -C user=debian,host=localhost,addr=127.0.0.1 | grep -E '^(passwordauthentication|permitrootlogin)'   # both "no"

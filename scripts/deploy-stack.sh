@@ -57,6 +57,7 @@ require_secret_file "${ENV_FILE}" "${SECRETS_DIR}"
 refuse_placeholders "${ENV_FILE}"
 validate_api_keys "${ENV_FILE}"
 validate_cors_origin "${ENV_FILE}"
+validate_mongodb_credentials "${ENV_FILE}"
 ensure_state_dir
 acquire_lock "${STATE_DIR}/deploy.lock" "deploy-stack"
 build_compose_command
@@ -116,9 +117,11 @@ if [[ "${ENVIRONMENT}" == "production" ]]; then
 fi
 migrate_api --allow-first-boot
 if [[ "${MIGRATIONS_SKIPPED_NO_MONGODB}" -eq 1 ]]; then
-  # Fresh host: create MongoDB alone first, then take the first backup and apply the initial
+  # Fresh host: create MongoDB alone first, provision the application user with the root
+  # credentials created by the image, then take the first backup and apply the initial
   # migrations before the API is started against an empty schema.
   "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${FIRST_BOOT_TIMEOUT}" mongodb
+  "${SCRIPT_DIR}/ensure-mongodb-app-user.sh" "${ENVIRONMENT}" --lock-held
   migrate_api
 fi
 audit "deploy-stack up env=${ENVIRONMENT} commit=${COMMIT} wait=${WAIT_TIMEOUT}s"

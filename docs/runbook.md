@@ -77,9 +77,15 @@ you roll back (see section 5). `deploy-stack.sh`:
 - refuses a Compose change to the MongoDB image in either environment unless
   `GOAT_IT_ALLOW_MONGODB_CHANGE=1` is set; a planned change follows section 7;
 - verifies MongoDB is healthy, takes a verified backup with `backup-mongodb.sh`, and applies
-  pending API migrations before the API is created — on a first boot MongoDB is started first and
-  the same backup/migration runs before the rest of the stack (see Database migrations); a failed
-  backup or migration stops the deploy and leaves the previous API running;
+  pending API migrations before the API is created — on a first boot MongoDB is started first,
+  the application user is provisioned with `ensure-mongodb-app-user.sh`, and the same
+  backup/migration runs before the rest of the stack (see Database migrations); before the
+  migrations, an authenticated deploy also provisions the configured application user when it is
+  missing and leaves an existing user untouched; a failed backup or migration stops the deploy and
+  leaves the previous API running; on a legacy unauthenticated container it verifies the configured
+  user credentials, recreates MongoDB with `--auth` after the verified backup and before the
+  migrations, and refuses before changing anything when a user is missing or a password does not
+  match (see Enabling MongoDB authentication);
 - runs `docker compose up -d --remove-orphans --wait --wait-timeout "${GOAT_IT_DEPLOY_WAIT_TIMEOUT:-180}"`
   (the first-boot MongoDB start uses `GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT`, default 120); both
   timeouts must be positive integers;
@@ -305,12 +311,14 @@ that predates the bundled migration runner cannot be deployed through these scri
 fix or the verified backup instead.
 
 A first boot has no MongoDB container. `deploy-stack.sh` audits
-`migrate skipped env=<environment> reason=no-mongodb-container`, starts only MongoDB, calls the
-migration helper again (which takes the first backup and applies the initial migrations against the
-now-healthy database), and only then starts the rest of the stack. An existing but unhealthy
-container still stops it. An `api` service deploy refuses the same situation
-(`migrate refused ... reason=no-mongodb-container`) because the API needs MongoDB: run
-`deploy-stack.sh` first.
+`migrate skipped env=<environment> reason=no-mongodb-container`, starts only MongoDB, provisions
+the application user, calls the migration helper again (which takes the first backup and applies
+the initial migrations against the healthy database), and only then starts the rest of the stack.
+An existing but unhealthy container still stops it. Before the migrations, an authenticated deploy
+also provisions the configured application user when it is missing and leaves an existing user
+untouched, so a retry after failed first-boot provisioning recovers before migrating. An `api`
+service deploy refuses the no-MongoDB situation (`migrate refused ... reason=no-mongodb-container`)
+because the API needs MongoDB: run `deploy-stack.sh` first.
 
 ## 3. Health checks
 
@@ -631,8 +639,24 @@ The real files are:
 ```
 
 They must be owned by `debian`, mode `600`, in a `700` directory; the deploy scripts stop
-otherwise. Generate values with `openssl rand -base64 48` (HMAC secret) and `openssl rand -hex 24`
-(API keys), different per environment.
+otherwise. Generate values with `openssl rand -base64 48` (HMAC secret), `openssl rand -hex 24`
+(API keys) and `openssl rand -hex 32` (the two MongoDB passwords), different per environment and
+per user.
+
+The MongoDB credentials are:
+
+- `MONGODB_ROOT_USERNAME` / `MONGODB_ROOT_PASSWORD`: administrator in the `admin` authentication
+  database, with the built-in `root` role. It serves the healthcheck, backups, restores and user
+  provisioning. The Compose files pass these values to environment-backed secret files mounted in
+  the MongoDB container as uid/gid `999`, mode `0400`, read through
+  `MONGO_INITDB_ROOT_USERNAME_FILE` / `MONGO_INITDB_ROOT_PASSWORD_FILE` on a fresh volume.
+- `MONGODB_USERNAME` / `MONGODB_PASSWORD`: the API and migration user, created in `goat-it` with
+  only `readWrite` on that database. The API receives these values directly; the MongoDB container
+  never receives them.
+
+The deploy scripts validate all four values before changing anything: both passwords need at
+least 32 literal URI/YAML-safe characters, the usernames and the passwords must differ, and the
+values must not contain `$`.
 
 ### Rotating a secret
 
@@ -649,6 +673,40 @@ the API repository's key semantics; do not rotate it blindly in production.
 `ADMIN_API_KEY` and `GAME_API_KEY` are used by both the API and the corresponding web application,
 so update the env file and recreate both services in the same deployment
 (`./scripts/deploy-stack.sh <environment>`).
+
+`MONGODB_PASSWORD` (application user): update the env file, then run
+`./scripts/ensure-mongodb-app-user.sh <environment>` to change the password in MongoDB, then
+`./scripts/deploy-service.sh <environment> api` to recreate the API with the new value. Existing
+API connections may keep their old session until the service is recreated; do this in a controlled
+window and preproduction first.
+
+`MONGODB_ROOT_PASSWORD`: update the env file, change the password in MongoDB through an
+authenticated session using the old mounted password, then force-recreate MongoDB so the new
+secret file is mounted and the healthcheck resumes with the new value:
+
+```bash
+(
+  set -euo pipefail
+  source scripts/lib/common.sh
+  load_environment production
+  refuse_placeholders "${ENV_FILE}"
+  validate_mongodb_credentials "${ENV_FILE}"
+  export NEW_ROOT_PASSWORD="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
+  docker exec -e NEW_ROOT_PASSWORD goat-it-mongodb-production sh -c '
+    mongosh --username "$(cat /run/secrets/mongodb_root_username)" \
+      --password "$(cat /run/secrets/mongodb_root_password)" \
+      --authenticationDatabase admin --quiet \
+      --eval "db.getSiblingDB(\"admin\").changeUserPassword(\"$(cat /run/secrets/mongodb_root_username)\", process[\"env\"][\"NEW_ROOT_PASSWORD\"])"
+  '
+  build_compose_command
+  "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 120 mongodb
+  ./scripts/health-check.sh production
+)
+```
+
+The running healthcheck uses the old mounted file until the recreate, so keep this window short.
+Rotating a MongoDB username is a two-step operation: create the new user, update the env file,
+recreate the affected containers, verify, then remove the old user.
 
 Other secrets to rotate on suspicion: the CI deploy SSH keys, `/etc/nginx/.htpasswd_admin`.
 
@@ -747,6 +805,69 @@ not a compromised host account.
 `https://staging.goat-it.fr` in preproduction. The deploy scripts refuse `*` and the other
 environment's origin. A missing value stops `docker compose config` before any container is touched.
 
+### Enabling MongoDB authentication
+
+This is the one-time transition from an unauthenticated MongoDB to `--auth`. The API image must
+already support `MONGODB_USERNAME`/`MONGODB_PASSWORD`. The network split must already be deployed;
+the authentication change can be combined with the first stack deploy that applies it.
+
+1. Update the environment's mode-600 env file with the four MongoDB variables (`openssl rand -hex
+   32` for both passwords). Do not deploy yet.
+2. Pause automatic config/service deploys for preproduction (`INFRA_DEPLOY_ENABLED=false`) until the
+   preparation and stack deploy are complete. Once the authentication commit is on `main`, sync the
+   host checkout to that commit without deploying so the helper scripts are available:
+   ```bash
+   ./scripts/sync-checkout.sh <auth-commit-sha>
+   ```
+   The kill switch keeps the preproduction merge from deploying before the users exist. On
+   production, sync the checkout to the same commit before the production preparation.
+3. Take a fresh verified backup and verify the restore path on that pre-change stack:
+   ```bash
+   ./scripts/backup-mongodb.sh preproduction
+   ./scripts/restore-test.sh preproduction
+   ```
+4. Create the users on the still-unauthenticated MongoDB. The helper stops the API, takes another
+   verified backup, creates the root and application users, restarts the API and audits the result:
+   ```bash
+   ./scripts/prepare-mongodb-auth.sh preproduction
+   ```
+   The script refuses an already authenticated instance, a complete or foreign user set, a failed
+   backup, a failed user creation or an API state that cannot be verified, and matches user
+   identities per authentication database (root in `admin`, the application user in `goat-it`) so a
+   misplaced configured name is refused as foreign. If creation fails after one of the two configured users exists, rerunning the helper
+   completes only the missing configured user and aligns both user records with the env file; a
+   foreign user set is refused without modification. If the API cannot be restarted after
+   preparation, the helper exits non-zero and records `auth-prep FAILED` instead of `auth-prep ok`.
+5. Deploy the authentication-enabled stack:
+   ```bash
+   ./scripts/deploy-stack.sh preproduction
+   ```
+   `deploy-stack.sh` sees the unauthenticated running container, verifies the two users and their
+   configured passwords, takes the verified backup, recreates MongoDB with `--auth` and its secret
+   files, then runs the migrations with the application user. If a user is missing or a password
+   does not match it refuses before changing anything.
+6. Verify:
+   ```bash
+   docker inspect --format '{{json .Config.Cmd}}' goat-it-mongodb-preproduction   # includes --auth
+   docker inspect --format '{{.State.Health.Status}}' goat-it-mongodb-preproduction  # healthy
+   docker exec goat-it-mongodb-preproduction mongosh --quiet --eval 'db.getSiblingDB("goat-it").getCollectionNames()'  # refused without credentials
+   docker exec goat-it-web-admin-preproduction node -e "require('dns').lookup('goat-it-mongodb-preproduction',(e,a)=>console.log(e?e.code:a))"  # ENOTFOUND
+   ./scripts/health-check.sh preproduction all
+   ./scripts/backup-mongodb.sh preproduction
+   ./scripts/restore-test.sh preproduction
+   ```
+7. Repeat on production in a maintenance window: update `production.env`, run
+   `./scripts/prepare-mongodb-auth.sh production`, then `./scripts/deploy-stack.sh production`, and
+   run the same verification against the production container names.
+
+The deploy history records `auth-migration mongodb env=<environment> target=scram`; a refusal is
+`auth-migration refused env=<environment> reason=users-missing`,
+`reason=credentials-mismatch` or `reason=users-unverified`, and a failed recreate is
+`auth-migration FAILED env=<environment> target=scram`.
+
+If the authentication rollout fails, recover with the pre-change backup and the pre-authentication
+commit; the procedure is in [Authentication rollback](#authentication-rollback).
+
 ## 7. MongoDB backups
 
 ### Manual backup
@@ -756,8 +877,12 @@ environment's origin. A missing value stops `docker compose config` before any c
 ./scripts/backup-mongodb.sh preproduction
 ```
 
-Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`, files `600`),
-verified with `gzip -t`, then pruned by age and count after the new backup is verified:
+The script reads the mode-600 env file, validates the root credentials and authenticates the
+metadata query and `mongodump` with them when the running container uses `--auth`. The password is
+sent through the process environment and stdin, never the Docker command line. During the
+authentication transition it detects the still-unauthenticated container and dumps it without
+credentials. Files are written to `/home/debian/backups/goat-it/<environment>/` (directory `700`,
+files `600`), verified with `gzip -t`, then pruned by age and count after the new backup is verified:
 production keeps 14 days / 50 archives, preproduction keeps 7 days / 14 archives. `GOAT_IT_BACKUP_RETENTION_DAYS` and `GOAT_IT_BACKUP_RETENTION_COUNT` are process environment
 variables (for example in the cron wrapper); `backup.env` accepts only the off-site keys listed
 below. Each archive has a sidecar
@@ -889,8 +1014,12 @@ archive.
 
 ```bash
 ./scripts/restore-mongodb.sh production /home/debian/backups/goat-it/production/<backup>.archive.gz goat-it-restore
-docker exec goat-it-mongodb-production mongosh goat-it-restore --quiet --eval 'db.getCollectionNames()'
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin goat-it-restore --quiet --eval "db.getCollectionNames()"'
 ```
+
+`restore-mongodb.sh` authenticates with the root credentials from the mode-600 env file. It writes
+the root password into a temporary mode-600 config file inside the MongoDB container (never the
+Docker command line) and removes it on exit.
 
 The script refuses to target the live `goat-it` database and the MongoDB system databases (`admin`,
 `config`, `local`). When a sidecar is present it verifies the sidecar's `environment`, `size` and
@@ -954,17 +1083,51 @@ after any age key rotation.
 Only after taking a fresh backup and getting explicit approval:
 
 ```bash
-docker exec -i goat-it-mongodb-production mongorestore \
-  --archive \
-  --gzip \
-  --drop \
-  --nsFrom='goat-it.*' \
-  --nsTo='goat-it.*' \
-  < /home/debian/backups/goat-it/production/<backup>.archive.gz
+docker exec -i goat-it-mongodb-production sh -c '
+  mongorestore \
+    --username "$(cat /run/secrets/mongodb_root_username)" \
+    --password "$(cat /run/secrets/mongodb_root_password)" \
+    --authenticationDatabase admin \
+    --archive --gzip --drop --nsFrom="goat-it.*" --nsTo="goat-it.*"
+' < /home/debian/backups/goat-it/production/<backup>.archive.gz
 ```
 
-`--drop` drops, before restoring, only the collections that are present in the archive; collections
-absent from the archive are left untouched.
+The root password is read from the mounted mode-0400 secret files inside the container; it never
+appears in the host command line or shell history. `--drop` drops, before restoring, only the
+collections that are present in the archive; collections absent from the archive are left untouched.
+
+### Authentication rollback
+
+If the authentication rollout must be reverted, use the verified pre-change backup and the last
+pre-authentication commit. The old Compose definition does not pass `--auth`, so MongoDB keeps the
+same data volume but accepts unauthenticated connections again; the users remain in `admin` but are
+inert while authentication is disabled.
+
+1. Sync the checkout to the last pre-authentication commit that is on `origin/main`:
+   ```bash
+   ./scripts/sync-checkout.sh <pre-auth-sha>
+   ```
+2. Recreate MongoDB with that pre-authentication Compose definition (without `--auth` and without
+   the secret mounts), then restore the verified pre-change archive if the database must also be
+   rewound:
+   ```bash
+   source scripts/lib/common.sh
+   load_environment production
+   build_compose_command
+   "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 120 mongodb
+   # Explicit approval required: this is the documented live-restore exception.
+   docker exec -i goat-it-mongodb-production mongorestore \
+     --archive --gzip --drop --nsFrom='goat-it.*' --nsTo='goat-it.*' \
+     < /home/debian/backups/goat-it/production/<pre-change-backup>.archive.gz
+   ```
+3. Deploy the pre-authentication stack and verify:
+   ```bash
+   ./scripts/deploy-stack.sh production
+   ./scripts/health-check.sh production all
+   ```
+4. The MongoDB credential variables can stay in the mode-600 env file; the pre-authentication
+   Compose files ignore them. Remove them only after the rollback is confirmed and the API no longer
+   uses them.
 
 ### MongoDB version changes and FCV
 
@@ -1019,10 +1182,12 @@ Procedure per environment:
      up -d --no-deps --wait --wait-timeout 120 mongodb
    ```
 6. Verify `db.version()`, the counts (`questions` 1100, `question_themes` 17,
-   `migration_changelog` 3), the indexes and `db.runCommand({validate: "<collection>"})`.
+   `migration_changelog` 3), the indexes and `db.runCommand({validate: "<collection>"})` through
+   an authenticated `mongosh` session using the mounted root secret files; unauthenticated queries
+   are refused once `--auth` is active.
 7. Set FCV only after the burn-in (major and minor upgrades only; skip for a same-series patch):
    `db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})` (or `"8.3"` at the
-   intermediate step).
+   intermediate step) over an authenticated session.
 8. Start the API and run `./scripts/health-check.sh <environment>`.
 9. Take and verify a fresh backup with `./scripts/backup-mongodb.sh <environment>`.
 
@@ -1030,9 +1195,11 @@ Never deploy a Compose file with an older MongoDB pin after FCV 9.0.
 
 For a same-series patch, or after an FCV bump, the rollback is a restore, not an in-place downgrade:
 recreate MongoDB on a clean volume with the previous image (a Compose override that sets both the
-previous `tag@sha256` reference and a new named volume), restore the pre-upgrade archive with
-`mongorestore --archive --gzip --nsFrom='goat-it.*' --nsTo='goat-it.*'`, verify `db.version()`, the
-counts, indexes and `validate`, then start the API against it and run
+previous `tag@sha256` reference and a new named volume), restore the pre-upgrade archive with an
+authenticated `mongorestore` using the mounted root secret files (`--username`/`--password` read from
+`/run/secrets`, `--authenticationDatabase admin`, `--archive --gzip --nsFrom='goat-it.*'
+--nsTo='goat-it.*'`), verify `db.version()`, the counts, indexes and `validate`, then start the API
+against it and run
 `./scripts/health-check.sh <environment>`. The scratch and live restore procedures above replace
 data in the running server and do not change its binary. Keep the old volume for investigation, and
 update the base Compose image pin and volume name before any retry or ordinary deploy; a retry that
@@ -1191,7 +1358,9 @@ API image.
 
 ### 9.2 Start MongoDB and restore the data
 
-8. Start only MongoDB. The Compose file creates the fixed volume names; do not rename them:
+8. Start only MongoDB. The Compose file creates the fixed volume names; do not rename them. On the
+   empty volume the image creates the root user from the two mounted secret files; the application
+   user is provisioned before the stack deploy in step 12:
    ```bash
    cd /home/debian/goat-it-infra
    source scripts/lib/common.sh
@@ -1221,23 +1390,32 @@ API image.
 10. Live-restore the archive into the empty database. This is the documented DR exception to
     `restore-mongodb.sh`, which refuses the live `goat-it` database; get explicit approval first:
     ```bash
-    docker exec -i goat-it-mongodb-production mongorestore \
-      --archive \
-      --gzip \
-      --drop \
-      --nsFrom='goat-it.*' \
-      --nsTo='goat-it.*' \
-      < /home/debian/backups/goat-it/restore/<archive>.archive.gz
+    docker exec -i goat-it-mongodb-production sh -c '
+      mongorestore \
+        --username "$(cat /run/secrets/mongodb_root_username)" \
+        --password "$(cat /run/secrets/mongodb_root_password)" \
+        --authenticationDatabase admin \
+        --archive --gzip --drop --nsFrom="goat-it.*" --nsTo="goat-it.*"
+    ' < /home/debian/backups/goat-it/restore/<archive>.archive.gz
     ```
 11. Verify the restore before creating the API: compare the `questions`, `question_themes` and
     `migration_changelog` counts with the source state, check the indexes, run
-    `db.runCommand({validate: "<collection>"})` for each collection, and `db.version()`.
+    `db.runCommand({validate: "<collection>"})` for each collection, and `db.version()` through an
+    authenticated session:
+    ```bash
+    docker exec goat-it-mongodb-production sh -c '
+      mongosh --username "$(cat /run/secrets/mongodb_root_username)" \
+        --password "$(cat /run/secrets/mongodb_root_password)" \
+        --authenticationDatabase admin --quiet --eval "db.getSiblingDB(\"goat-it\").getCollectionNames()"
+    '
+    ```
 
 ### 9.3 Finish the stack
 
-12. Deploy the stack so the API migrations roll forward from the restored changelog. This takes a
-    fresh backup of the restored database first:
+12. Provision the application user, then deploy the stack so the API migrations roll forward from
+    the restored changelog. The deploy takes a fresh backup of the restored database first:
     ```bash
+    ./scripts/ensure-mongodb-app-user.sh production
     ./scripts/deploy-stack.sh --pull production
     ```
 13. Apply the vhosts and confirm the certificate (the dry-run needs no sudo):
@@ -1277,7 +1455,18 @@ replaying the migration.
 | `REJECTED ... reason=empty-value` / `reason=placeholder` | A quoted empty value or a placeholder is still in the env file; replace it |
 | `REJECTED ... reason=api-key-not-literal` | An API key is an interpolation expression such as `${GAME_API_KEY}`. Compose expands unquoted and double-quoted env-file values, so write the literal key the API should use |
 | `REJECTED ... reason=invalid-cors-origin` | Set `CORS_ORIGIN` to the environment's exact `https://` origin, never `*` or the other environment's origin |
-| `CORS_ORIGIN is required` | Add the variable to the server env file; Compose stops before touching a container |
+| `REJECTED ... reason=weak-mongodb-credential` / `reason=equal-mongodb-passwords` / `reason=equal-mongodb-users` / `reason=invalid-mongodb-username` / `reason=mongodb-credential-not-literal` | Fix the named MongoDB variable in the env file: use at least 32 literal URI-safe password characters, different root and application usernames and passwords, and no `$` |
+| `CORS_ORIGIN is required` / `MONGODB_... is required` | Add the variable to the server env file; Compose stops before touching a container |
+| `MongoDB does not contain the configured root and application users` / `auth-migration refused ... reason=users-missing` | Run `./scripts/prepare-mongodb-auth.sh <environment>` on the still-unauthenticated instance before deploying; see Enabling MongoDB authentication |
+| `MongoDB credentials in ... do not match the stored users` / `auth-migration refused ... reason=credentials-mismatch` | Align `MONGODB_ROOT_PASSWORD` and `MONGODB_PASSWORD` in the env file with the users created on the still-unauthenticated instance, then redeploy; the deploy refuses before enabling `--auth` |
+| `Cannot verify or provision the MongoDB application user` / `migrate FAILED ... step=app-user` | Check the root credentials and the application user in `deploy-history.log`; an authenticated deploy creates a missing application user before the backup and migrations |
+| `could not restart <api-container>` / `auth-prep FAILED ... status=1` | Start the API container or run `./scripts/deploy-stack.sh <environment>`; the preparation does not report success when the API restart failed |
+| `Cannot read the state of <api-container>` / `Cannot query Docker while checking <api-container>` / `detail=api-inspect-failed` or `detail=docker-unavailable` | Check the Docker daemon and `docker inspect <api-container>`; the preparation refuses before backing up or changing users when an existing API state cannot be verified |
+| `MongoDB on ... is not running with authentication` | The deployment has not recreated MongoDB with `--auth` yet, or the container is still the legacy one; deploy the stack after the users exist |
+| `MongoDB on ... already contains the configured users` / `already contains other users` / `already running with authentication` | The user set is complete or foreign (`detail=users-exist` / `detail=foreign-users`) or authentication is already enabled. A complete configured set needs no preparation; use `./scripts/ensure-mongodb-app-user.sh <environment>` to update the application user or rotate `MONGODB_PASSWORD`. Inspect and resolve a foreign user set before retrying |
+| MongoDB authentication fails after a credential change | Verify the env file value matches the user in MongoDB (`ensure-mongodb-app-user.sh` for the application user; `changeUserPassword` then force-recreate MongoDB for the root user) and check `docker inspect --format '{{.State.Health.Status}}' <mongodb-container>` |
+| `The application user provisioning ... returned an unexpected result` / `Cannot provision the MongoDB application user` | Check the root credentials in the env file and `docker logs <mongodb-container>`; the root `admin` user must be able to authenticate over `--auth` |
+| `Cannot determine whether MongoDB authentication is enabled` / `Cannot read the MongoDB authentication state` | Check the Docker daemon and `docker inspect <mongodb-container>`; the backup, restore and deploy scripts refuse rather than guessing |
 | `read-only file system` / `EACCES` in an app log | The process writes outside `/tmp`; make it write into `/tmp`, which is already the service's tmpfs. Do not disable `read_only` or add a second tmpfs: the stacks and `scripts/check-consistency.sh` allow exactly one sized `/tmp` tmpfs per app |
 | MongoDB restarts or exits with the unprivileged user | Check that `/data/db` is owned by `999:999`; repair the named volume as described under container runtime limits |
 | A container was OOM-killed | Check `docker inspect --format '{{.State.OOMKilled}}' <container>`; raise the limit in both Compose files, update the runtime table and the guard, then re-validate |
@@ -1423,8 +1612,10 @@ Verify after a deploy:
 docker inspect --format '{{.Name}} mem={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}}' \
   goat-it-api-production goat-it-web-admin-production goat-it-web-game-production goat-it-mongodb-production
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}} {{.PIDs}}'
-docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.adminCommand({hostInfo:1}).system.memLimitMB'
-docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.serverStatus().wiredTiger.cache["maximum bytes configured"]'
+docker inspect --format '{{json .Config.Cmd}}' goat-it-mongodb-production    # includes --auth
+docker exec goat-it-mongodb-production mongosh --quiet --eval 'db.getSiblingDB("goat-it").getCollectionNames()'  # refused without credentials
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin --quiet --eval "db.adminCommand({hostInfo:1}).system.memLimitMB"'
+docker exec goat-it-mongodb-production sh -c 'mongosh --username "$(cat /run/secrets/mongodb_root_username)" --password "$(cat /run/secrets/mongodb_root_password)" --authenticationDatabase admin --quiet --eval "db.serverStatus().wiredTiger.cache[\"maximum bytes configured\"]"'
 ```
 
 A read-only app container that exits with `EACCES` or `ENOENT` is writing outside `/tmp`: identify

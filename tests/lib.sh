@@ -67,7 +67,8 @@ new_sandbox() {
 
   cat > "${SANDBOX}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
-echo "docker $*" >> "${FAKE_DOCKER_LOG}"
+flattened="${*//$'\n'/ }"
+printf 'docker %s\n' "${flattened}" >> "${FAKE_DOCKER_LOG}"
 
 fail_on="${FAKE_DOCKER_FAIL_ON:-__never__}"
 if [[ "${fail_on}" != "__never__" && "$*" == *"${fail_on}"* ]]; then
@@ -123,8 +124,11 @@ fi
 
 # A first-boot stack deploy starts MongoDB alone before the full stack. Make the fake container
 # appear after that command so the follow-up migrate_api call exercises the real first-boot path.
-if [[ "$1" == "compose" && "$*" == *" up -d --no-deps "* && "${!#}" == "mongodb" && "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" ]]; then
-  : > "${SANDBOX}/mongo-started"
+if [[ "$1" == "compose" && "$*" == *" up -d --no-deps "* && "${!#}" == "mongodb" ]]; then
+  if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" ]]; then
+    : > "${SANDBOX}/mongo-started"
+  fi
+  : > "${SANDBOX}/mongo-auth-enabled"
 fi
 
 # docker ps used to distinguish an absent container from an inspect failure.
@@ -191,6 +195,35 @@ if [[ "$1" == "compose" && "$*" == *"migrate-mongo up"* && -n "${FAKE_CHECK_BACK
   exit 0
 fi
 
+if [[ "$1" == "inspect" && "$*" == *"Config.Cmd"* ]]; then
+  if [[ "$*" == *"goat-it-mongodb-"* ]]; then
+    if [[ "${FAKE_MONGO_INSPECT_FAIL:-0}" == "1" || "${FAKE_MONGO_AUTH_INSPECT_FAIL:-0}" == "1" ]]; then
+      exit 1
+    fi
+    if [[ "${FAKE_NO_MONGO_CONTAINER:-0}" == "1" && ! -e "${SANDBOX}/mongo-started" ]]; then
+      exit 1
+    fi
+    if [[ "${FAKE_MONGO_AUTH_DISABLED:-0}" == "1" && ! -e "${SANDBOX}/mongo-auth-enabled" ]]; then
+      echo '["--wiredTigerCacheSizeGB","0.6"]'
+    else
+      echo '["--wiredTigerCacheSizeGB","0.6","--auth"]'
+    fi
+    exit 0
+  fi
+  echo '["--wiredTigerCacheSizeGB","0.6","--auth"]'
+  exit 0
+fi
+if [[ "$1" == "inspect" && "$*" == *"State.Running"* ]]; then
+  if [[ "$*" == *"goat-it-api-"* && "${FAKE_API_STATE_INSPECT_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
+  if [[ "$*" == *"goat-it-api-"* && "${FAKE_API_RUNNING:-0}" == "1" ]]; then
+    echo "true"
+  else
+    echo "false"
+  fi
+  exit 0
+fi
 if [[ "$1" == "inspect" && "$*" == *".NetworkSettings.Networks"* ]]; then
   default_api_networks='{"goat-it-production-edge":{},"goat-it-preproduction-edge":{}}'
   default_mongo_networks='{"goat-it-production-backend":{},"goat-it-preproduction-backend":{}}'
@@ -291,11 +324,71 @@ if [[ "$1" == "exec" && "$*" == *mongosh* ]]; then
     echo "fake mongosh: forced failure" >&2
     exit 1
   }
-  if [[ "$*" == *adminCommand* ]]; then
+  if [[ "$*" == *"getUsers().map("* ]]; then
+    echo "fake mongosh: TypeError: getUsers().map is not a function" >&2
+    exit 1
+  fi
+  if [[ "$*" == *"const rootRoles = [{ role: \"root\", db: \"admin\" }]"* ]]; then
+    [[ "${FAKE_MONGODB_USER_CREATE_FAIL:-0}" == "1" ]] && {
+      echo "fake mongosh: forced user creation failure" >&2
+      exit 1
+    }
+    echo "ready"
+    exit 0
+  fi
+  if [[ "$*" == *"print(\"partial\")"* ]]; then
+    if [[ "${FAKE_MONGODB_USERS_PRESENT:-0}" == "1" ]]; then
+      echo "complete"
+    elif [[ "${FAKE_MONGODB_USERS_PARTIAL:-0}" == "1" ]]; then
+      echo "partial"
+    elif [[ "${FAKE_MONGODB_USERS_FOREIGN:-0}" == "1" ]]; then
+      echo "foreign"
+    else
+      echo "empty"
+    fi
+    exit 0
+  fi
+  if [[ "$*" == *"print(\"ready\")"* ]]; then
+    if [[ "${FAKE_MONGODB_USERS_MISSING:-0}" == "1" ]]; then
+      echo "missing"
+      exit 1
+    fi
+    if [[ "${FAKE_MONGODB_USERS_ROOT_PASSWORD_MISMATCH:-0}" == "1" ]]; then
+      echo "root-password-mismatch"
+      exit 1
+    fi
+    if [[ "${FAKE_MONGODB_USERS_APP_PASSWORD_MISMATCH:-0}" == "1" ]]; then
+      echo "app-password-mismatch"
+      exit 1
+    fi
+    if [[ "${FAKE_MONGODB_USERS_UNVERIFIED:-0}" == "1" ]]; then
+      echo "unverified"
+      exit 1
+    fi
+    echo "ready"
+    exit 0
+  fi
+  if [[ "$*" == *"app-present"* ]]; then
+    if [[ "${FAKE_MONGODB_APP_USER_MISSING:-0}" == "1" ]]; then
+      echo "app-missing"
+    else
+      echo "app-present"
+    fi
+    exit 0
+  fi
+  if [[ "$*" == *"print(\"updated\")"* ]]; then
+    [[ "${FAKE_MONGODB_APP_USER_FAIL:-0}" == "1" ]] && {
+      echo "fake mongosh: forced app user failure" >&2
+      exit 1
+    }
+    echo "${FAKE_MONGODB_APP_USER_ACTION:-created}"
+    exit 0
+  fi
+  if [[ "$*" == *"adminCommand"* ]]; then
     echo "1"
     exit 0
   fi
-  if [[ "$*" == *goat-it-restore-test* ]]; then
+  if [[ "$*" == *"goat-it-restore-test"* ]]; then
     [[ "${FAKE_RESTORE_MONGO_MODE:-ok}" == "fail" ]] && {
       echo "fake mongosh: forced metadata failure" >&2
       exit 1
@@ -392,6 +485,10 @@ CORS_ORIGIN=${cors}
 API_KEY_HMAC_SECRET=${filler}
 ADMIN_API_KEY=${filler:0:30}a
 GAME_API_KEY=${filler:0:30}b
+MONGODB_ROOT_USERNAME=goat-it-root
+MONGODB_ROOT_PASSWORD=${filler}
+MONGODB_USERNAME=goat-it-app
+MONGODB_PASSWORD=${filler:0:39}z
 SENTRY_DSN=https://dummy@o1.ingest.sentry.io/1
 NUXT_PUBLIC_SENTRY_DSN=https://dummy@o1.ingest.sentry.io/2
 ENV

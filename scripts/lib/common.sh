@@ -394,6 +394,75 @@ validate_cors_origin() {
   fi
 }
 
+# Validates the MongoDB root and application credentials without printing their values. Secrets
+# must be literal because Compose interpolates unquoted and double-quoted env-file values; the
+# restricted character set also keeps them safe for the URI, YAML config and read-only secret files.
+validate_mongodb_credentials() {
+  local file="$1" root_user root_password app_user app_password entry
+  root_user="$(env_file_value "${file}" MONGODB_ROOT_USERNAME)"
+  root_password="$(env_file_value "${file}" MONGODB_ROOT_PASSWORD)"
+  app_user="$(env_file_value "${file}" MONGODB_USERNAME)"
+  app_password="$(env_file_value "${file}" MONGODB_PASSWORD)"
+
+  for entry in "MONGODB_ROOT_USERNAME=${root_user}" "MONGODB_ROOT_PASSWORD=${root_password}" \
+    "MONGODB_USERNAME=${app_user}" "MONGODB_PASSWORD=${app_password}"; do
+    if [[ "${entry#*=}" == *'$'* ]]; then
+      reject_audit "mongodb-credential-not-literal" "key=${entry%%=*}"
+      die "${entry%%=*} must be a literal value: Compose interpolates env-file values (docs/runbook.md)"
+    fi
+  done
+  if [[ ! "${root_user}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+    reject_audit "invalid-mongodb-username" "key=MONGODB_ROOT_USERNAME"
+    die "MONGODB_ROOT_USERNAME must use letters, digits, dots, underscores or hyphens (1-64 characters)"
+  fi
+  if [[ ! "${app_user}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+    reject_audit "invalid-mongodb-username" "key=MONGODB_USERNAME"
+    die "MONGODB_USERNAME must use letters, digits, dots, underscores or hyphens (1-64 characters)"
+  fi
+  if [[ "${root_user}" == "${app_user}" ]]; then
+    reject_audit "equal-mongodb-users" "keys=MONGODB_ROOT_USERNAME,MONGODB_USERNAME"
+    die "MONGODB_ROOT_USERNAME and MONGODB_USERNAME must differ"
+  fi
+  if [[ ! "${root_password}" =~ ^[A-Za-z0-9._~+/=-]{32,}$ ]]; then
+    reject_audit "weak-mongodb-credential" "key=MONGODB_ROOT_PASSWORD"
+    die "MONGODB_ROOT_PASSWORD must be at least 32 literal characters from letters, digits, . _ ~ + / = or -"
+  fi
+  if [[ ! "${app_password}" =~ ^[A-Za-z0-9._~+/=-]{32,}$ ]]; then
+    reject_audit "weak-mongodb-credential" "key=MONGODB_PASSWORD"
+    die "MONGODB_PASSWORD must be at least 32 literal characters from letters, digits, . _ ~ + / = or -"
+  fi
+  if [[ "${root_password}" == "${app_password}" ]]; then
+    reject_audit "equal-mongodb-passwords" "keys=MONGODB_ROOT_PASSWORD,MONGODB_PASSWORD"
+    die "MONGODB_ROOT_PASSWORD and MONGODB_PASSWORD must differ"
+  fi
+}
+
+# Returns the MongoDB root credentials from the environment file to a command through the process
+# environment. Only variable names appear in the Docker CLI arguments; values never reach argv,
+# audit lines or output. Callers must have validated the environment file first.
+mongodb_root_docker_exec() {
+  local root_user root_password
+  root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
+  root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
+  (
+    export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_ROOT_PASSWORD="${root_password}"
+    exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_ROOT_PASSWORD "$@"
+  )
+}
+
+# Reports whether the running MongoDB container was started with access control: 0 when enabled,
+# 1 when disabled, 2 when Docker cannot inspect it.
+mongodb_auth_enabled() {
+  local command
+  if ! command="$(docker inspect --format '{{json .Config.Cmd}}' "${MONGO_CONTAINER}" 2> /dev/null)"; then
+    return 2
+  fi
+  if jq -e 'type == "array" and any(.[]; type == "string" and (. == "--auth" or . == "--auth=true" or . == "--keyFile" or startswith("--keyFile=")))' <<< "${command}" > /dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
 # Optional VPS-only settings file shared by the backup and audit scripts (mode 600/400, outside the
 # repository). Loading it means cron, deploy-triggered and manual backups and the nightly audit read
 # the same off-site configuration. It never contains secrets that the scripts print.
@@ -847,6 +916,157 @@ ensure_mongodb_backend_network() {
   fi
 }
 
+# Refuses an authentication migration when the running unauthenticated MongoDB does not hold the
+# configured root and application users, or when their stored passwords do not match the env file,
+# so recreating it with --auth cannot lock out the API or make the healthcheck fail. Expects the
+# environment file to be validated.
+require_mongodb_users_for_auth_migration() {
+  local root_user root_password app_user app_password output status=0 result
+  root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
+  root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
+  app_user="$(env_file_value "${ENV_FILE}" MONGODB_USERNAME)"
+  app_password="$(env_file_value "${ENV_FILE}" MONGODB_PASSWORD)"
+  output="$(
+    (
+      export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_ROOT_PASSWORD="${root_password}"
+      export MONGODB_USERNAME="${app_user}" MONGODB_PASSWORD="${app_password}"
+      exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_ROOT_PASSWORD \
+        -e MONGODB_USERNAME -e MONGODB_PASSWORD "${MONGO_CONTAINER}" \
+        mongosh --nodb --quiet --eval '
+          const admin = connect("mongodb://127.0.0.1:27017/admin");
+          const adminDb = admin.getSiblingDB("admin");
+          const appDb = admin.getSiblingDB("goat-it");
+          const rootName = process.env.MONGODB_ROOT_USERNAME;
+          const rootPass = process.env.MONGODB_ROOT_PASSWORD;
+          const appName = process.env.MONGODB_USERNAME;
+          const appPass = process.env.MONGODB_PASSWORD;
+          if (!adminDb.getUser(rootName) || !appDb.getUser(appName)) {
+            print("missing");
+            quit(1);
+          }
+          function credentialsState(database, user, pass) {
+            let connection;
+            try {
+              connection = connect("mongodb://127.0.0.1:27017/" + database);
+            } catch (error) {
+              return "verify-error";
+            }
+            try {
+              const result = connection.getSiblingDB(database).auth(user, pass);
+              if (result === 1 || (result && result.ok === 1)) {
+                return "ok";
+              }
+              return "mismatch";
+            } catch (error) {
+              if (error && (error.codeName === "AuthenticationFailed" || /authentication failed/i.test(String(error)))) {
+                return "mismatch";
+              }
+              return "verify-error";
+            }
+          }
+          const rootState = credentialsState("admin", rootName, rootPass);
+          const appState = credentialsState("goat-it", appName, appPass);
+          if (rootState === "verify-error" || appState === "verify-error") {
+            print("unverified");
+            quit(1);
+          }
+          if (rootState === "mismatch") {
+            print("root-password-mismatch");
+            quit(1);
+          }
+          if (appState === "mismatch") {
+            print("app-password-mismatch");
+            quit(1);
+          }
+          print("ready");
+        ' 2>&1
+    )
+  )" || status=$?
+  result="$(printf '%s\n' "${output}" | tail -n 1)"
+  if [[ "${status}" -eq 0 && "${result}" == "ready" ]]; then
+    return 0
+  fi
+  case "${result}" in
+    missing)
+      audit "auth-migration refused env=${ENVIRONMENT} reason=users-missing"
+      die "MongoDB does not contain the configured root and application users; run scripts/prepare-mongodb-auth.sh ${ENVIRONMENT} before deploying (docs/runbook.md)."
+      ;;
+    root-password-mismatch | app-password-mismatch)
+      audit "auth-migration refused env=${ENVIRONMENT} reason=credentials-mismatch"
+      die "MongoDB credentials in ${ENV_FILE} do not match the stored users on ${MONGO_CONTAINER}; align the env file with the users prepared on the unauthenticated instance before deploying (docs/runbook.md)."
+      ;;
+    *)
+      audit "auth-migration refused env=${ENVIRONMENT} reason=users-unverified"
+      die "Cannot verify the configured MongoDB users on ${MONGO_CONTAINER}; the API was not recreated."
+      ;;
+  esac
+}
+
+# Recreates the running MongoDB container once on the current Compose definition when the container
+# is not yet started with --auth. The caller takes the verified backup first and has already
+# verified that the configured users exist on the unauthenticated instance.
+ensure_mongodb_auth() {
+  local timeout="${GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT:-120}" auth_status=0
+  [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || die "GOAT_IT_DEPLOY_FIRST_BOOT_TIMEOUT must be a positive integer"
+  mongodb_auth_enabled || auth_status=$?
+  case "${auth_status}" in
+    0)
+      return 0
+      ;;
+    1)
+      ;;
+    *)
+      audit "auth-migration FAILED env=${ENVIRONMENT} target=scram reason=inspect-failed"
+      die "Cannot inspect the MongoDB authentication state on ${MONGO_CONTAINER}; the API was not recreated"
+      ;;
+  esac
+  audit "auth-migration mongodb env=${ENVIRONMENT} target=scram"
+  echo "MongoDB is not running with authentication; recreating it after the verified backup and before the migrations..."
+  if ! "${COMPOSE[@]}" up -d --no-deps --wait --wait-timeout "${timeout}" mongodb; then
+    audit "auth-migration FAILED env=${ENVIRONMENT} target=scram"
+    die "Cannot enable MongoDB authentication on ${MONGO_CONTAINER}; the API was not recreated"
+  fi
+}
+
+# Provisions the application user when an authenticated MongoDB lacks it, for example after a
+# first-boot deploy whose provisioning failed. An existing application user is left untouched so
+# ordinary deploys preserve its credentials.
+ensure_mongodb_configured_app_user() {
+  local root_user root_password app_user output status=0 result
+  root_user="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_USERNAME)"
+  root_password="$(env_file_value "${ENV_FILE}" MONGODB_ROOT_PASSWORD)"
+  app_user="$(env_file_value "${ENV_FILE}" MONGODB_USERNAME)"
+  output="$(
+    (
+      export MONGODB_ROOT_USERNAME="${root_user}" MONGODB_ROOT_PASSWORD="${root_password}"
+      export MONGODB_USERNAME="${app_user}"
+      exec docker exec -e MONGODB_ROOT_USERNAME -e MONGODB_ROOT_PASSWORD \
+        -e MONGODB_USERNAME "${MONGO_CONTAINER}" \
+        mongosh --nodb --quiet --eval '
+          const uri = "mongodb://" + encodeURIComponent(process.env.MONGODB_ROOT_USERNAME) + ":" + encodeURIComponent(process.env.MONGODB_ROOT_PASSWORD) + "@127.0.0.1:27017/admin?authSource=admin";
+          const admin = connect(uri);
+          const app = admin.getSiblingDB("goat-it").getUser(process.env.MONGODB_USERNAME);
+          print(app ? "app-present" : "app-missing");
+        ' 2>&1
+    )
+  )" || status=$?
+  result="$(printf '%s\n' "${output}" | tail -n 1)"
+  if [[ "${status}" -ne 0 ]]; then
+    return 1
+  fi
+  case "${result}" in
+    app-present)
+      return 0
+      ;;
+    app-missing)
+      "${SCRIPT_DIR}/ensure-mongodb-app-user.sh" "${ENVIRONMENT}" --lock-held
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 # A service deploy recreates one container on the current Compose networks. If the running API is
 # still on the legacy single network, the stack deploy has not applied the split yet: recreating one
 # service would leave the stack split across two networks. Refuse until a stack deploy fixes it.
@@ -924,6 +1144,29 @@ migrate_api() {
     die "MongoDB container ${MONGO_CONTAINER} is not healthy (status: ${mongo_health:-unknown}); the API was not recreated"
   fi
 
+  # Verify the users before the backup or the container recreation can change anything. An
+  # authenticated container provisions a missing application user and leaves an existing user
+  # untouched; an unreadable state fails closed.
+  local mongo_auth_status=0
+  mongodb_auth_enabled || mongo_auth_status=$?
+  case "${mongo_auth_status}" in
+    0)
+      if ! ensure_mongodb_configured_app_user; then
+        audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=app-user"
+        die "Cannot verify or provision the MongoDB application user on ${MONGO_CONTAINER}; the API was not recreated"
+      fi
+      ;;
+    1)
+      if ! require_mongodb_users_for_auth_migration; then
+        exit 1
+      fi
+      ;;
+    *)
+      audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=auth-inspect"
+      die "Cannot inspect the MongoDB authentication state on ${MONGO_CONTAINER}; the API was not recreated"
+      ;;
+  esac
+
   if ! "${SCRIPT_DIR}/backup-mongodb.sh" "${ENVIRONMENT}"; then
     audit "migrate FAILED env=${ENVIRONMENT} image=${api_image} step=backup"
     die "MongoDB backup failed; the API was not recreated"
@@ -938,9 +1181,11 @@ migrate_api() {
     die "Timed out waiting for the per-environment backup lock to run the API migrations; another backup is still running. Retry when it finishes or raise GOAT_IT_DEPLOY_LOCK_TIMEOUT"
   fi
 
-  # The backup above reads the running MongoDB on its current network. Only then reattach it to the
-  # backend, so the one-off API container below can resolve it on the new layout.
+  # The backup above reads the running MongoDB on its current layout. Only then reattach it to the
+  # backend and enable authentication, so the one-off API container below can authenticate on the
+  # new layout.
   ensure_mongodb_backend_network
+  ensure_mongodb_auth
 
   echo "Checking API migrations for ${ENVIRONMENT} (${api_image})..."
   if ! status_output="$("${COMPOSE[@]}" run --rm --no-deps api sh -c \

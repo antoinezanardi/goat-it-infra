@@ -147,6 +147,50 @@ run "${SERVICE}" production web-admin
 assert_nonzero "${STATUS}" "the service deploy also refuses another environment's CORS origin"
 write_secrets production 600
 
+echo "- MongoDB credential validation"
+write_secrets production 600
+sed -i "s/^MONGODB_ROOT_PASSWORD=.*/MONGODB_ROOT_PASSWORD=$(printf 'r%.0s' {1..31})/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a short MongoDB root password"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=weak-mongodb-credential key=MONGODB_ROOT_PASSWORD" "audits a short MongoDB root password by name"
+assert_not_contains "${OUT}" "$(printf 'r%.0s' {1..31})" "never prints the MongoDB password"
+
+write_secrets production 600
+sed -i "s/^MONGODB_PASSWORD=.*/MONGODB_PASSWORD=$(printf 'x%.0s' {1..40})/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses equal root and application MongoDB passwords"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=equal-mongodb-passwords keys=MONGODB_ROOT_PASSWORD,MONGODB_PASSWORD" "audits equal MongoDB passwords without values"
+
+write_secrets production 600
+sed -i "s/^MONGODB_USERNAME=.*/MONGODB_USERNAME=goat-it-root/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses equal root and application MongoDB usernames"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=equal-mongodb-users keys=MONGODB_ROOT_USERNAME,MONGODB_USERNAME" "audits equal MongoDB usernames"
+
+write_secrets production 600
+# shellcheck disable=SC2016
+sed -i 's|^MONGODB_PASSWORD=.*|MONGODB_PASSWORD=${MONGODB_ROOT_PASSWORD:-abcdefghijklmnopqrstuvwxyz}|' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses an interpolated MongoDB password"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=mongodb-credential-not-literal key=MONGODB_PASSWORD" "audits an interpolated MongoDB password by name"
+assert_not_contains "${OUT}" "abcdefghijklmnopqrstuvwxyz" "never prints the rejected MongoDB password expression"
+
+write_secrets production 600
+sed -i "s/^MONGODB_USERNAME=.*/MONGODB_USERNAME=bad user/" "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses an invalid MongoDB username"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=invalid-mongodb-username key=MONGODB_USERNAME" "audits an invalid MongoDB username without its value"
+assert_not_contains "${OUT}" "bad user" "never prints the invalid MongoDB username"
+
+write_secrets production 600
+sed -i 's/^MONGODB_ROOT_USERNAME=.*/MONGODB_ROOT_USERNAME=CHANGE_ME/' "${GOAT_IT_SECRETS_DIR}/production.env"
+run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a MongoDB username placeholder"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "REJECTED env=production reason=placeholder keys=MONGODB_ROOT_USERNAME" "audits a MongoDB placeholder by name"
+run "${SERVICE}" production web-admin
+assert_nonzero "${STATUS}" "the service deploy also validates MongoDB credentials"
+write_secrets production 600
+
 echo "- argument validation"
 run "${STACK}"
 assert_status 2 "${STATUS}" "deploy-stack requires an environment"
@@ -219,6 +263,70 @@ FAKE_MONGO_NETWORKS='{"goat-it-network-production":{}}' \
 assert_nonzero "${STATUS}" "stops when MongoDB cannot be reattached"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-migration FAILED env=production target=goat-it-production-backend" "audits the failed reattachment"
 assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "does not start the migration container"
+
+echo "- MongoDB authentication is enabled after the verified backup"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+write_secrets production 600
+FAKE_MONGO_AUTH_DISABLED=1 run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys after enabling MongoDB authentication"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration mongodb env=production target=scram" "audits the authentication migration"
+assert_before "mongodump" "up -d --no-deps" "backs up before enabling authentication"
+assert_before "up -d --no-deps" "run --rm --no-deps api" "enables authentication before migrating"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps --wait --wait-timeout 120 mongodb" "recreates MongoDB alone with --auth"
+assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump --db goat-it" "dumps the legacy instance without credentials"
+LEGACY_DUMP_INVOCATION="$(grep -F 'mongodump --db goat-it' "${FAKE_DOCKER_LOG}" | tail -n 1)"
+assert_not_contains "${LEGACY_DUMP_INVOCATION}" "-e MONGODB_ROOT_PASSWORD" "does not pass root credentials to the legacy dump"
+
+echo "- an authentication migration refuses when the users are missing"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_MISSING=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses to enable authentication without the configured users"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=users-missing" "audits the missing users refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing the user check"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB without users"
+
+echo "- an authentication migration refuses mismatched credentials"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_ROOT_PASSWORD_MISMATCH=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when the root password does not match"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=credentials-mismatch" "audits the credential mismatch refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing mismatched credentials"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with mismatched credentials"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_APP_PASSWORD_MISMATCH=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when the application password does not match"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=credentials-mismatch" "audits the application credential mismatch refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing the app credential mismatch"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with app credential mismatch"
+
+echo "- an authentication migration fails closed when credentials cannot be verified"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 FAKE_MONGODB_USERS_UNVERIFIED=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses when credentials cannot be verified"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration refused env=production reason=users-unverified" "audits the unverified credentials refusal"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up before refusing unverified credentials"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate MongoDB with unverified credentials"
+
+echo "- a failed authentication migration stops before the migration"
+rm -f "${SANDBOX}/mongo-auth-enabled"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_DISABLED=1 \
+  FAKE_DOCKER_FAIL_ON="up -d --no-deps --wait --wait-timeout 120 mongodb" \
+  run "${STACK}" production
+assert_nonzero "${STATUS}" "stops when MongoDB cannot be recreated with --auth"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "auth-migration FAILED env=production target=scram" "audits the failed authentication migration"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "run --rm --no-deps api" "does not start the migration container after a failed recreation"
 
 echo "- tag state: a service deploy survives a later config deploy"
 : > "${FAKE_DOCKER_LOG}"
@@ -377,11 +485,25 @@ assert_status 0 "${STATUS}" "reaches the health gate on a fresh host"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-change skipped env=production reason=no-mongodb-container" "audits the absent MongoDB container"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate skipped env=production reason=no-mongodb-container" "audits the first-boot probe"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps --wait --wait-timeout 120 mongodb" "starts MongoDB alone first"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-app-user env=production action=created" "provisions the application user on first boot"
 assert_before "up -d --no-deps" "mongodump" "starts MongoDB before the first backup"
 assert_before "mongodump" "run --rm --no-deps api" "backs up before migrating"
 assert_before "run --rm --no-deps api" "up -d --remove-orphans" "migrates before the full stack"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate ok env=production" "applies the initial migrations"
 assert_contains "$(cat "${FAKE_DOCKER_LOG}")" "migrate-mongo up" "runs migrate-mongo up"
+
+echo "- a retry provisions a missing application user before migrating"
+: > "${FAKE_DOCKER_LOG}"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGODB_APP_USER_MISSING=1 run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys when the application user is missing on an authenticated MongoDB"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-app-user env=production action=created" "provisions the missing application user before migrating"
+assert_before "createUser" "mongodump" "provisions the application user before the backup"
+assert_before "createUser" "run --rm --no-deps api" "provisions the application user before migrating"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+run "${STACK}" production
+assert_status 0 "${STATUS}" "deploys with an existing application user"
+assert_not_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "mongodb-app-user" "leaves an existing application user untouched"
 
 echo "- a failed first backup stops the first boot"
 rm -f "${SANDBOX}/mongo-started"
@@ -438,6 +560,20 @@ echo "- an unreadable Docker refuses the layout check"
 FAKE_API_INSPECT_FAIL=1 FAKE_DOCKER_PS_FAIL=1 run "${SERVICE}" production api v1.2.6
 assert_nonzero "${STATUS}" "refuses a service deploy when Docker cannot be queried"
 assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "network-layout refused env=production reason=docker-unavailable" "audits the unreadable Docker"
+
+echo "- an unreadable authentication state fails closed"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+: > "${FAKE_DOCKER_LOG}"
+FAKE_MONGO_AUTH_INSPECT_FAIL=1 run "${STACK}" production
+assert_nonzero "${STATUS}" "refuses a deploy that cannot read the MongoDB authentication state"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the auth-inspect failure"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "step=auth-inspect" "names the auth-inspect step"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "mongodump" "does not back up after an unreadable auth state"
+: > "${GOAT_IT_STATE_DIR}/deploy-history.log"
+FAKE_MONGO_AUTH_INSPECT_FAIL=1 run "${SERVICE}" production api v1.2.6
+assert_nonzero "${STATUS}" "refuses a service deploy that cannot read the MongoDB authentication state"
+assert_contains "$(cat "${GOAT_IT_STATE_DIR}/deploy-history.log")" "migrate FAILED env=production" "audits the service auth-inspect failure"
+assert_not_contains "$(cat "${FAKE_DOCKER_LOG}")" "up -d --no-deps" "does not recreate the API after an unreadable auth state"
 
 echo "- MongoDB inspect failures fail closed"
 : > "${GOAT_IT_STATE_DIR}/deploy-history.log"
@@ -578,6 +714,7 @@ compose_argv() { # [tag variable exported by an explicit service deploy] [env fi
 assert_contains "$(compose_argv)" "-u ADMIN_API_KEY" "unsets an inherited admin key before Compose"
 assert_contains "$(compose_argv)" "-u CORS_ORIGIN" "unsets an inherited CORS origin before Compose"
 assert_contains "$(compose_argv)" "-u API_TAG" "unsets an inherited tag so the state file wins"
+assert_contains "$(compose_argv '' "${GOAT_IT_SECRETS_DIR}/production.env")" "-u MONGODB_PASSWORD" "unsets an inherited MongoDB password before Compose"
 assert_not_contains "$(compose_argv API_TAG)" "-u API_TAG" "keeps the tag exported by an explicit service deploy"
 assert_contains "$(compose_argv API_TAG)" "-u WEB_ADMIN_TAG" "still unsets the other tag variables"
 printf 'CORS_ORIGIN=https://goat-it.fr\nADMIN_API_KEY=short' > "${SANDBOX}/no-newline.env"

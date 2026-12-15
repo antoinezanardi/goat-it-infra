@@ -77,7 +77,9 @@ MongoDB publishes nothing. The two environments have separate Compose projects, 
 backend networks, and MongoDB volumes. Web-admin and web-game share only the edge network; MongoDB
 is on the backend with the API. Every service has explicit memory, CPU and PID limits. The app
 containers run non-root with a read-only root filesystem, `cap_drop: [ALL]` and a bounded `/tmp`
-tmpfs; MongoDB runs as uid 999 with `cap_drop: [ALL]` and an explicit WiredTiger cache. See the
+tmpfs; MongoDB runs as uid 999 with `cap_drop: [ALL]`, an explicit WiredTiger cache and SCRAM
+authentication. Root credentials reach MongoDB as mode-0400 secret files; the API and migrations
+use a least-privilege `readWrite` user on the `goat-it` database. See the
 [security model](docs/security-model.md#container-runtime-limits).
 
 ```mermaid
@@ -89,7 +91,7 @@ flowchart LR
     nginx -->|127.0.0.1:9696 / 9494| api[api]
     game -->|edge| api
     admin -->|edge| api
-    api -->|backend, internal| mongo[(mongodb<br/>no published port)]
+    api -->|backend, internal, auth| mongo[(mongodb<br/>SCRAM auth, no published port)]
   end
 ```
 
@@ -110,7 +112,7 @@ glossary and the list of what lives where.
 | `api` | `goat-it-api-production` / `goat-it-api-preproduction` | `9696` / `9494` | `GET /health` (readiness) |
 | `web-admin` | `goat-it-web-admin-production` / `goat-it-web-admin-preproduction` | `3006` / `3004` | `GET /` |
 | `web-game` | `goat-it-web-game-production` / `goat-it-web-game-preproduction` | `3007` / `3005` | `GET /healthz` |
-| `mongodb` | `goat-it-mongodb-production` / `goat-it-mongodb-preproduction` | internal only | `mongosh` ping |
+| `mongodb` | `goat-it-mongodb-production` / `goat-it-mongodb-preproduction` | internal only | authenticated `mongosh` ping |
 
 The ports, container names and vhosts above are defined once in `scripts/lib/common.sh`;
 `scripts/check-consistency.sh` fails CI if Compose or Nginx disagree.
@@ -187,6 +189,8 @@ Real values live only on the VPS and in your password manager:
 | `CORS_ORIGIN` | Public web origin allowed by the API CORS policy: `https://goat-it.fr` in production, `https://staging.goat-it.fr` in preproduction; `*` and the other environment's origin are refused |
 | `API_KEY_HMAC_SECRET` | API key signing secret (min. 32 characters, checked before the deploy); must not contain `$` (Compose would interpolate it) |
 | `ADMIN_API_KEY`, `GAME_API_KEY` | API authentication keys (min. 24 characters, must differ, checked before the deploy); must not contain `$` (Compose would interpolate them) |
+| `MONGODB_ROOT_USERNAME`, `MONGODB_ROOT_PASSWORD` | MongoDB administrator used by the healthcheck, backups, restores and user provisioning; usernames are 1-64 characters from letters, digits, `.`, `_` or `-` and start with a letter or digit; passwords are at least 32 literal URI-safe characters, differ from the application password and contain no `$`. The root credentials are mounted inside MongoDB as mode-0400 files and read through its `_FILE` variables |
+| `MONGODB_USERNAME`, `MONGODB_PASSWORD` | Least-privilege MongoDB user for the API and migrations (`readWrite` on `goat-it`); same username/password rules, distinct from the root user and password |
 | `SENTRY_DSN` | API Sentry DSN |
 | `NUXT_PUBLIC_SENTRY_DSN` | Web-game Sentry DSN |
 
@@ -209,14 +213,20 @@ secrets file, and appends to `/home/debian/goat-it-state/deploy-history.log`.
 ./scripts/deploy-stack.sh production
 ```
 
-`deploy-stack.sh` validates the Compose model, refuses a Docker subnet overlap with the co-located
-project, verifies MongoDB, takes a verified backup, applies pending API migrations, runs
-`docker compose up -d --remove-orphans`, and checks health. It does
+`deploy-stack.sh` validates the Compose model and MongoDB credentials, refuses a Docker subnet
+overlap with the co-located project, verifies MongoDB, takes a verified backup, applies pending API
+migrations, runs `docker compose up -d --remove-orphans`, and checks health. It does
 **not** pull images (unless you pass `--pull`, which pulls only `api`, `web-admin` and `web-game`,
 never MongoDB) and never runs `docker compose down`, so only changed containers are recreated. A
 failed backup or migration stops the deploy before the API is recreated. On a host with no MongoDB
-container, the script audits the first-boot probe, starts MongoDB alone, then takes the first backup
-and applies the initial migrations before starting the rest of the stack.
+container, the script audits the first-boot probe, starts MongoDB alone, provisions the application
+user, then takes the first backup and applies the initial migrations before starting the rest of
+the stack. Before the migrations, an authenticated deploy also provisions the configured
+application user when it is missing and leaves an existing user untouched. On a legacy
+unauthenticated container, it refuses when a configured user is missing or a password does not
+match; otherwise it recreates MongoDB with `--auth` after the verified backup and before the
+migrations. The [runbook](docs/runbook.md#enabling-mongodb-authentication) documents the one-time
+user preparation and rollback.
 
 In production, the script also refuses an app tag that is not `vX.Y.Z` and a recorded image digest
 that no longer matches the local image (`GOAT_IT_ALLOW_IMAGE_DRIFT=1` overrides the digest check).
@@ -301,11 +311,14 @@ production admin `401`. Both admin vhosts apply a per-IP `limit_req` (1 request/
 ```bash
 ./scripts/backup-mongodb.sh production
 ./scripts/restore-mongodb.sh production /home/debian/backups/goat-it/production/backup.archive.gz goat-it-restore
+# Verify the scratch copy through an authenticated session (see docs/runbook.md).
 ```
 
-Backups are private (`600`), verified with `gzip -t`, and paired with a sidecar (`environment`,
-`database`, `size`, `sha256`, creation time, collection counts and the latest migration) before
-pruning by age and count. A VPS-only
+Backups authenticate with the MongoDB root credentials from the mode-600 environment file; the
+password travels through the process environment or a temporary config file, never the Docker
+command line. They are private (`600`), verified with `gzip -t`, and paired with a sidecar
+(`environment`, `database`, `size`, `sha256`, creation time, collection counts and the latest
+migration) before pruning by age and count. A VPS-only
 `/home/debian/goat-it-secrets/backup.env` (mode `600`) enables the encrypted off-site copy: the post
 hook encrypts the archive with `age` using a public key only and uploads it and the plaintext
 metadata sidecar to Backblaze B2 with `rclone`; a healthchecks.io dead-man's switch is pinged only
@@ -343,9 +356,9 @@ The full threat model, the controls and the accepted risks are in
   preproduction admin. It holds no production data; never restore production data into
   preproduction. It is rate-limited at the Nginx edge. See
   [accepted risks](docs/security-model.md#accepted-risks).
-- MongoDB has no authentication yet; it is reachable only from the API over the internal backend
-  network, and the web containers cannot resolve it. Authentication remains a tracked hardening
-  item, not an internet-facing service.
+- MongoDB requires SCRAM authentication and is reachable only from the API over the internal
+  backend network; the web containers cannot resolve it. The root credentials stay in mode-600 host
+  files and mode-0400 container secret files, and the API uses a least-privilege application user.
 
 Report a vulnerability through the private channel described in [SECURITY.md](SECURITY.md); do not
 open a public issue with exploit details.
