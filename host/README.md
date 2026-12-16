@@ -19,10 +19,10 @@ The host timezone is UTC; the cron entries in `crontab.example` use it.
 | `crontab.example` | MongoDB backup and monthly restore-test schedule |
 | `sudoers/goat-it-nginx` | Optional Nginx apply permission (read its warning first) |
 | `docker/daemon.json.example` | Bounded container logs for the Docker daemon |
-| `docker/README.md` | Docker log limits, image pruning and the weekly prune timer |
+| `docker/README.md` | Docker log limits, image pruning and the daily prune timer |
 | `docker/prune.sh` | Dangling-image prune used by `goat-it-docker-prune.timer` |
 | `docker/goat-it-docker-prune.service` | Prune oneshot service |
-| `docker/goat-it-docker-prune.timer` | Weekly prune schedule |
+| `docker/goat-it-docker-prune.timer` | Daily prune schedule |
 | `journald/99-goat-it.conf` | Persistent journal cap and retention |
 | `journald/README.md` | Journald install, vacuum and verification |
 | `logrotate/btmp` | Failed-login log rotation override; keep it when the package reports a modified conffile |

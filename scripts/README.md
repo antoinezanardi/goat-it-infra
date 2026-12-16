@@ -80,8 +80,9 @@ published API port DNAT target (edge subnet), the disk usage of `/`, the backup 
 `/var/lib/docker`, the mode and owner of the secret files, the
 deploy-history size, fail2ban, UFW filtering state, public listeners, swap, memory pressure, pending
 reboot age, nginx package updates, the timezone, large logs, journald usage, logrotate, dangling
-Docker objects, the Docker prune record, Docker/containerd package updates and recent application
-restarts. Captured output is HTML-escaped and fenced before it reaches a public issue. A failed check
+Docker objects, the Docker prune record (72-hour maximum), Docker/containerd package updates and
+recent application restarts. Captured output is HTML-escaped and fenced before it reaches a public
+issue. A failed check
 makes the script exit 1 and `report-operations-audit.sh` keeps at most one `ops audit` failure issue
 open until a run passes; warnings make it keep at most one assigned `ops warning` issue open until a
 run whose report has no warnings. The report ends with `<!-- goat-it-audit-warnings:N -->`; the

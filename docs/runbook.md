@@ -1240,7 +1240,7 @@ issue with the `goat-it-shepherd` App token (issues only).
 | Journald | `journalctl --disk-usage` under 600M | 600M or more | 1G or more |
 | Logrotate | `logrotate.timer` active, `logrotate -d` exits 0 and the btmp override is present | the btmp override is missing | the timer is inactive or the configuration fails |
 | Docker disk | under 50 dangling images and 200 dangling volumes | 50/200 or more | 150/500 or more |
-| Docker prune | the last completed run is at most 192 hours old | no record or older than 192 hours | — |
+| Docker prune | the last completed run is at most 72 hours old | no record or older than 72 hours | — |
 | Docker updates | no Docker, containerd, compose or buildx package is upgradable | any is upgradable | — |
 | Restarts | every app container has no restart recorded, or its last start is older than 24 hours | — | `RestartCount` is above zero and the container started in the last 24 hours; a deploy recreates containers with a zero count, so it stays green |
 
@@ -1568,9 +1568,14 @@ journalctl --disk-usage
 ```
 
 Docker container logs are bounded per service and by `/etc/docker/daemon.json` for containers
-created after the daemon restart. The weekly `goat-it-docker-prune.timer` removes dangling images
-older than 30 days and records its last run in `/home/debian/goat-it-state/docker-prune.last`.
-Volumes are reviewed manually; Docker has no age filter for volumes.
+created after the daemon restart. The daily `goat-it-docker-prune.timer` runs at 03:45 UTC with up to
+30 minutes of randomized delay. `host/docker/prune.sh` removes dangling images older than 14 days,
+then targets at most the newest 30 dangling images by removing the oldest excess one at a time. The
+cap is a target: an individual removal that fails is logged and skipped, so more dangling images can
+remain until a later run. It runs host-wide (including the co-located project's dangling images),
+never uses `--all`, never prunes volumes, and records completion in
+`/home/debian/goat-it-state/docker-prune.last`; the audit warns when that record is older than 72
+hours. Volumes are reviewed manually; Docker has no age filter for volumes.
 
 ```bash
 systemctl is-active goat-it-docker-prune.timer

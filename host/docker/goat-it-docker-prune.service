@@ -1,5 +1,5 @@
 [Unit]
-Description=Prune dangling Docker images older than the configured age
+Description=Prune dangling Docker images by age and cap the remaining count
 Documentation=file:///home/debian/goat-it-infra/host/docker/README.md
 Requires=docker.service
 After=docker.service
