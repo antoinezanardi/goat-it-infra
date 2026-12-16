@@ -21,7 +21,7 @@ covered yet. The goal: no secret can leak, and nothing reaches the VPS that was 
 | Rate limits silently merge all clients | CI fails unless `TRUST_PROXY` equals the **edge** network gateway; the API does not trust the internal backend gateway |
 | A third-party site calls the API from a browser | `CORS_ORIGIN` is the environment's public website origin; the API accepts one origin, and the deploy scripts refuse `*` and the other environment's origin |
 | A deployed container receives an unintended environment value | The deploy scripts pass the secrets file with `--env-file` and clear every variable it defines from the caller's environment before Compose interpolates; API keys must not contain `$`, so a Compose expression cannot stand in for a key (VPS) |
-| The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded and pruned, and the nightly audit checks disk, journald and Docker debt |
+| The host disk fills | logrotate rotates nginx and btmp, journald is capped at 500M, Docker logs are bounded, dangling images are pruned daily by age and count, and the nightly audit checks disk, journald and Docker debt |
 | The host runs out of memory | A 2 GB swap file and `vm.swappiness=10` absorb spikes; each service has a memory limit, the WiredTiger cache is capped below its container limit, and the nightly audit reports memory-pressure stalls |
 | A container process is compromised | App processes run as `1000:1000` on a read-only root with `cap_drop: [ALL]`, `no-new-privileges` and only a `/tmp` tmpfs; MongoDB runs as `999:999` with `cap_drop: [ALL]` |
 | A broken Nginx config is applied | `nginx -t` on the real vhosts and shared snippets in CI; `apply-nginx.sh` installs the snippets before the vhosts, tests before reload, restores with `cp -a` and reloads only if the restored configuration passes `nginx -t` (covered by a regression test) |
@@ -152,9 +152,10 @@ database dump is in the repository or its history.
 
 ### The host is shared
 
-The host Nginx and Docker daemon are shared with a co-located stack. The warnings to never replace
-other vhosts, prune Docker or restart the daemon without accounting for the co-located stack
-remain.
+The host Nginx and Docker daemon are shared with a co-located stack. Other vhosts are never replaced
+or deleted, and the daemon is never restarted without accounting for the co-located stack. The
+scheduled dangling-image prune is host-wide: the co-located project's dangling images are eligible,
+but tagged images and volumes are never pruned and the script never uses `--all`.
 
 ## Not covered yet
 

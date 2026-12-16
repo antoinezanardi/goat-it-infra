@@ -29,11 +29,16 @@ docker inspect --format '{{json .HostConfig.LogConfig}}' <container>
 repeat the same `logging:` block to override the daemon default. Existing containers are not
 retrofitted without recreation.
 
-## Weekly image prune
+## Daily image prune
 
-`prune.sh` removes dangling images older than 30 days. It never uses `--all`, never prunes volumes
-and records the completion time in `/home/debian/goat-it-state/docker-prune.last`. The nightly audit
-warns when that record is older than eight days.
+`prune.sh` runs daily at 03:45 UTC with up to 30 minutes of randomized delay. It removes dangling
+images older than 14 days (`GOAT_IT_DOCKER_PRUNE_AGE=336h`), then lists the remaining dangling images
+by creation time and keeps at most the newest 30 (`GOAT_IT_DOCKER_PRUNE_MAX_IMAGES=30`) by removing
+the oldest excess one at a time. It never uses `--all`, never prunes volumes, and keeps the policy
+host-wide, including the co-located project's dangling images. An individual image that cannot be
+removed is logged and skipped; a failed age prune or listing fails the service without updating the
+completion stamp `/home/debian/goat-it-state/docker-prune.last`. The nightly audit warns when that
+record is older than 72 hours.
 
 ```bash
 sudo install -m 0755 host/docker/prune.sh /usr/local/sbin/goat-it-docker-prune
@@ -48,7 +53,7 @@ The service runs as root. Create `/home/debian/goat-it-state` as the deploy user
 scripts do); otherwise the first prune run creates it root-owned and later deploys cannot write their
 state files.
 
-Preview the command without changing Docker:
+Preview both phases without changing Docker or writing the record:
 
 ```bash
 sudo env GOAT_IT_DOCKER_PRUNE_DRY_RUN=1 /usr/local/sbin/goat-it-docker-prune
@@ -60,6 +65,7 @@ Verify the last run:
 journalctl -u goat-it-docker-prune.service --no-pager
 sudo cat /home/debian/goat-it-state/docker-prune.last
 docker system df
+docker image ls --filter dangling=true
 ```
 
 Volumes are reviewed manually. Docker volume prune supports only label filters, so there is no safe
