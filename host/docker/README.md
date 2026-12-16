@@ -33,20 +33,19 @@ retrofitted without recreation.
 
 `prune.sh` runs daily at 03:45 UTC with up to 30 minutes of randomized delay. It removes dangling
 images older than 14 days (`GOAT_IT_DOCKER_PRUNE_AGE=336h`), then lists the remaining dangling images
-by creation time and keeps at most the newest 30 (`GOAT_IT_DOCKER_PRUNE_MAX_IMAGES=30`) by removing
-the oldest excess one at a time. It never uses `--all`, never prunes volumes, and keeps the policy
-host-wide, including the co-located project's dangling images. An individual image that cannot be
-removed is logged and skipped; a failed age prune or listing fails the service without updating the
-completion stamp `/home/debian/goat-it-state/docker-prune.last`. The nightly audit warns when that
-record is older than 72 hours.
+by creation time and targets at most the newest 30 (`GOAT_IT_DOCKER_PRUNE_MAX_IMAGES=30`) by
+removing the oldest excess one at a time. The 30-image cap is a target, not a guaranteed maximum:
+an individual image that cannot be removed is logged and skipped, so more dangling images than the
+cap can remain until a later run. It never uses `--all`, never prunes volumes, and keeps the policy
+host-wide, including the co-located project's dangling images. A failed age prune or listing fails
+the service without updating the completion stamp `/home/debian/goat-it-state/docker-prune.last`.
+The nightly audit warns when that record is older than 72 hours.
 
 ```bash
 sudo install -m 0755 host/docker/prune.sh /usr/local/sbin/goat-it-docker-prune
 sudo install -m 0644 host/docker/goat-it-docker-prune.service /etc/systemd/system/
 sudo install -m 0644 host/docker/goat-it-docker-prune.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now goat-it-docker-prune.timer
-sudo systemctl start goat-it-docker-prune.service
 ```
 
 The service runs as root. Create `/home/debian/goat-it-state` as the deploy user first (the deploy
@@ -57,6 +56,13 @@ Preview both phases without changing Docker or writing the record:
 
 ```bash
 sudo env GOAT_IT_DOCKER_PRUNE_DRY_RUN=1 /usr/local/sbin/goat-it-docker-prune
+```
+
+Then enable the timer and run the service once:
+
+```bash
+sudo systemctl enable --now goat-it-docker-prune.timer
+sudo systemctl start goat-it-docker-prune.service
 ```
 
 Verify the last run:

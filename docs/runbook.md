@@ -1570,9 +1570,10 @@ journalctl --disk-usage
 Docker container logs are bounded per service and by `/etc/docker/daemon.json` for containers
 created after the daemon restart. The daily `goat-it-docker-prune.timer` runs at 03:45 UTC with up to
 30 minutes of randomized delay. `host/docker/prune.sh` removes dangling images older than 14 days,
-then keeps at most the newest 30 dangling images by removing the oldest excess one at a time. It
-runs host-wide (including the co-located project's dangling images), never uses `--all`, never
-prunes volumes, logs and skips an individual removal that fails, and records completion in
+then targets at most the newest 30 dangling images by removing the oldest excess one at a time. The
+cap is a target: an individual removal that fails is logged and skipped, so more dangling images can
+remain until a later run. It runs host-wide (including the co-located project's dangling images),
+never uses `--all`, never prunes volumes, and records completion in
 `/home/debian/goat-it-state/docker-prune.last`; the audit warns when that record is older than 72
 hours. Volumes are reviewed manually; Docker has no age filter for volumes.
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Removes dangling images older than the configured age, then keeps at most the configured number
-# of newest dangling images by removing the oldest excess. Volumes are deliberately not pruned:
-# Docker volume prune has no age filter, and volumes can hold data that no container references.
+# Removes dangling images older than the configured age, then targets at most the configured number
+# of newest dangling images by removing the oldest excess; skipped removals can leave more dangling
+# images than the target. Volumes are deliberately not pruned: Docker volume prune has no age filter,
+# and volumes can hold data that no container references.
 # The policy is host-wide, never uses --all, and skips individual images that cannot be removed.
 readonly AGE="${GOAT_IT_DOCKER_PRUNE_AGE:-336h}"
 readonly MAX_IMAGES="${GOAT_IT_DOCKER_PRUNE_MAX_IMAGES:-30}"
