@@ -20,8 +20,8 @@ log() {
   echo "GOAT_IT_DOCKER_PRUNE_AGE must be a positive Go duration in hours or minutes, for example 336h" >&2
   exit 2
 }
-[[ "${MAX_IMAGES}" =~ ^[1-9][0-9]*$ ]] || {
-  echo "GOAT_IT_DOCKER_PRUNE_MAX_IMAGES must be a positive integer, for example 30" >&2
+[[ "${MAX_IMAGES}" =~ ^[1-9][0-9]{0,5}$ ]] || {
+  echo "GOAT_IT_DOCKER_PRUNE_MAX_IMAGES must be a positive integer up to 999999, for example 30" >&2
   exit 2
 }
 [[ "${DRY_RUN}" == "0" || "${DRY_RUN}" == "1" ]] || {
@@ -59,7 +59,7 @@ prune_to_cap() {
   excess=$((image_count - MAX_IMAGES))
   excess_ids="$(printf '%s\n' "${images}" | awk -F '|' -v limit="${excess}" 'NR <= limit { print $2 }')"
   if [[ "${DRY_RUN}" == "1" ]]; then
-    echo "Would remove the oldest ${excess} dangling image(s) beyond the cap of ${MAX_IMAGES}"
+    echo "Would remove up to ${excess} oldest dangling image(s) beyond the cap of ${MAX_IMAGES} after the age prune"
     log "cap dry_run images=${image_count} max=${MAX_IMAGES} excess=${excess}"
     return 0
   fi

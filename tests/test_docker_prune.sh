@@ -102,7 +102,7 @@ run env GOAT_IT_STATE_DIR="${GOAT_IT_STATE_DIR}" GOAT_IT_DOCKER_PRUNE_MAX_IMAGES
   FAKE_DANGLING_IMAGE_ROWS="${ROWS}" GOAT_IT_DOCKER_PRUNE_DRY_RUN=1 bash "${PRUNE}"
 assert_status 0 "${STATUS}" "exits successfully"
 assert_contains "${OUT}" "Would run: docker image prune -f --filter until=336h" "prints the age command"
-assert_contains "${OUT}" "Would remove the oldest 1 dangling image(s) beyond the cap of 2" "prints the cap plan"
+assert_contains "${OUT}" "Would remove up to 1 oldest dangling image(s) beyond the cap of 2 after the age prune" "prints the cap plan"
 LOG="$(cat "${FAKE_DOCKER_LOG}")"
 assert_not_contains "${LOG}" "image prune" "does not prune"
 assert_not_contains "${LOG}" "image rm" "does not remove images"
@@ -125,6 +125,8 @@ run env GOAT_IT_STATE_DIR="${GOAT_IT_STATE_DIR}" GOAT_IT_DOCKER_PRUNE_MAX_IMAGES
 assert_status 2 "${STATUS}" "rejects a zero image cap"
 run env GOAT_IT_STATE_DIR="${GOAT_IT_STATE_DIR}" GOAT_IT_DOCKER_PRUNE_MAX_IMAGES=many bash "${PRUNE}"
 assert_status 2 "${STATUS}" "rejects a non-numeric image cap"
+run env GOAT_IT_STATE_DIR="${GOAT_IT_STATE_DIR}" GOAT_IT_DOCKER_PRUNE_MAX_IMAGES=9999999 bash "${PRUNE}"
+assert_status 2 "${STATUS}" "rejects an out-of-range image cap"
 run env GOAT_IT_STATE_DIR="${GOAT_IT_STATE_DIR}" GOAT_IT_DOCKER_PRUNE_DRY_RUN=yes bash "${PRUNE}"
 assert_status 2 "${STATUS}" "rejects an invalid dry-run value"
 
