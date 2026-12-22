@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <img src="docs/assets/logo-512.avif" alt="Goat It logo" width="200"/>
+  <img src="docs/assets/banner.png" alt="Goat It Infrastructure" width="100%"/>
 </p>
 
 ---
