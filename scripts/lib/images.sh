@@ -9,6 +9,6 @@ readonly ACTIONLINT_IMAGE="rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508
 readonly GITLEAKS_VERSION="8.30.1"
 readonly GITLEAKS_IMAGE="zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
 # Debian 12 ships fail2ban 1.0.2, the version running on the VPS.
-readonly FAIL2BAN_IMAGE="debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75"
+readonly FAIL2BAN_IMAGE="debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6"
 # The test suite runs on the same Debian 12 image as the fail2ban check.
 readonly TESTS_DEBIAN_IMAGE="${FAIL2BAN_IMAGE}"
