@@ -295,7 +295,7 @@ expect_failure "consistency guard reads the image line, not an inline comment" "
 
 case_tree hardcoded-test-image
 replace_literal "${TMP}/hardcoded-test-image/tests/run.sh" '"${TESTS_DEBIAN_IMAGE}"' \
-  '"debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75"'
+  '"debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6"'
 printf '\n# TESTS_DEBIAN_IMAGE stays documented\n' >> "${TMP}/hardcoded-test-image/tests/run.sh"
 expect_failure "consistency guard rejects a numeric hardcoded Debian image" "must not hardcode a Debian image" hardcoded-test-image check-consistency.sh
 
